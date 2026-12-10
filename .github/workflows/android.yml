@@ -18,13 +18,19 @@ jobs:
 
       - uses: android-actions/setup-android@v3
 
-      - name: Setup Gradle Wrapper and Build Debug APK
+      - name: Create Gradle Wrapper
         run: |
           if [ ! -f ./gradlew ]; then
-            gradle wrapper --gradle-version 8.5 --distribution-type bin
+            mkdir -p gradle/wrapper
+            curl -sSL https://services.gradle.org/distributions/gradle-8.5-bin.zip -o gradle-8.5-bin.zip
+            unzip -q gradle-8.5-bin.zip -d /tmp/gradle
+            /tmp/gradle/gradle-8.5/bin/gradle wrapper --gradle-version 8.5 --distribution-type bin
+            rm -rf gradle-8.5-bin.zip /tmp/gradle
           fi
           chmod +x gradlew
-          ./gradlew assembleDebug
+
+      - name: Build Debug APK
+        run: ./gradlew assembleDebug
 
       - uses: actions/upload-artifact@v4
         with:
