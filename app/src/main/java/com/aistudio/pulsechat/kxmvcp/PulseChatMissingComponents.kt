@@ -178,6 +178,12 @@ class AndroidNetworkMonitor(
     }
 }
 
+class AndroidContactsRepository(
+    private val context: Context
+) {
+    fun observeContacts(): Flow<List<SavedContact>> = flowOf(emptyList())
+}
+
 object PreviewChatRepositoryProvider {
     fun create(): ChatRepository = object : ChatRepository {
         override suspend fun syncCurrentUserProfile(
@@ -304,6 +310,12 @@ class ChannelsViewModel(
     val contactsState = MutableStateFlow<UiState<List<SavedContact>>>(UiState.Success(emptyList()))
 }
 
+class ContactsViewModel(
+    private val repository: ChatRepository = PreviewChatRepositoryProvider.create()
+) : ViewModel() {
+    val contactsState = MutableStateFlow<UiState<List<SavedContact>>>(UiState.Success(emptyList()))
+}
+
 suspend fun performSignOut(
     auth: FirebaseAuth,
     preferencesRepository: DataStoreUserPreferencesRepository
@@ -320,8 +332,11 @@ suspend fun clearPreviewSession(
 
 @Composable
 fun AppLockScreen(
-    onUnlock: () -> Unit,
-    modifier: Modifier = Modifier
+    onUnlock: () -> Unit = {},
+    modifier: Modifier = Modifier,
+    storedPinHash: String? = null,
+    onUnlocked: (() -> Unit)? = null,
+    onSignOut: (() -> Unit)? = null
 ) {
     Column(
         modifier = modifier
@@ -343,8 +358,19 @@ fun AppLockScreen(
             style = MaterialTheme.typography.headlineSmall
         )
         Spacer(modifier = Modifier.height(20.dp))
-        Button(onClick = onUnlock) {
+        Button(
+            onClick = {
+                onUnlock()
+                onUnlocked?.invoke()
+            }
+        ) {
             Text("Unlock")
+        }
+        if (onSignOut != null) {
+            Spacer(modifier = Modifier.height(8.dp))
+            TextButton(onClick = onSignOut) {
+                Text("Sign Out")
+            }
         }
     }
 }
@@ -463,6 +489,52 @@ fun ChannelsScreen(
         Spacer(modifier = Modifier.height(8.dp))
         OutlinedButton(onClick = onSignOut) {
             Text("Sign Out")
+        }
+    }
+}
+
+@Composable
+fun SettingsScreen(
+    onBack: () -> Unit = {},
+    isDarkTheme: Boolean = true,
+    isLowDataMode: Boolean = false,
+    onToggleDarkTheme: (Boolean) -> Unit = {},
+    onToggleLowDataMode: (Boolean) -> Unit = {},
+    onSignOut: () -> Unit = {},
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text(
+            text = "Settings",
+            style = MaterialTheme.typography.headlineSmall
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Dark Theme")
+            Switch(checked = isDarkTheme, onCheckedChange = onToggleDarkTheme)
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Low Data Mode")
+            Switch(checked = isLowDataMode, onCheckedChange = onToggleLowDataMode)
+        }
+        Button(onClick = onSignOut, modifier = Modifier.fillMaxWidth()) {
+            Text("Sign Out")
+        }
+        OutlinedButton(onClick = onBack, modifier = Modifier.fillMaxWidth()) {
+            Text("Back")
         }
     }
 }
