@@ -1,6 +1,7 @@
 package com.aistudio.pulsechat.kxmvcp
 
 import android.content.Context
+import android.util.Log
 import com.aistudio.pulsechat.kxmvcp.R
 import com.google.firebase.Firebase
 import com.google.firebase.Timestamp
@@ -20,6 +21,19 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 import kotlin.random.Random
+
+private enum class OperationType {
+    GET,
+    LIST,
+    CREATE,
+    UPDATE,
+    WRITE,
+    DELETE
+}
+
+private fun handleFirestoreError(error: Throwable, operation: OperationType, path: String) {
+    Log.e("FirestoreChatRepo", "Firestore $operation failed at$path", error)
+}
 
 interface ChatRepository {
     suspend fun syncCurrentUserProfile(
@@ -154,261 +168,4 @@ class FirestoreChatRepository(
             if (existing.exists()) {
                 val updates = mutableMapOf<String, Any>()
                 val existingName = existing.getString("displayName").orEmpty()
-                resolvedName = if (existingName.isBlank()) {
-                    updates["displayName"] = safeName
-                    safeName
-                } else {
-                    existingName
-                }
-                if (safePhoto != null && existing.getString("photoUrl").isNullOrBlank()) {
-                    updates["photoUrl"] = safePhoto
-                }
-                val existingPhone = existing.getString("phoneNumber").orEmpty()
-                resolvedPhone = if (safePhone.isNotEmpty() && existingPhone.isBlank()) {
-                    updates["phoneNumber"] = safePhone
-                    safePhone
-                } else {
-                    existingPhone
-                }
-                val existingBadge = existing.getString("avatarBadge").orEmpty()
-                resolvedBadge = if (existingBadge.isBlank()) {
-                    updates["avatarBadge"] = AvatarBadges.INITIAL_KEY
-                    AvatarBadges.INITIAL_KEY
-                } else {
-                    existingBadge
-                }
-                if (existing.getLong("coins") == null) {
-                    updates["coins"] = 100L
-                }
-                resolvedUsername = existing.getString("username").orEmpty()
-                if (updates.isNotEmpty()) {
-                    updates["updatedAt"] = FieldValue.serverTimestamp()
-                    docRef.update(updates).await()
-                }
-            } else {
-                resolvedName = safeName
-                resolvedUsername = ""
-                resolvedPhone = safePhone
-                resolvedBadge = AvatarBadges.INITIAL_KEY
-                val payload = mapOf(
-                    "uid" to uid,
-                    "displayName" to safeName,
-                    "photoUrl" to safePhoto,
-                    "phoneNumber" to safePhone,
-                    "statusBio" to "",
-                    "avatarBadge" to AvatarBadges.INITIAL_KEY,
-                    "coins" to 100L,
-                    "createdAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                ).filterValues { it != null } as Map<String, Any>
-                docRef.set(payload).await()
-            }
-
-            syncDirectoryEntries(
-                uid = uid,
-                displayName = resolvedName,
-                username = resolvedUsername,
-                oldUsername = resolvedUsername,
-                phoneNumber = resolvedPhone,
-                oldPhoneNumber = resolvedPhone,
-                avatarBadge = resolvedBadge
-            )
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, path)
-            Result.failure(e)
-        }
-    }
-
-    override suspend fun updateUserProfile(
-        uid: String,
-        displayName: String,
-        username: String,
-        statusBio: String,
-        phoneNumber: String,
-        avatarBadge: String
-    ): Result<Unit> {
-        val cleanName = displayName.trim()
-        if (cleanName.isEmpty() || cleanName.length > 60) {
-            return Result.failure(IllegalArgumentException("Display name must be 1 to 60 characters."))
-        }
-        val cleanUsername = UsernameHelper.normalize(username)
-        if (!UsernameHelper.isValidOrBlank(cleanUsername)) {
-            return Result.failure(
-                IllegalArgumentException("Username must be 3–24 characters using lowercase letters, numbers, or underscores.")
-            )
-        }
-        val cleanBio = statusBio.trim().take(100)
-        val cleanPhone = phoneNumber.trim().take(24)
-        val cleanBadge = avatarBadge.trim().ifEmpty { AvatarBadges.INITIAL_KEY }.take(16)
-        val path = "users/$uid"
-        return try {
-            val signedInUid = requireUserId()
-            check(signedInUid == uid) { "Signed-in user mismatch." }
-
-            val userRef = db.collection("users").document(uid)
-            var capturedOldUsername = ""
-            var capturedOldPhone = ""
-            db.runTransaction { transaction ->
-                val userSnap = transaction.get(userRef)
-                val oldUsername = userSnap.getString("username").orEmpty().trim().lowercase()
-                capturedOldUsername = oldUsername
-                capturedOldPhone = userSnap.getString("phoneNumber").orEmpty().trim()
-
-                if (cleanUsername.isNotEmpty() && cleanUsername != oldUsername) {
-                    val newClaimRef = db.collection("usernames").document(cleanUsername)
-                    val newClaimSnap = transaction.get(newClaimRef)
-                    if (newClaimSnap.exists() && newClaimSnap.getString("uid") != uid) {
-                        throw IllegalStateException("That @username is already taken. Try another one.")
-                    }
-                }
-
-                val oldClaimSnap = if (oldUsername.isNotEmpty() && oldUsername != cleanUsername) {
-                    transaction.get(db.collection("usernames").document(oldUsername))
-                } else {
-                    null
-                }
-
-                if (oldClaimSnap != null && oldClaimSnap.exists() && oldClaimSnap.getString("uid") == uid) {
-                    transaction.delete(db.collection("usernames").document(oldUsername))
-                }
-                if (cleanUsername.isNotEmpty()) {
-                    transaction.set(
-                        db.collection("usernames").document(cleanUsername),
-                        mapOf(
-                            "uid" to uid,
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
-                    )
-                }
-
-                transaction.update(
-                    userRef,
-                    mapOf(
-                        "displayName" to cleanName,
-                        "username" to cleanUsername,
-                        "statusBio" to cleanBio,
-                        "phoneNumber" to cleanPhone,
-                        "avatarBadge" to cleanBadge,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                )
-            }.await()
-
-            syncDirectoryEntries(
-                uid = uid,
-                displayName = cleanName,
-                username = cleanUsername,
-                oldUsername = capturedOldUsername,
-                phoneNumber = cleanPhone,
-                oldPhoneNumber = capturedOldPhone,
-                avatarBadge = cleanBadge
-            )
-
-            runCatching {
-                auth.currentUser?.updateProfile(
-                    userProfileChangeRequest {
-                        this.displayName = cleanName
-                    }
-                )?.await()
-            }
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, path)
-            Result.failure(e)
-        }
-    }
-
-    override suspend fun updateUsername(uid: String, rawUsername: String): Result<String> {
-        val cleanUsername = UsernameHelper.normalize(rawUsername)
-        if (!UsernameHelper.isValidOrBlank(cleanUsername)) {
-            return Result.failure(
-                IllegalArgumentException("Username must be 3–24 characters using lowercase letters, numbers, or underscores.")
-            )
-        }
-        val path = "users/$uid"
-        return try {
-            val signedInUid = requireUserId()
-            check(signedInUid == uid) { "Signed-in user mismatch." }
-            val userRef = db.collection("users").document(uid)
-            var capturedOldUsername = ""
-            var capturedDisplayName = "Pulse User"
-            var capturedPhone = ""
-            var capturedBadge = AvatarBadges.INITIAL_KEY
-
-            db.runTransaction { transaction ->
-                val userSnap = transaction.get(userRef)
-                val oldUsername = userSnap.getString("username").orEmpty().trim().lowercase()
-                capturedOldUsername = oldUsername
-                capturedDisplayName = userSnap.getString("displayName").orEmpty().ifBlank { "Pulse User" }
-                capturedPhone = userSnap.getString("phoneNumber").orEmpty()
-                capturedBadge = userSnap.getString("avatarBadge").orEmpty().ifBlank { AvatarBadges.INITIAL_KEY }
-
-                if (cleanUsername.isNotEmpty() && cleanUsername != oldUsername) {
-                    val newClaimRef = db.collection("usernames").document(cleanUsername)
-                    val newClaimSnap = transaction.get(newClaimRef)
-                    if (newClaimSnap.exists() && newClaimSnap.getString("uid") != uid) {
-                        throw IllegalStateException("That @username is already taken. Try another one.")
-                    }
-                }
-
-                val oldClaimSnap = if (oldUsername.isNotEmpty() && oldUsername != cleanUsername) {
-                    transaction.get(db.collection("usernames").document(oldUsername))
-                } else {
-                    null
-                }
-
-                if (oldClaimSnap != null && oldClaimSnap.exists() && oldClaimSnap.getString("uid") == uid) {
-                    transaction.delete(db.collection("usernames").document(oldUsername))
-                }
-                if (cleanUsername.isNotEmpty()) {
-                    transaction.set(
-                        db.collection("usernames").document(cleanUsername),
-                        mapOf(
-                            "uid" to uid,
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
-                    )
-                }
-
-                transaction.update(
-                    userRef,
-                    mapOf(
-                        "username" to cleanUsername,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                )
-            }.await()
-
-            syncDirectoryEntries(
-                uid = uid,
-                displayName = capturedDisplayName,
-                username = cleanUsername,
-                oldUsername = capturedOldUsername,
-                phoneNumber = capturedPhone,
-                oldPhoneNumber = capturedPhone,
-                avatarBadge = capturedBadge
-            )
-            Result.success(cleanUsername)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, path)
-            Result.failure(e)
-        }
-    }
-
-    private suspend fun syncDirectoryEntries(
-        uid: String,
-        displayName: String,
-        username: String,
-        oldUsername: String,
-        phoneNumber: String,
-        oldPhoneNumber: String,
-        avatarBadge: String
-    ) {
-        val safeName
+                resolvedName = if (existingName
