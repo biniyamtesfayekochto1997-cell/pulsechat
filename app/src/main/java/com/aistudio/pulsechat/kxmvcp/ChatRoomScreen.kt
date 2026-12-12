@@ -40,9 +40,10 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.outlined.CardGiftcard
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.rounded.CardGiftcard
-import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -88,18 +89,7 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import com.example.R
-import com.example.model.AvatarBadges
-import com.example.model.ChatRoom
-import com.example.model.MessageType
-import com.example.model.NetworkState
-import com.example.model.PulseGift
-import com.example.model.PulseGifts
-import com.example.model.RoomMessage
-import com.example.model.RoomType
-import com.example.model.UiState
-import com.example.ui.components.PulseChatHeader
-import com.example.ui.components.SessionDiagnosticsSheetContent
+import com.aistudio.pulsechat.kxmvcp.R
 import kotlinx.coroutines.launch
 import java.text.DateFormat
 import java.util.Date
@@ -726,7 +716,7 @@ private fun MessageBubble(
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.DeleteOutline,
+                                    imageVector = Icons.Outlined.DeleteOutline,
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.error,
                                     modifier = Modifier.size(16.dp)
@@ -891,7 +881,11 @@ private fun ComposerBar(
                             .testTag("gift_tray_button")
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.CardGiftcard,
+                            imageVector = if (showGiftTray) {
+                                Icons.Rounded.CardGiftcard
+                            } else {
+                                Icons.Outlined.CardGiftcard
+                            },
                             contentDescription = stringResource(R.string.cd_send_gift),
                             tint = if (showGiftTray) {
                                 MaterialTheme.colorScheme.primary
