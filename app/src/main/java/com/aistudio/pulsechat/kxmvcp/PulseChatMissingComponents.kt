@@ -318,6 +318,12 @@ suspend fun performSignOut(
     preferencesRepository.setPreviewSession(null)
 }
 
+suspend fun clearPreviewSession(
+    preferencesRepository: DataStoreUserPreferencesRepository
+) {
+    preferencesRepository.setPreviewSession(null)
+}
+
 @Composable
 fun AppLockScreen(
     onUnlock: () -> Unit,
@@ -406,6 +412,52 @@ fun AuthScreen(
             modifier = Modifier.fillMaxWidth()
         ) {
             Text("Continue as Guest")
+        }
+    }
+}
+
+@Composable
+fun ChannelsScreen(
+    repository: ChatRepository,
+    viewModel: ChannelsViewModel,
+    isDarkTheme: Boolean,
+    isLowDataMode: Boolean,
+    onToggleDarkTheme: (Boolean) -> Unit,
+    onToggleLowDataMode: (Boolean) -> Unit,
+    onOpenRoom: (String) -> Unit,
+    onSignOut: () -> Unit,
+    preferencesRepository: Any? = null,
+    networkMonitor: Any? = null,
+    currentUserId: String = "",
+    currentUserName: String = "",
+    currentUserPhotoUrl: String? = null,
+    defaultRoomName: String = "General",
+    welcomeMessage: String = "Welcome!",
+    currentUserPhone: String = "",
+    userProfile: Any? = null,
+    userCoins: Long = 0L,
+    searchQuery: String = "",
+    networkState: Any? = null
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .padding(16.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(
+            text = currentUserName.ifBlank { "PulseChat" },
+            style = MaterialTheme.typography.headlineSmall
+        )
+        Spacer(modifier = Modifier.height(12.dp))
+        Button(onClick = { onOpenRoom("default_room") }) {
+            Text("Open Chat")
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+        OutlinedButton(onClick = onSignOut) {
+            Text("Sign Out")
         }
     }
 }
