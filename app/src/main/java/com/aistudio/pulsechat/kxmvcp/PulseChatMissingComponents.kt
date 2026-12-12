@@ -57,11 +57,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 
-enum class NetworkState {
-    ONLINE,
-    OFFLINE
-}
-
 private val Context.pulseChatDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "pulsechat_prefs"
 )
@@ -437,7 +432,18 @@ fun ChannelsScreen(
     userProfile: Any? = null,
     userCoins: Long = 0L,
     searchQuery: String = "",
-    networkState: Any? = null
+    networkState: Any? = null,
+    isCloudSynced: Boolean = false,
+    userName: String = "",
+    userUsername: String = "",
+    userPhone: String = "",
+    userAvatarBadge: String = "",
+    userStatusBio: String = "",
+    roomsState: Any? = null,
+    isSubmitting: Boolean = false,
+    actionError: String? = null,
+    onSearchQueryChanged: (String) -> Unit = {},
+    onClaimBonusCoins: () -> Unit = {}
 ) {
     Column(
         modifier = Modifier
@@ -448,7 +454,7 @@ fun ChannelsScreen(
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Text(
-            text = currentUserName.ifBlank { "PulseChat" },
+            text = currentUserName.ifBlank { userName.ifBlank { "PulseChat" } },
             style = MaterialTheme.typography.headlineSmall
         )
         Spacer(modifier = Modifier.height(12.dp))
