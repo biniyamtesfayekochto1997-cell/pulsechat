@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "749237429002",
+    "project_id": "pulsechat-e71cb",
+    "storage_bucket": "pulsechat-e71cb.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:749237429002:android:e86fca65d59161b62bd0f3",
+        "android_client_info": {
+          "package_name": "com.aistudio.pulsechat.kxmvcp"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyB5d8fwuLR8kXcdonKFxQwhEivNwROaW2A"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
