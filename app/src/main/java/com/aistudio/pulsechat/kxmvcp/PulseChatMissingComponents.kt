@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
@@ -56,16 +57,14 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 
+enum class NetworkState {
+    ONLINE,
+    OFFLINE
+}
+
 private val Context.pulseChatDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "pulsechat_prefs"
 )
-
-enum class AutoLockTimeout {
-    IMMEDIATE,
-    ONE_MINUTE,
-    FIVE_MINUTES,
-    NEVER
-}
 
 data class PreviewAuthUser(
     val uid: String = "preview_user",
@@ -317,6 +316,37 @@ suspend fun performSignOut(
 ) {
     runCatching { auth.signOut() }
     preferencesRepository.setPreviewSession(null)
+}
+
+@Composable
+fun AppLockScreen(
+    onUnlock: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .padding(24.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.Lock,
+            contentDescription = "App Locked",
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(48.dp)
+        )
+        Spacer(modifier = Modifier.height(12.dp))
+        Text(
+            text = "PulseChat Locked",
+            style = MaterialTheme.typography.headlineSmall
+        )
+        Spacer(modifier = Modifier.height(20.dp))
+        Button(onClick = onUnlock) {
+            Text("Unlock")
+        }
+    }
 }
 
 @Composable
