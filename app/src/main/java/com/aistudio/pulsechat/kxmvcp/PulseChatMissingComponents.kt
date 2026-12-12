@@ -136,29 +136,28 @@ class DataStoreUserPreferencesRepository(
 class AndroidNetworkMonitor(
     private val context: Context
 ) {
-    private val _networkState = MutableStateFlow(NetworkState.ONLINE)
-    val networkState: StateFlow<NetworkState> = _networkState.asStateFlow()
+    private val _isOnline = MutableStateFlow(true)
+    val isOnline: StateFlow<Boolean> = _isOnline.asStateFlow()
 
     private val connectivityManager =
         context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
 
     private val callback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
-            _networkState.value = NetworkState.ONLINE
+            _isOnline.value = true
         }
 
         override fun onLost(network: Network) {
-            _networkState.value = if (hasActiveConnection()) NetworkState.ONLINE else NetworkState.OFFLINE
+            _isOnline.value = hasActiveConnection()
         }
 
         override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
-            val connected = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-            _networkState.value = if (connected) NetworkState.ONLINE else NetworkState.OFFLINE
+            _isOnline.value = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
         }
     }
 
     init {
-        _networkState.value = if (hasActiveConnection()) NetworkState.ONLINE else NetworkState.OFFLINE
+        _isOnline.value = hasActiveConnection()
         runCatching {
             val request = NetworkRequest.Builder()
                 .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
@@ -471,7 +470,7 @@ fun ChannelsScreen(
 @Composable
 fun PulseChatHeader(
     title: String,
-    networkState: NetworkState,
+    networkState: Any? = null,
     onStatusPillClick: () -> Unit,
     modifier: Modifier = Modifier,
     subtitleCode: String? = null,
@@ -546,7 +545,7 @@ fun PulseChatHeader(
                         .padding(horizontal = 10.dp, vertical = 6.dp)
                 ) {
                     Text(
-                        text = networkState.name,
+                        text = networkState?.toString() ?: "ONLINE",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSecondaryContainer
                     )
@@ -563,7 +562,7 @@ fun SessionDiagnosticsSheetContent(
     avatarBadge: String,
     statusBio: String,
     onOpenProfile: (() -> Unit)?,
-    networkState: NetworkState,
+    networkState: Any? = null,
     isLowDataMode: Boolean,
     isDarkTheme: Boolean,
     onClaimBonusCoins: () -> Unit,
@@ -594,7 +593,7 @@ fun SessionDiagnosticsSheetContent(
             )
         }
         Text(
-            text = "Status: ${networkState.name} • Badge: $avatarBadge",
+            text = "Status: ${networkState?.toString() ?: "ONLINE"} • Badge: $avatarBadge",
             style = MaterialTheme.typography.labelMedium
         )
         Row(
