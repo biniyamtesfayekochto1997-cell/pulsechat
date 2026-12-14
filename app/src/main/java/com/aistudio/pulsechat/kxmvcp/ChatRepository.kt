@@ -286,7 +286,7 @@ class FirestoreChatRepository(
                 uid = doc.getString("uid").orEmpty().ifBlank { doc.id },
                 displayName = doc.getString("displayName").orEmpty().ifBlank { normalizedUsername },
                 username = doc.getString("username").orEmpty(),
-                phoneNumber = doc.getString("phoneNumber").orEmpty()
+               
             )
         }
 
@@ -300,7 +300,7 @@ class FirestoreChatRepository(
                 uid = doc.getString("uid").orEmpty().ifBlank { doc.id },
                 displayName = doc.getString("displayName").orEmpty().ifBlank { trimmed },
                 username = doc.getString("username").orEmpty(),
-                phoneNumber = doc.getString("phoneNumber").orEmpty()
+               
             )
         }
 
