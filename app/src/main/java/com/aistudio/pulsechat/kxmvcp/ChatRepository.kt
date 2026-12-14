@@ -1,5 +1,6 @@
 package com.aistudio.pulsechat.kxmvcp
 
+import com.google.firebase.Timestamp
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.SetOptions
@@ -323,7 +324,6 @@ class FirestoreChatRepository(
                     SavedContact(
                         id = doc.id,
                         name = doc.getString("name").orEmpty(),
-                        phoneNumber = doc.getString("phoneNumber").orEmpty(),
                         username = doc.getString("username").orEmpty()
                     )
                 }.orEmpty()
@@ -393,16 +393,14 @@ class FirestoreChatRepository(
                     val name = doc.getString("name").orEmpty().ifBlank { "Channel" }
                     @Suppress("UNCHECKED_CAST")
                     val members = (doc.get("memberUids") as? List<*>)?.mapNotNull { it as? String }.orEmpty()
+                    val ts = doc.getTimestamp("lastMessageAt")
                     ChatRoom(
                         id = doc.id,
                         name = name,
-                        code = doc.getString("code").orEmpty().ifBlank { doc.id.take(6).uppercase() },
-                        ownerUid = doc.getString("ownerUid").orEmpty(),
                         memberUids = members,
-                        lastMessage = doc.getString("lastMessage").orEmpty(),
-                        lastMessageAt = doc.getLong("lastMessageAt") ?: 0L
+                        lastMessageAt = ts
                     )
-                }?.sortedByDescending { it.lastMessageAt }.orEmpty()
+                }.orEmpty()
                 trySend(rooms)
             }
         awaitClose { listener.remove() }
@@ -425,11 +423,8 @@ class FirestoreChatRepository(
                 ChatRoom(
                     id = doc.id,
                     name = doc.getString("name").orEmpty().ifBlank { "Channel" },
-                    code = doc.getString("code").orEmpty().ifBlank { doc.id.take(6).uppercase() },
-                    ownerUid = doc.getString("ownerUid").orEmpty(),
                     memberUids = members,
-                    lastMessage = doc.getString("lastMessage").orEmpty(),
-                    lastMessageAt = doc.getLong("lastMessageAt") ?: 0L
+                    lastMessageAt = doc.getTimestamp("lastMessageAt")
                 )
             )
         }
@@ -454,15 +449,8 @@ class FirestoreChatRepository(
                     val rawReactions = doc.get("reactions") as? Map<String, List<String>> ?: emptyMap()
                     RoomMessage(
                         id = doc.id,
-                        roomId = roomId,
-                        senderUid = doc.getString("senderUid").orEmpty(),
                         senderName = doc.getString("senderName").orEmpty().ifBlank { "User" },
                         text = doc.getString("text").orEmpty(),
-                        timestamp = doc.getLong("timestamp") ?: 0L,
-                        isSystem = doc.getBoolean("isSystem") ?: false,
-                        giftName = doc.getString("giftName"),
-                        giftEmoji = doc.getString("giftEmoji"),
-                        giftCoins = doc.getLong("giftCoins") ?: 0L,
                         reactions = rawReactions
                     )
                 }.orEmpty()
@@ -490,7 +478,7 @@ class FirestoreChatRepository(
                 "ownerUid" to uid,
                 "memberUids" to listOf(uid),
                 "lastMessage" to welcomeMessage.trim(),
-                "lastMessageAt" to now,
+                "lastMessageAt" to Timestamp.now(),
                 "createdAt" to now
             )
         ).await()
@@ -533,7 +521,7 @@ class FirestoreChatRepository(
                     "ownerUid" to uid,
                     "memberUids" to listOf(uid, recipientUid).distinct(),
                     "lastMessage" to "",
-                    "lastMessageAt" to now,
+                    "lastMessageAt" to Timestamp.now(),
                     "createdAt" to now
                 )
             ).await()
@@ -626,7 +614,7 @@ class FirestoreChatRepository(
         ).await()
 
         roomsCollection.document(roomId).set(
-            mapOf("lastMessage" to clean, "lastMessageAt" to now),
+            mapOf("lastMessage" to clean, "lastMessageAt" to Timestamp.now()),
             SetOptions.merge()
         ).await()
     }
@@ -639,16 +627,18 @@ class FirestoreChatRepository(
         memberUids: List<String>,
         currentCoins: Long
     ): Result<Unit> = runCatching {
-        require(currentCoins >= gift.costCoins) { "Not enough coins" }
+        val giftCost = gift.coins
+        val giftLabel = gift.title
+        require(currentCoins >= giftCost) { "Not enough coins" }
         val now = System.currentTimeMillis()
         val msgId = UUID.randomUUID().toString()
-        val caption = "${gift.emoji} ${gift.name}"
+        val caption = "${gift.emoji} $giftLabel"
 
         firestore.runTransaction { tx ->
             val userRef = usersCollection.document(uid)
             val coinsNow = tx.get(userRef).getLong("coins") ?: currentCoins
-            require(coinsNow >= gift.costCoins) { "Not enough coins" }
-            tx.update(userRef, "coins", coinsNow - gift.costCoins)
+            require(coinsNow >= giftCost) { "Not enough coins" }
+            tx.update(userRef, "coins", coinsNow - giftCost)
 
             tx.set(
                 messagesCollection(roomId).document(msgId),
@@ -660,14 +650,14 @@ class FirestoreChatRepository(
                     "text" to caption,
                     "timestamp" to now,
                     "isSystem" to false,
-                    "giftName" to gift.name,
+                    "giftName" to giftLabel,
                     "giftEmoji" to gift.emoji,
-                    "giftCoins" to gift.costCoins
+                    "giftCoins" to giftCost
                 )
             )
             tx.set(
                 roomsCollection.document(roomId),
-                mapOf("lastMessage" to caption, "lastMessageAt" to now),
+                mapOf("lastMessage" to caption, "lastMessageAt" to Timestamp.now()),
                 SetOptions.merge()
             )
         }.await()
