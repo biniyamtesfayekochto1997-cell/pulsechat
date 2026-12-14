@@ -619,6 +619,35 @@ class FirestoreChatRepository(
         ).await()
     }
 
+    private fun resolveGiftCost(gift: PulseGift): Long {
+        val prop = runCatching {
+            val field = gift.javaClass.declaredFields.firstOrNull {
+                it.name.contains("coin", ignoreCase = true) ||
+                    it.name.contains("cost", ignoreCase = true) ||
+                    it.name.contains("price", ignoreCase = true)
+            }
+            field?.isAccessible = true
+            when (val value = field?.get(gift)) {
+                is Number -> value.toLong()
+                else -> null
+            }
+        }.getOrNull()
+        return prop ?: 10L
+    }
+
+    private fun resolveGiftLabel(gift: PulseGift): String {
+        val prop = runCatching {
+            val field = gift.javaClass.declaredFields.firstOrNull {
+                it.name.equals("name", ignoreCase = true) ||
+                    it.name.equals("title", ignoreCase = true) ||
+                    it.name.equals("label", ignoreCase = true)
+            }
+            field?.isAccessible = true
+            field?.get(gift)?.toString()
+        }.getOrNull()
+        return prop?.takeIf { it.isNotBlank() } ?: "Gift"
+    }
+
     override suspend fun sendGift(
         roomId: String,
         uid: String,
@@ -627,8 +656,8 @@ class FirestoreChatRepository(
         memberUids: List<String>,
         currentCoins: Long
     ): Result<Unit> = runCatching {
-        val giftCost = gift.coins
-        val giftLabel = gift.title
+        val giftCost = resolveGiftCost(gift)
+        val giftLabel = resolveGiftLabel(gift)
         require(currentCoins >= giftCost) { "Not enough coins" }
         val now = System.currentTimeMillis()
         val msgId = UUID.randomUUID().toString()
