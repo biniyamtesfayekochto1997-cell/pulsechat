@@ -1,686 +1,550 @@
 package com.aistudio.pulsechat.kxmvcp
 
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
-import android.os.SystemClock
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.credentials.CredentialManager
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
-import androidx.lifecycle.viewmodel.initializer
-import androidx.lifecycle.viewmodel.viewModelFactory
-import androidx.navigation.NavType
-import androidx.navigation.compose.NavHost
-import androidx.navigation.compose.composable
-import androidx.navigation.compose.rememberNavController
-import androidx.navigation.navArgument
-import com.aistudio.pulsechat.kxmvcp.R
-import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
-import com.google.firebase.auth.auth
-import com.google.firebase.firestore.FirebaseFirestore
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+
+private const val PREFS_NAME = "pulsechat_prefs"
+private const val KEY_PREVIEW_UID = "preview_uid"
+private const val KEY_PREVIEW_NAME = "preview_name"
+private const val KEY_PREVIEW_PHONE = "preview_phone"
+private const val KEY_LOW_DATA = "low_data_mode"
+private const val KEY_DARK_THEME = "dark_theme"
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-
-        val preferencesRepository = DataStoreUserPreferencesRepository(applicationContext)
+        val appContext = applicationContext
+        val auth = FirebaseAuth.getInstance()
+        val repository: ChatRepository = FirestoreChatRepository()
 
         setContent {
-            val isDarkTheme by preferencesRepository.isDarkTheme
-                .collectAsStateWithLifecycle(initialValue = true)
+            val prefs = remember { appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) }
+            var darkTheme by remember { mutableStateOf(prefs.getBoolean(KEY_DARK_THEME, false)) }
+            var lowDataMode by remember { mutableStateOf(prefs.getBoolean(KEY_LOW_DATA, false)) }
 
-            PulseChatTheme(darkTheme = isDarkTheme) {
-                PulseChatRoot(preferencesRepository = preferencesRepository)
+            MaterialTheme(colorScheme = MaterialTheme.colorScheme) {
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = MaterialTheme.colorScheme.background
+                ) {
+                    PulseChatRootApp(
+                        appContext = appContext,
+                        auth = auth,
+                        repository = repository,
+                        darkTheme = darkTheme,
+                        lowDataMode = lowDataMode,
+                        onToggleDarkTheme = { enabled ->
+                            darkTheme = enabled
+                            prefs.edit().putBoolean(KEY_DARK_THEME, enabled).apply()
+                        },
+                        onToggleLowDataMode = { enabled ->
+                            lowDataMode = enabled
+                            prefs.edit().putBoolean(KEY_LOW_DATA, enabled).apply()
+                        }
+                    )
+                }
             }
         }
     }
 }
 
 @Composable
-private fun PulseChatRoot(
-    preferencesRepository: DataStoreUserPreferencesRepository
+private fun PulseChatRootApp(
+    appContext: Context,
+    auth: FirebaseAuth,
+    repository: ChatRepository,
+    darkTheme: Boolean,
+    lowDataMode: Boolean,
+    onToggleDarkTheme: (Boolean) -> Unit,
+    onToggleLowDataMode: (Boolean) -> Unit
 ) {
-    val auth = remember { Firebase.auth }
     val scope = rememberCoroutineScope()
-    var firebaseUser by remember { mutableStateOf(auth.currentUser) }
-    val previewUser by preferencesRepository.previewSession
-        .collectAsStateWithLifecycle(initialValue = null)
+    val prefs = remember { appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) }
 
-    DisposableEffect(auth) {
-        val listener = FirebaseAuth.AuthStateListener { firebaseAuth ->
-            firebaseUser = firebaseAuth.currentUser
+    var currentUserId by remember {
+        mutableStateOf(
+            auth.currentUser?.uid
+                ?: prefs.getString(KEY_PREVIEW_UID, "").orEmpty()
+        )
+    }
+    var currentUserName by remember {
+        mutableStateOf(
+            auth.currentUser?.displayName?.takeIf { it.isNotBlank() }
+                ?: prefs.getString(KEY_PREVIEW_NAME, "Pulse User") ?: "Pulse User"
+        )
+    }
+    var currentUserPhone by remember {
+        mutableStateOf(
+            auth.currentUser?.phoneNumber.orEmpty().ifBlank {
+                prefs.getString(KEY_PREVIEW_PHONE, "").orEmpty()
+            }
+        )
+    }
+    var activeRoomId by remember { mutableStateOf<String?>(null) }
+    var activeScreen by remember { mutableStateOf("home") }
+    var searchQuery by remember { mutableStateOf("") }
+    var statusNotice by remember { mutableStateOf<String?>(null) }
+
+    val profile by remember(currentUserId) {
+        repository.observeUserProfile(currentUserId)
+    }.collectAsState(initial = null)
+
+    val rooms by remember(currentUserId) {
+        repository.observeRooms(currentUserId)
+    }.collectAsState(initial = emptyList())
+
+    LaunchedEffect(currentUserId) {
+        if (currentUserId.isNotBlank()) {
+            repository.syncCurrentUserProfile(
+                uid = currentUserId,
+                displayName = currentUserName,
+                photoUrl = auth.currentUser?.photoUrl?.toString(),
+                phoneNumber = currentUserPhone
+            )
+            repository.ensureDefaultRoom(
+                uid = currentUserId,
+                senderName = currentUserName,
+                defaultRoomName = appContext.getString(R.string.app_name),
+                welcomeMessage = appContext.getString(R.string.empty_feed_subtitle)
+            )
+            if (activeRoomId == null) {
+                val firstRoom = rooms.firstOrNull()
+                if (firstRoom != null) {
+                    activeRoomId = firstRoom.id
+                }
+            }
         }
-        auth.addAuthStateListener(listener)
-        onDispose { auth.removeAuthStateListener(listener) }
     }
 
-    val activeFirebaseUser = firebaseUser
-    val activePreviewUser = previewUser
+    LaunchedEffect(rooms) {
+        if (activeRoomId == null && rooms.isNotEmpty()) {
+            activeRoomId = rooms.first().id
+        }
+    }
 
-    when {
-        activeFirebaseUser != null -> {
-            val uid = activeFirebaseUser.uid
-            val phone = activeFirebaseUser.phoneNumber.orEmpty()
-            val displayName = activeFirebaseUser.displayName?.takeIf { it.isNotBlank() }
-                ?: phone.takeIf { it.isNotBlank() }
-                ?: "Pulse User"
-            val photoUrl = activeFirebaseUser.photoUrl?.toString()
+    if (currentUserId.isBlank()) {
+        QuickSignInScreen(
+            onSignIn = { nameInput, phoneInput ->
+                val cleanName = nameInput.trim().ifBlank { "Pulse User" }
+                val cleanPhone = phoneInput.trim()
+                val guestUid = auth.currentUser?.uid
+                    ?: prefs.getString(KEY_PREVIEW_UID, null)
+                    ?: "user_${cleanPhone.filter { it.isDigit() }.takeLast(8).ifBlank { "guest01" }}"
 
-            key(uid, false) {
-                AuthenticatedPulseChatApp(
-                    currentUserId = uid,
-                    currentUserName = displayName,
-                    currentUserPhone = phone,
-                    currentUserPhotoUrl = photoUrl,
-                    previewAuthUser = null,
-                    preferencesRepository = preferencesRepository
-                )
+                prefs.edit()
+                    .putString(KEY_PREVIEW_UID, guestUid)
+                    .putString(KEY_PREVIEW_NAME, cleanName)
+                    .putString(KEY_PREVIEW_PHONE, cleanPhone)
+                    .apply()
+
+                currentUserId = guestUid
+                currentUserName = cleanName
+                currentUserPhone = cleanPhone
+
+                scope.launch {
+                    repository.syncCurrentUserProfile(
+                        uid = guestUid,
+                        displayName = cleanName,
+                        photoUrl = auth.currentUser?.photoUrl?.toString(),
+                        phoneNumber = cleanPhone
+                    )
+                    repository.ensureDefaultRoom(
+                        uid = guestUid,
+                        senderName = cleanName,
+                        defaultRoomName = appContext.getString(R.string.app_name),
+                        welcomeMessage = appContext.getString(R.string.empty_feed_subtitle)
+                    )
+                }
             }
+        )
+        return
+    }
+
+    when (activeScreen) {
+        "settings" -> {
+            SettingsFallbackScreen(
+                darkTheme = darkTheme,
+                lowDataMode = lowDataMode,
+                onToggleDarkTheme = onToggleDarkTheme,
+                onToggleLowDataMode = onToggleLowDataMode,
+                onOpenAppSettings = {
+                    val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                        data = Uri.fromParts("package", appContext.packageName, null)
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    appContext.startActivity(intent)
+                },
+                onSignOut = {
+                    auth.signOut()
+                    prefs.edit()
+                        .remove(KEY_PREVIEW_UID)
+                        .remove(KEY_PREVIEW_NAME)
+                        .remove(KEY_PREVIEW_PHONE)
+                        .apply()
+                    currentUserId = ""
+                    activeRoomId = null
+                    activeScreen = "home"
+                },
+                onBack = { activeScreen = "home" }
+            )
         }
 
-        activePreviewUser != null -> {
-            key(activePreviewUser.uid, true) {
-                AuthenticatedPulseChatApp(
-                    currentUserId = activePreviewUser.uid,
-                    currentUserName = activePreviewUser.displayName,
-                    currentUserPhone = activePreviewUser.phoneNumber,
-                    currentUserPhotoUrl = null,
-                    previewAuthUser = activePreviewUser,
-                    preferencesRepository = preferencesRepository
-                )
-            }
+        "profile" -> {
+            ProfileFallbackScreen(
+                displayName = profile?.displayName ?: currentUserName,
+                username = profile?.username.orEmpty(),
+                statusBio = profile?.statusBio.orEmpty(),
+                phoneNumber = profile?.phoneNumber ?: currentUserPhone,
+                coins = profile?.coins ?: 0L,
+                onClaimCoins = {
+                    scope.launch {
+                        repository.claimBonusCoins(currentUserId, 100L)
+                        statusNotice = "+100 coins"
+                    }
+                },
+                onSave = { name, username, bio, phone ->
+                    scope.launch {
+                        repository.updateUserProfile(
+                            uid = currentUserId,
+                            displayName = name,
+                            username = username,
+                            statusBio = bio,
+                            phoneNumber = phone,
+                            avatarBadge = profile?.avatarBadge.orEmpty()
+                        )
+                        currentUserName = name.ifBlank { currentUserName }
+                        currentUserPhone = phone
+                        statusNotice = appContext.getString(R.string.action_save)
+                        activeScreen = "home"
+                    }
+                },
+                onBack = { activeScreen = "home" }
+            )
         }
 
         else -> {
-            AuthScreen(
-                onAuthSuccess = { firebaseUser = auth.currentUser },
-                onPreviewAuthSuccess = { preview ->
-                    scope.launch {
-                        preferencesRepository.savePreviewSession(preview)
+            val targetRoomId = activeRoomId ?: rooms.firstOrNull()?.id.orEmpty()
+            val vm: ChatRoomViewModel = viewModel(
+                key = "room_${targetRoomId}_$currentUserId",
+                factory = object : androidx.lifecycle.ViewModelProvider.Factory {
+                    @Suppress("UNCHECKED_CAST")
+                    override fun <T : androidx.lifecycle.ViewModel> create(modelClass: Class<T>): T {
+                        return ChatRoomViewModel(
+                            repository = repository,
+                            roomId = targetRoomId,
+                            currentUserId = currentUserId,
+                            currentUserName = profile?.displayName ?: currentUserName
+                        ) as T
                     }
                 }
             )
+
+            LaunchedEffect(targetRoomId, currentUserId) {
+                if (targetRoomId.isNotBlank() && currentUserId.isNotBlank()) {
+                    vm.startObserving(targetRoomId, currentUserId)
+                }
+            }
+
+            Scaffold(
+                topBar = {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = profile?.displayName ?: currentUserName,
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        Row {
+                            TextButton(onClick = { activeScreen = "profile" }) {
+                                Text("Profile (${profile?.coins ?: 0L})")
+                            }
+                            TextButton(onClick = { activeScreen = "settings" }) {
+                                Text("Settings")
+                            }
+                        }
+                    }
+                }
+            ) { innerPadding ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                ) {
+                    if (targetRoomId.isNotBlank()) {
+                        ChatRoomScreen(
+                            viewModel = vm,
+                            onClose = {
+                                val nextRoom = rooms.firstOrNull { it.id != targetRoomId }
+                                if (nextRoom != null) {
+                                    activeRoomId = nextRoom.id
+                                } else {
+                                    scope.launch {
+                                        val created = repository.createRoom(
+                                            uid = currentUserId,
+                                            senderName = currentUserName,
+                                            roomName = appContext.getString(R.string.app_name),
+                                            welcomeMessage = ""
+                                        ).getOrNull()
+                                        if (!created.isNullOrBlank()) {
+                                            activeRoomId = created
+                                        }
+                                    }
+                                }
+                            }
+                        )
+                    } else {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(16.dp),
+                            verticalArrangement = Arrangement.Center,
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text(text = appContext.getString(R.string.empty_feed_title))
+                            Spacer(modifier = Modifier.height(8.dp))
+                            OutlinedTextField(
+                                value = searchQuery,
+                                onValueChange = { searchQuery = it },
+                                label = { Text(appContext.getString(R.string.dialog_room_name_label)) },
+                                singleLine = true
+                            )
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Button(onClick = {
+                                scope.launch {
+                                    val room = repository.createRoom(
+                                        uid = currentUserId,
+                                        senderName = currentUserName,
+                                        roomName = searchQuery.ifBlank { "General" },
+                                        welcomeMessage = appContext.getString(R.string.empty_feed_subtitle)
+                                    ).getOrNull()
+                                    if (!room.isNullOrBlank()) {
+                                        activeRoomId = room
+                                    }
+                                }
+                            }) {
+                                Text(appContext.getString(R.string.action_save))
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
 
 @Composable
-private fun AuthenticatedPulseChatApp(
-    currentUserId: String,
-    currentUserName: String,
-    currentUserPhone: String,
-    currentUserPhotoUrl: String?,
-    previewAuthUser: PreviewAuthUser?,
-    preferencesRepository: DataStoreUserPreferencesRepository
+private fun QuickSignInScreen(
+    onSignIn: (name: String, phone: String) -> Unit
 ) {
-    val isPreviewSession = previewAuthUser != null
-    val appContext = LocalContext.current.applicationContext
-    val navController = rememberNavController()
-    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    var name by remember { mutableStateOf("") }
+    var phone by remember { mutableStateOf("") }
 
-    val repository: ChatRepository = remember(currentUserId, previewAuthUser) {
-        if (previewAuthUser != null) {
-            PreviewChatRepositoryProvider.getOrCreate(
-                uid = currentUserId,
-                initialUser = previewAuthUser,
-                preferencesRepository = preferencesRepository
-            )
-        } else {
-            val db = FirebaseFirestore.getInstance(
-                appContext.getString(R.string.firestore_database_id)
-            )
-            FirestoreChatRepository(db)
-        }
-    }
-
-    val appSettings by preferencesRepository.appSettings
-        .collectAsStateWithLifecycle(initialValue = AppSettings())
-    var isAppLocked by remember { mutableStateOf(false) }
-    var lastBackgroundedAtMillis by remember { mutableLongStateOf(0L) }
-
-    LaunchedEffect(currentUserId, isPreviewSession) {
-        val persisted = preferencesRepository.appSettings.first()
-        if (persisted.appLockEnabled &&
-            persisted.hasAppLockPin &&
-            persisted.autoLockTimeout != AutoLockTimeout.NEVER
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(24.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(
+            text = context.getString(R.string.app_name),
+            style = MaterialTheme.typography.headlineMedium
+        )
+        Spacer(modifier = Modifier.height(16.dp))
+        OutlinedTextField(
+            value = name,
+            onValueChange = { name = it },
+            label = { Text("Display name") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+        Spacer(modifier = Modifier.height(12.dp))
+        OutlinedTextField(
+            value = phone,
+            onValueChange = { phone = it },
+            label = { Text(context.getString(R.string.dialog_recipient_label)) },
+            placeholder = { Text(context.getString(R.string.dialog_recipient_placeholder)) },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+        Spacer(modifier = Modifier.height(16.dp))
+        Button(
+            onClick = { onSignIn(name, phone) },
+            modifier = Modifier.fillMaxWidth()
         ) {
-            isAppLocked = true
-        }
-    }
-
-    val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner, appSettings) {
-        val observer = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_STOP -> {
-                    if (appSettings.appLockEnabled && appSettings.hasAppLockPin) {
-                        lastBackgroundedAtMillis = SystemClock.elapsedRealtime()
-                    }
-                }
-
-                Lifecycle.Event.ON_START -> {
-                    val stoppedAt = lastBackgroundedAtMillis
-                    lastBackgroundedAtMillis = 0L
-                    if (stoppedAt > 0L &&
-                        appSettings.appLockEnabled &&
-                        appSettings.hasAppLockPin
-                    ) {
-                        val elapsedMillis = SystemClock.elapsedRealtime() - stoppedAt
-                        val shouldLock = when (appSettings.autoLockTimeout) {
-                            AutoLockTimeout.IMMEDIATE -> true
-                            AutoLockTimeout.ONE_MINUTE -> elapsedMillis >= 60_000L
-                            AutoLockTimeout.FIVE_MINUTES -> elapsedMillis >= 300_000L
-                            AutoLockTimeout.NEVER -> false
-                        }
-                        if (shouldLock) {
-                            isAppLocked = true
-                        }
-                    }
-                }
-
-                else -> Unit
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
-
-    val credentialManager = remember(appContext) { CredentialManager.create(appContext) }
-    val onSignOut: () -> Unit = {
-        isAppLocked = false
-        PreviewChatRepositoryProvider.reset()
-        scope.launch {
-            performSignOut(credentialManager)
-            preferencesRepository.clearPreviewSession()
-        }
-    }
-
-    val openProfile: () -> Unit = {
-        navController.navigate(ROUTE_PROFILE) {
-            launchSingleTop = true
-        }
-    }
-
-    val openSettings: () -> Unit = {
-        navController.navigate(ROUTE_SETTINGS) {
-            launchSingleTop = true
-        }
-    }
-
-    val openContacts: () -> Unit = {
-        navController.navigate(ROUTE_CONTACTS) {
-            launchSingleTop = true
-        }
-    }
-
-    Box(modifier = Modifier.fillMaxSize()) {
-        NavHost(
-            navController = navController,
-            startDestination = ROUTE_CHANNELS
-        ) {
-            composable(ROUTE_CHANNELS) {
-                val channelsViewModel: ChannelsViewModel = viewModel(
-                    key = "channels_${currentUserId}_$isPreviewSession",
-                    factory = viewModelFactory {
-                        initializer {
-                            val app = checkNotNull(this[APPLICATION_KEY])
-                            ChannelsViewModel(
-                                repository = repository,
-                                preferencesRepository = preferencesRepository,
-                                networkMonitor = AndroidNetworkMonitor(app),
-                                currentUserId = currentUserId,
-                                currentUserName = currentUserName,
-                                currentUserPhotoUrl = currentUserPhotoUrl,
-                                defaultRoomName = app.getString(R.string.welcome_room_name),
-                                welcomeMessage = app.getString(R.string.welcome_message),
-                                currentUserPhone = currentUserPhone.takeIf { it.isNotBlank() }
-                            )
-                        }
-                    }
-                )
-
-                val roomsState by channelsViewModel.roomsState.collectAsStateWithLifecycle()
-                val userProfile by channelsViewModel.userProfile.collectAsStateWithLifecycle()
-                val userCoins by channelsViewModel.userCoins.collectAsStateWithLifecycle()
-                val searchQuery by channelsViewModel.searchQuery.collectAsStateWithLifecycle()
-                val networkState by channelsViewModel.networkState.collectAsStateWithLifecycle()
-                val isLowDataMode by channelsViewModel.isLowDataMode.collectAsStateWithLifecycle()
-                val isDarkTheme by channelsViewModel.isDarkTheme.collectAsStateWithLifecycle()
-                val isSubmitting by channelsViewModel.isSubmitting.collectAsStateWithLifecycle()
-                val actionError by channelsViewModel.actionError.collectAsStateWithLifecycle()
-
-                val effectiveName = userProfile?.displayName?.takeIf { it.isNotBlank() } ?: currentUserName
-                val effectiveUsername = userProfile?.username?.takeIf { it.isNotBlank() }
-                    ?: previewAuthUser?.username.orEmpty()
-                val effectivePhone = userProfile?.phoneNumber?.takeIf { it.isNotBlank() }
-                    ?: currentUserPhone
-                val effectiveBadge = userProfile?.avatarBadge?.takeIf { it.isNotBlank() }
-                    ?: previewAuthUser?.avatarBadge
-                    ?: AvatarBadges.INITIAL_KEY
-                val effectiveBio = userProfile?.statusBio ?: previewAuthUser?.statusBio.orEmpty()
-
-                ChannelsScreen(
-                    currentUserId = currentUserId,
-                    isCloudSynced = !isPreviewSession,
-                    userName = effectiveName,
-                    userUsername = effectiveUsername,
-                    userPhone = effectivePhone,
-                    userCoins = userCoins,
-                    userAvatarBadge = effectiveBadge,
-                    userStatusBio = effectiveBio,
-                    roomsState = roomsState,
-                    searchQuery = searchQuery,
-                    networkState = networkState,
-                    isLowDataMode = isLowDataMode,
-                    isDarkTheme = isDarkTheme,
-                    isSubmitting = isSubmitting,
-                    actionError = actionError,
-                    onSearchQueryChanged = channelsViewModel::onSearchQueryChanged,
-                    onClaimBonusCoins = channelsViewModel::claimBonusCoins,
-                    onOpenContacts = openContacts,
-                    onOpenProfile = openProfile,
-                    onOpenSettings = openSettings,
-                    onOpenRoom = { roomId ->
-                        navController.navigate("room/$roomId")
-                    },
-                    onCreateRoom = { name ->
-                        channelsViewModel.createRoom(name) { roomId ->
-                            navController.navigate("room/$roomId")
-                        }
-                    },
-                    onJoinRoom = { code ->
-                        channelsViewModel.joinRoomByCode(code) { roomId ->
-                            navController.navigate("room/$roomId")
-                        }
-                    },
-                    onStartDirectChat = { query ->
-                        channelsViewModel.startDirectChat(query) { roomId ->
-                            navController.navigate("room/$roomId")
-                        }
-                    },
-                    onToggleLowDataMode = channelsViewModel::setLowDataMode,
-                    onToggleDarkTheme = channelsViewModel::setDarkTheme,
-                    onClearError = channelsViewModel::clearActionError,
-                    onRetry = channelsViewModel::bootstrapUserSession,
-                    onSignOut = onSignOut
-                )
-            }
-
-            composable(ROUTE_PROFILE) {
-                val profileViewModel: ProfileViewModel = viewModel(
-                    key = "profile_${currentUserId}_$isPreviewSession",
-                    factory = viewModelFactory {
-                        initializer {
-                            val app = checkNotNull(this[APPLICATION_KEY])
-                            ProfileViewModel(
-                                repository = repository,
-                                preferencesRepository = preferencesRepository,
-                                networkMonitor = AndroidNetworkMonitor(app),
-                                currentUserId = currentUserId,
-                                fallbackDisplayName = currentUserName,
-                                fallbackPhoneNumber = currentUserPhone,
-                                fallbackPhotoUrl = currentUserPhotoUrl,
-                                isPreviewSession = isPreviewSession
-                            )
-                        }
-                    }
-                )
-
-                val profileState by profileViewModel.profileState.collectAsStateWithLifecycle()
-                val networkState by profileViewModel.networkState.collectAsStateWithLifecycle()
-                val isLowDataMode by profileViewModel.isLowDataMode.collectAsStateWithLifecycle()
-                val isDarkTheme by profileViewModel.isDarkTheme.collectAsStateWithLifecycle()
-                val isSaving by profileViewModel.isSaving.collectAsStateWithLifecycle()
-                val actionError by profileViewModel.actionError.collectAsStateWithLifecycle()
-
-                ProfileScreen(
-                    profileState = profileState,
-                    networkState = networkState,
-                    isLowDataMode = isLowDataMode,
-                    isDarkTheme = isDarkTheme,
-                    isSaving = isSaving,
-                    actionError = actionError,
-                    onBackClick = { navController.popBackStack() },
-                    onOpenSettings = openSettings,
-                    onSaveProfile = profileViewModel::saveProfile,
-                    onClaimBonusCoins = profileViewModel::claimBonusCoins,
-                    onToggleLowDataMode = profileViewModel::setLowDataMode,
-                    onToggleDarkTheme = profileViewModel::setDarkTheme,
-                    onClearError = profileViewModel::clearActionError,
-                    onRetry = profileViewModel::refreshProfile,
-                    onSignOut = onSignOut
-                )
-            }
-
-            composable(ROUTE_SETTINGS) {
-                val settingsViewModel: SettingsViewModel = viewModel(
-                    key = "settings_${currentUserId}_$isPreviewSession",
-                    factory = viewModelFactory {
-                        initializer {
-                            val app = checkNotNull(this[APPLICATION_KEY])
-                            SettingsViewModel(
-                                preferencesRepository = preferencesRepository,
-                                contactsRepository = AndroidContactsRepository(app),
-                                networkMonitor = AndroidNetworkMonitor(app),
-                                chatRepository = repository,
-                                currentUserId = currentUserId,
-                                isPreviewSession = isPreviewSession
-                            )
-                        }
-                    }
-                )
-
-                val settingsState by settingsViewModel.appSettings.collectAsStateWithLifecycle()
-                val networkState by settingsViewModel.networkState.collectAsStateWithLifecycle()
-                val contacts by settingsViewModel.contacts.collectAsStateWithLifecycle()
-                val hasContactsPermission by settingsViewModel.hasContactsPermission.collectAsStateWithLifecycle()
-                val isContactsLoading by settingsViewModel.isContactsLoading.collectAsStateWithLifecycle()
-                val isSavingUsername by settingsViewModel.isSavingUsername.collectAsStateWithLifecycle()
-                val notice by settingsViewModel.notice.collectAsStateWithLifecycle()
-                val userProfile by repository.observeUserProfile(currentUserId)
-                    .collectAsStateWithLifecycle(initialValue = null)
-
-                val effectiveName = userProfile?.displayName?.takeIf { it.isNotBlank() } ?: currentUserName
-                val effectiveUsername = userProfile?.username?.takeIf { it.isNotBlank() }
-                    ?: previewAuthUser?.username.orEmpty()
-                val effectiveCoins = userProfile?.coins ?: 100L
-                val effectiveBadge = userProfile?.avatarBadge?.takeIf { it.isNotBlank() }
-                    ?: previewAuthUser?.avatarBadge
-                    ?: AvatarBadges.INITIAL_KEY
-                val effectiveBio = userProfile?.statusBio ?: previewAuthUser?.statusBio.orEmpty()
-
-                SettingsScreen(
-                    userName = effectiveName,
-                    userUsername = effectiveUsername,
-                    userCoins = effectiveCoins,
-                    userAvatarBadge = effectiveBadge,
-                    userStatusBio = effectiveBio,
-                    appSettings = settingsState,
-                    networkState = networkState,
-                    contacts = contacts,
-                    hasContactsPermission = hasContactsPermission,
-                    isContactsLoading = isContactsLoading,
-                    isSavingUsername = isSavingUsername,
-                    notice = notice,
-                    onBackClick = { navController.popBackStack() },
-                    onSaveUsername = { rawHandle, onResult ->
-                        settingsViewModel.saveUsername(
-                            rawUsername = rawHandle,
-                            invalidFormatError = appContext.getString(R.string.profile_username_error_format),
-                            savedNotice = appContext.getString(R.string.settings_username_saved),
-                            onResult = onResult
-                        )
-                    },
-                    onOpenContacts = openContacts,
-                    onContactsPermissionResult = { granted ->
-                        settingsViewModel.onContactsPermissionResult(
-                            granted = granted,
-                            deniedMessage = appContext.getString(R.string.settings_contacts_denied)
-                        )
-                    },
-                    onSetContactsSync = settingsViewModel::setContactsSyncEnabled,
-                    onRefreshContacts = settingsViewModel::refreshContacts,
-                    onSetOnlinePrivacy = settingsViewModel::setOnlinePrivacy,
-                    onEnableExistingAppLock = settingsViewModel::enableExistingAppLock,
-                    onSaveAppLockPin = { requireCurrent, currentPin, newPin, confirmPin ->
-                        settingsViewModel.saveAppLockPin(
-                            requireCurrentPin = requireCurrent,
-                            currentPin = currentPin,
-                            newPin = newPin,
-                            confirmPin = confirmPin,
-                            lengthError = appContext.getString(R.string.pin_error_length),
-                            mismatchError = appContext.getString(R.string.pin_error_mismatch),
-                            wrongCurrentError = appContext.getString(R.string.pin_error_wrong_current)
-                        )
-                    },
-                    onDisableAppLock = { currentPin ->
-                        settingsViewModel.disableAppLock(
-                            currentPin = currentPin,
-                            wrongCurrentError = appContext.getString(R.string.pin_error_wrong_current)
-                        )
-                    },
-                    onSetAutoLockTimeout = settingsViewModel::setAutoLockTimeout,
-                    onLockNow = {
-                        if (settingsState.appLockEnabled && settingsState.hasAppLockPin) {
-                            isAppLocked = true
-                        }
-                    },
-                    onToggleLowDataMode = settingsViewModel::setLowDataMode,
-                    onToggleDarkTheme = settingsViewModel::setDarkTheme,
-                    onToggleNotifications = settingsViewModel::setNotificationsEnabled,
-                    onToggleMessagePreviews = settingsViewModel::setMessagePreviewNotifications,
-                    onShowNotice = settingsViewModel::showNotice,
-                    onClearNotice = settingsViewModel::clearNotice,
-                    onClaimBonusCoins = {
-                        scope.launch {
-                            repository.claimBonusCoins(currentUserId, 50L)
-                        }
-                    },
-                    onOpenProfile = openProfile,
-                    onSignOut = onSignOut
-                )
-            }
-
-            composable(ROUTE_CONTACTS) {
-                val contactsViewModel: ContactsViewModel = viewModel(
-                    key = "contacts_${currentUserId}_$isPreviewSession",
-                    factory = viewModelFactory {
-                        initializer {
-                            val app = checkNotNull(this[APPLICATION_KEY])
-                            ContactsViewModel(
-                                repository = repository,
-                                preferencesRepository = preferencesRepository,
-                                contactsRepository = AndroidContactsRepository(app),
-                                networkMonitor = AndroidNetworkMonitor(app),
-                                currentUserId = currentUserId
-                            )
-                        }
-                    }
-                )
-
-                val contactsState by contactsViewModel.contactsState.collectAsStateWithLifecycle()
-                val deviceContacts by contactsViewModel.deviceContacts.collectAsStateWithLifecycle()
-                val hasContactsPermission by contactsViewModel.hasContactsPermission.collectAsStateWithLifecycle()
-                val searchQuery by contactsViewModel.searchQuery.collectAsStateWithLifecycle()
-                val networkState by contactsViewModel.networkState.collectAsStateWithLifecycle()
-                val isLowDataMode by contactsViewModel.isLowDataMode.collectAsStateWithLifecycle()
-                val isDarkTheme by contactsViewModel.isDarkTheme.collectAsStateWithLifecycle()
-                val isSaving by contactsViewModel.isSaving.collectAsStateWithLifecycle()
-                val actionError by contactsViewModel.actionError.collectAsStateWithLifecycle()
-                val notice by contactsViewModel.notice.collectAsStateWithLifecycle()
-                val userProfile by repository.observeUserProfile(currentUserId)
-                    .collectAsStateWithLifecycle(initialValue = null)
-
-                val effectiveName = userProfile?.displayName?.takeIf { it.isNotBlank() } ?: currentUserName
-                val effectiveUsername = userProfile?.username?.takeIf { it.isNotBlank() }
-                    ?: previewAuthUser?.username.orEmpty()
-                val effectiveCoins = userProfile?.coins ?: 100L
-                val effectiveBadge = userProfile?.avatarBadge?.takeIf { it.isNotBlank() }
-                    ?: previewAuthUser?.avatarBadge
-                    ?: AvatarBadges.INITIAL_KEY
-                val effectiveBio = userProfile?.statusBio ?: previewAuthUser?.statusBio.orEmpty()
-
-                ContactsScreen(
-                    userName = effectiveName,
-                    userUsername = effectiveUsername,
-                    userCoins = effectiveCoins,
-                    userAvatarBadge = effectiveBadge,
-                    userStatusBio = effectiveBio,
-                    contactsState = contactsState,
-                    deviceContacts = deviceContacts,
-                    hasContactsPermission = hasContactsPermission,
-                    searchQuery = searchQuery,
-                    networkState = networkState,
-                    isLowDataMode = isLowDataMode,
-                    isDarkTheme = isDarkTheme,
-                    isSaving = isSaving,
-                    actionError = actionError,
-                    notice = notice,
-                    onBackClick = { navController.popBackStack() },
-                    onOpenProfile = openProfile,
-                    onOpenSettings = openSettings,
-                    onSearchQueryChanged = contactsViewModel::onSearchQueryChanged,
-                    onSaveContact = { contactId, name, phone, username, onSuccess ->
-                        contactsViewModel.saveContact(
-                            contactId = contactId,
-                            name = name,
-                            phoneNumber = phone,
-                            username = username,
-                            savedNotice = appContext.getString(R.string.contacts_saved_notice),
-                            onSuccess = onSuccess
-                        )
-                    },
-                    onDeleteContact = { contactId ->
-                        contactsViewModel.deleteContact(
-                            contactId = contactId,
-                            deletedNotice = appContext.getString(R.string.contacts_deleted_notice)
-                        )
-                    },
-                    onChatContact = { contact ->
-                        contactsViewModel.startChatWithContact(
-                            contact = contact,
-                            currentUserName = effectiveName,
-                            notFoundMessage = appContext.getString(R.string.contacts_not_registered_notice)
-                        ) { roomId ->
-                            navController.navigate("room/$roomId")
-                        }
-                    },
-                    onContactsPermissionResult = { granted ->
-                        contactsViewModel.onContactsPermissionResult(
-                            granted = granted,
-                            deniedMessage = appContext.getString(R.string.settings_contacts_denied)
-                        )
-                    },
-                    onClaimBonusCoins = {
-                        scope.launch {
-                            repository.claimBonusCoins(currentUserId, 50L)
-                        }
-                    },
-                    onToggleLowDataMode = contactsViewModel::setLowDataMode,
-                    onToggleDarkTheme = contactsViewModel::setDarkTheme,
-                    onClearError = contactsViewModel::clearActionError,
-                    onClearNotice = contactsViewModel::clearNotice,
-                    onSignOut = onSignOut
-                )
-            }
-
-            composable(
-                route = ROUTE_ROOM,
-                arguments = listOf(navArgument("roomId") { type = NavType.StringType })
-            ) { backStackEntry ->
-                val roomId = backStackEntry.arguments?.getString("roomId") ?: return@composable
-
-                val roomViewModel: ChatRoomViewModel = viewModel(
-                    key = "room_${currentUserId}_${isPreviewSession}_$roomId",
-                    factory = viewModelFactory {
-                        initializer {
-                            val app = checkNotNull(this[APPLICATION_KEY])
-                            ChatRoomViewModel(
-                                repository = repository,
-                                preferencesRepository = preferencesRepository,
-                                networkMonitor = AndroidNetworkMonitor(app),
-                                roomId = roomId,
-                                currentUserId = currentUserId,
-                                currentUserName = currentUserName
-                            )
-                        }
-                    }
-                )
-
-                val roomState by roomViewModel.roomState.collectAsStateWithLifecycle()
-                val messagesState by roomViewModel.messagesState.collectAsStateWithLifecycle()
-                val userProfile by roomViewModel.userProfile.collectAsStateWithLifecycle()
-                val userCoins by roomViewModel.userCoins.collectAsStateWithLifecycle()
-                val networkState by roomViewModel.networkState.collectAsStateWithLifecycle()
-                val isLowDataMode by roomViewModel.isLowDataMode.collectAsStateWithLifecycle()
-                val isDarkTheme by roomViewModel.isDarkTheme.collectAsStateWithLifecycle()
-                val composerText by roomViewModel.composerText.collectAsStateWithLifecycle()
-                val actionError by roomViewModel.actionError.collectAsStateWithLifecycle()
-                val actionNotice by roomViewModel.actionNotice.collectAsStateWithLifecycle()
-
-                val effectiveName = userProfile?.displayName?.takeIf { it.isNotBlank() } ?: currentUserName
-                val effectiveBadge = userProfile?.avatarBadge?.takeIf { it.isNotBlank() }
-                    ?: previewAuthUser?.avatarBadge
-                    ?: AvatarBadges.INITIAL_KEY
-                val effectiveBio = userProfile?.statusBio ?: previewAuthUser?.statusBio.orEmpty()
-
-                ChatRoomScreen(
-                    currentUserId = currentUserId,
-                    currentUserName = effectiveName,
-                    userCoins = userCoins,
-                    userAvatarBadge = effectiveBadge,
-                    userStatusBio = effectiveBio,
-                    roomState = roomState,
-                    messagesState = messagesState,
-                    networkState = networkState,
-                    isLowDataMode = isLowDataMode,
-                    isDarkTheme = isDarkTheme,
-                    composerText = composerText,
-                    actionError = actionError,
-                    actionNotice = actionNotice,
-                    onBackClick = { navController.popBackStack() },
-                    onOpenProfile = openProfile,
-                    onComposerTextChanged = roomViewModel::onComposerTextChanged,
-                    onSendMessage = roomViewModel::sendMessage,
-                    onSendGift = roomViewModel::sendGift,
-                    onDeleteMessage = roomViewModel::deleteMessage,
-                    onRenameRoom = roomViewModel::renameRoom,
-                    onAddMember = { query ->
-                        roomViewModel.addMemberByQuery(query) { addedName ->
-                            appContext.getString(R.string.room_member_added_notice, addedName)
-                        }
-                    },
-                    onClaimBonusCoins = roomViewModel::claimBonusCoins,
-                    onToggleReaction = roomViewModel::toggleReaction,
-                    onLeaveRoom = {
-                        roomViewModel.leaveRoom {
-                            navController.popBackStack()
-                        }
-                    },
-                    onToggleLowDataMode = roomViewModel::setLowDataMode,
-                    onToggleDarkTheme = roomViewModel::setDarkTheme,
-                    onClearError = roomViewModel::clearActionError,
-                    onClearNotice = roomViewModel::clearNotice,
-                    onSignOut = onSignOut
-                )
-            }
-        }
-
-        if (isAppLocked && appSettings.appLockEnabled && appSettings.hasAppLockPin) {
-            AppLockScreen(
-                storedPinHash = appSettings.appLockPinHash,
-                onUnlocked = { isAppLocked = false },
-                onSignOut = onSignOut
-            )
+            Text(context.getString(R.string.action_send))
         }
     }
 }
 
-private const val ROUTE_CHANNELS = "channels"
-private const val ROUTE_PROFILE = "profile"
-private const val ROUTE_SETTINGS = "settings"
-private const val ROUTE_CONTACTS = "contacts"
-private const val ROUTE_ROOM = "room/{roomId}"
+@Composable
+private fun ProfileFallbackScreen(
+    displayName: String,
+    username: String,
+    statusBio: String,
+    phoneNumber: String,
+    coins: Long,
+    onClaimCoins: () -> Unit,
+    onSave: (name: String, username: String, bio: String, phone: String) -> Unit,
+    onBack: () -> Unit
+) {
+    var nameState by remember(displayName) { mutableStateOf(displayName) }
+    var usernameState by remember(username) { mutableStateOf(username) }
+    var bioState by remember(statusBio) { mutableStateOf(statusBio) }
+    var phoneState by remember(phoneNumber) { mutableStateOf(phoneNumber) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Text("Profile • Coins: $coins", style = MaterialTheme.typography.titleLarge)
+        OutlinedTextField(
+            value = nameState,
+            onValueChange = { nameState = it },
+            label = { Text("Name") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+        OutlinedTextField(
+            value = usernameState,
+            onValueChange = { usernameState = it },
+            label = { Text("Username") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+        OutlinedTextField(
+            value = phoneState,
+            onValueChange = { phoneState = it },
+            label = { Text("Phone") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+        OutlinedTextField(
+            value = bioState,
+            onValueChange = { bioState = it },
+            label = { Text("Bio") },
+            modifier = Modifier.fillMaxWidth()
+        )
+        Button(onClick = onClaimCoins, modifier = Modifier.fillMaxWidth()) {
+            Text("Claim +100 Coins")
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedButton(onClick = onBack, modifier = Modifier.weight(1f)) {
+                Text("Back")
+            }
+            Button(
+                onClick = { onSave(nameState, usernameState, bioState, phoneState) },
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("Save")
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsFallbackScreen(
+    darkTheme: Boolean,
+    lowDataMode: Boolean,
+    onToggleDarkTheme: (Boolean) -> Unit,
+    onToggleLowDataMode: (Boolean) -> Unit,
+    onOpenAppSettings: () -> Unit,
+    onSignOut: () -> Unit,
+    onBack: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text("Settings", style = MaterialTheme.typography.titleLarge)
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Dark Theme: ${if (darkTheme) "ON" else "OFF"}")
+                Button(onClick = { onToggleDarkTheme(!darkTheme) }) {
+                    Text("Toggle")
+                }
+            }
+        }
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Low Data Mode: ${if (lowDataMode) "ON" else "OFF"}")
+                Button(onClick = { onToggleLowDataMode(!lowDataMode) }) {
+                    Text("Toggle")
+                }
+            }
+        }
+        OutlinedButton(onClick = onOpenAppSettings, modifier = Modifier.fillMaxWidth()) {
+            Text("App Settings")
+        }
+        OutlinedButton(onClick = onSignOut, modifier = Modifier.fillMaxWidth()) {
+            Text("Sign Out")
+        }
+        Button(onClick = onBack, modifier = Modifier.fillMaxWidth()) {
+            Text("Back")
+        }
+    }
+}
