@@ -1,278 +1,243 @@
 package com.aistudio.pulsechat.kxmvcp
 
-import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.data.network.NetworkMonitor
-import com.example.data.preferences.UserPreferencesRepository
-import com.example.data.repository.ChatRepository
-import com.example.model.ChatRoom
-import com.example.model.NetworkState
-import com.example.model.PulseGift
-import com.example.model.RoomMessage
-import com.example.model.UiState
-import com.example.model.UserProfile
-import com.google.firebase.firestore.FirebaseFirestoreException
-import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
+data class ChatRoomUiState(
+    val currentUserId: String = "",
+    val currentUserName: String = "Pulse User",
+    val currentCoins: Long = 0L,
+    val roomId: String = "",
+    val roomName: String = "Channel",
+    val roomCode: String = "",
+    val memberUids: List<String> = emptyList(),
+    val messages: List<RoomMessage> = emptyList(),
+    val composerText: String = "",
+    val isLoading: Boolean = true,
+    val isSending: Boolean = false,
+    val showGiftTray: Boolean = false,
+    val showRenameDialog: Boolean = false,
+    val showAddMemberDialog: Boolean = false,
+    val errorMessage: String? = null,
+    val noticeMessage: String? = null
+)
+
 class ChatRoomViewModel(
-    private val repository: ChatRepository,
-    private val preferencesRepository: UserPreferencesRepository,
-    networkMonitor: NetworkMonitor,
-    private val roomId: String,
-    private val currentUserId: String,
-    private val currentUserName: String
+    private val repository: ChatRepository = FirestoreChatRepository(),
+    private val roomId: String = "",
+    private val currentUserId: String = "",
+    private val currentUserName: String = "Pulse User"
 ) : ViewModel() {
 
-    val roomState: StateFlow<UiState<ChatRoom?>> = repository.observeRoom(roomId)
-        .map<ChatRoom?, UiState<ChatRoom?>> { UiState.Success(it) }
-        .catch { error ->
-            val firestoreError = generateSequence(error) { it.cause }
-                .filterIsInstance<FirebaseFirestoreException>()
-                .firstOrNull()
-            if (firestoreError == null && error is CancellationException) throw error
-            val rootError = firestoreError ?: error
-            Log.w(TAG, "Error observing room $roomId", rootError)
-            emit(UiState.Error(rootError.localizedMessage ?: "Failed to load channel"))
-        }
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
-            initialValue = UiState.Loading
+    private val _uiState = MutableStateFlow(
+        ChatRoomUiState(
+            currentUserId = currentUserId,
+            currentUserName = currentUserName.ifBlank { "Pulse User" },
+            roomId = roomId
         )
-
-    val messagesState: StateFlow<UiState<List<RoomMessage>>> = repository.observeMessages(roomId, currentUserId)
-        .map<List<RoomMessage>, UiState<List<RoomMessage>>> { UiState.Success(it) }
-        .catch { error ->
-            val firestoreError = generateSequence(error) { it.cause }
-                .filterIsInstance<FirebaseFirestoreException>()
-                .firstOrNull()
-            if (firestoreError == null && error is CancellationException) throw error
-            val rootError = firestoreError ?: error
-            Log.w(TAG, "Error observing messages for $roomId", rootError)
-            emit(UiState.Error(rootError.localizedMessage ?: "Failed to load messages"))
-        }
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
-            initialValue = UiState.Loading
-        )
-
-    val userProfile: StateFlow<UserProfile?> = repository.observeUserProfile(currentUserId)
-        .catch { error ->
-            val firestoreError = generateSequence(error) { it.cause }
-                .filterIsInstance<FirebaseFirestoreException>()
-                .firstOrNull()
-            if (firestoreError == null && error is CancellationException) throw error
-            Log.w(TAG, "Error observing user profile", firestoreError ?: error)
-            emit(null)
-        }
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
-            initialValue = null
-        )
-
-    val userCoins: StateFlow<Long> = userProfile
-        .map { it?.coins ?: DEFAULT_COINS }
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
-            initialValue = DEFAULT_COINS
-        )
-
-    val isLowDataMode: StateFlow<Boolean> = preferencesRepository.isLowDataMode
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
-            initialValue = true
-        )
-
-    val isDarkTheme: StateFlow<Boolean> = preferencesRepository.isDarkTheme
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
-            initialValue = true
-        )
-
-    val networkState: StateFlow<NetworkState> = combine(
-        networkMonitor.isOnline,
-        preferencesRepository.isLowDataMode
-    ) { isOnline, lowData ->
-        when {
-            !isOnline -> NetworkState.OFFLINE_PREVIEW
-            lowData -> NetworkState.ONLINE_LOW_DATA
-            else -> NetworkState.ONLINE_STANDARD
-        }
-    }.stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
-        initialValue = NetworkState.ONLINE_LOW_DATA
     )
+    val uiState: StateFlow<ChatRoomUiState> = _uiState.asStateFlow()
 
-    private val _composerText = MutableStateFlow("")
-    val composerText: StateFlow<String> = _composerText.asStateFlow()
+    private var observeJob: Job? = null
 
-    private val _actionError = MutableStateFlow<String?>(null)
-    val actionError: StateFlow<String?> = _actionError.asStateFlow()
-
-    private val _actionNotice = MutableStateFlow<String?>(null)
-    val actionNotice: StateFlow<String?> = _actionNotice.asStateFlow()
-
-    fun onComposerTextChanged(newText: String) {
-        _composerText.value = newText
+    init {
+        if (roomId.isNotBlank()) {
+            startObserving(roomId, currentUserId)
+        } else {
+            _uiState.update { it.copy(isLoading = false) }
+        }
     }
 
-    fun sendMessage() {
-        val draft = _composerText.value.trim()
-        if (draft.isEmpty()) return
-        val roomMembers = (roomState.value as? UiState.Success)?.data?.memberUids ?: listOf(currentUserId)
-        val senderName = userProfile.value?.displayName?.takeIf { it.isNotBlank() } ?: currentUserName
-        _composerText.value = ""
-        _actionError.value = null
+    fun startObserving(targetRoomId: String, uid: String = currentUserId) {
+        if (targetRoomId.isBlank()) return
+        observeJob?.cancel()
+        observeJob = viewModelScope.launch {
+            _uiState.update { it.copy(roomId = targetRoomId, currentUserId = uid, isLoading = true) }
 
-        viewModelScope.launch {
-            repository.sendMessage(
-                roomId = roomId,
-                uid = currentUserId,
-                senderName = senderName,
-                text = draft,
-                memberUids = roomMembers
-            ).onFailure { error ->
-                _actionError.value = error.localizedMessage ?: "Message failed to send."
+            val profileFlow = repository.observeUserProfile(uid)
+            val roomFlow = repository.observeRoom(targetRoomId)
+            val messagesFlow = repository.observeMessages(targetRoomId, uid)
+
+            combine(profileFlow, roomFlow, messagesFlow) { profile, room, msgs ->
+                Triple(profile, room, msgs)
+            }.collect { (profile, room, msgs) ->
+                _uiState.update { state ->
+                    state.copy(
+                        currentUserName = profile?.displayName?.takeIf { it.isNotBlank() }
+                            ?: state.currentUserName,
+                        currentCoins = profile?.coins ?: state.currentCoins,
+                        roomName = room?.name?.takeIf { it.isNotBlank() } ?: state.roomName,
+                        roomCode = room?.id?.take(6)?.uppercase().orEmpty().ifBlank { state.roomCode },
+                        memberUids = room?.memberUids ?: state.memberUids,
+                        messages = msgs,
+                        isLoading = false
+                    )
+                }
             }
         }
     }
 
-    fun addMemberByQuery(query: String, addedNoticeFormat: (String) -> String) {
-        val cleanQuery = query.trim()
-        if (cleanQuery.isEmpty()) return
-        _actionError.value = null
+    fun onComposerTextChanged(text: String) {
+        _uiState.update { it.copy(composerText = text) }
+    }
+
+    fun sendMessage(customText: String? = null) {
+        val state = _uiState.value
+        val textToSend = (customText ?: state.composerText).trim()
+        val activeRoomId = state.roomId
+        val activeUid = state.currentUserId
+        if (textToSend.isBlank() || activeRoomId.isBlank() || activeUid.isBlank()) return
+
         viewModelScope.launch {
-            repository.addMemberToRoom(currentUserId, roomId, cleanQuery)
-                .onSuccess { addedName ->
-                    _actionNotice.value = addedNoticeFormat(addedName)
+            _uiState.update { it.copy(isSending = true, errorMessage = null) }
+            val result = repository.sendMessage(
+                roomId = activeRoomId,
+                uid = activeUid,
+                senderName = state.currentUserName,
+                text = textToSend,
+                memberUids = state.memberUids
+            )
+            result.fold(
+                onSuccess = {
+                    _uiState.update {
+                        it.copy(
+                            isSending = false,
+                            composerText = if (customText == null) "" else it.composerText
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(
+                            isSending = false,
+                            errorMessage = err.message ?: "Failed to send message"
+                        )
+                    }
                 }
-                .onFailure { err ->
-                    _actionError.value = err.localizedMessage ?: "Unable to add member."
-                }
+            )
         }
     }
 
     fun sendGift(gift: PulseGift) {
-        val roomMembers = (roomState.value as? UiState.Success)?.data?.memberUids ?: listOf(currentUserId)
-        val senderName = userProfile.value?.displayName?.takeIf { it.isNotBlank() } ?: currentUserName
-        val availableCoins = userCoins.value
-        _actionError.value = null
+        val state = _uiState.value
+        val activeRoomId = state.roomId
+        val activeUid = state.currentUserId
+        if (activeRoomId.isBlank() || activeUid.isBlank()) return
 
         viewModelScope.launch {
-            repository.sendGift(
-                roomId = roomId,
-                uid = currentUserId,
-                senderName = senderName,
+            _uiState.update { it.copy(isSending = true, errorMessage = null) }
+            val result = repository.sendGift(
+                roomId = activeRoomId,
+                uid = activeUid,
+                senderName = state.currentUserName,
                 gift = gift,
-                memberUids = roomMembers,
-                currentCoins = availableCoins
-            ).onFailure { error ->
-                _actionError.value = error.localizedMessage ?: "Failed to send Pulse Gift."
-            }
+                memberUids = state.memberUids,
+                currentCoins = state.currentCoins
+            )
+            result.fold(
+                onSuccess = {
+                    _uiState.update { it.copy(isSending = false, showGiftTray = false) }
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(
+                            isSending = false,
+                            errorMessage = err.message ?: "Failed to send gift"
+                        )
+                    }
+                }
+            )
         }
     }
 
     fun deleteMessage(messageId: String) {
-        _actionError.value = null
+        val activeRoomId = _uiState.value.roomId
+        if (activeRoomId.isBlank() || messageId.isBlank()) return
         viewModelScope.launch {
-            repository.deleteMessage(roomId = roomId, messageId = messageId)
-                .onFailure { error ->
-                    _actionError.value = error.localizedMessage ?: "Failed to delete message."
-                }
+            repository.deleteMessage(activeRoomId, messageId).onFailure { err ->
+                _uiState.update { it.copy(errorMessage = err.message ?: "Failed to delete message") }
+            }
+        }
+    }
+
+    fun toggleReaction(messageId: String, emoji: String, currentReactions: Map<String, List<String>>) {
+        val activeRoomId = _uiState.value.roomId
+        val activeUid = _uiState.value.currentUserId
+        if (activeRoomId.isBlank() || messageId.isBlank() || activeUid.isBlank()) return
+        viewModelScope.launch {
+            repository.toggleReaction(
+                roomId = activeRoomId,
+                messageId = messageId,
+                uid = activeUid,
+                emoji = emoji,
+                currentReactions = currentReactions
+            ).onFailure { err ->
+                _uiState.update { it.copy(errorMessage = err.message ?: "Failed to update reaction") }
+            }
         }
     }
 
     fun renameRoom(newName: String) {
-        _actionError.value = null
+        val state = _uiState.value
+        val clean = newName.trim()
+        if (clean.isBlank() || state.roomId.isBlank() || state.currentUserId.isBlank()) return
         viewModelScope.launch {
-            repository.renameRoom(
-                uid = currentUserId,
-                roomId = roomId,
-                newName = newName
-            ).onFailure { error ->
-                _actionError.value = error.localizedMessage ?: "Failed to rename channel."
-            }
-        }
-    }
-
-    fun claimBonusCoins() {
-        _actionError.value = null
-        viewModelScope.launch {
-            repository.claimBonusCoins(currentUserId, BONUS_COINS_AMOUNT)
-                .onFailure { error ->
-                    _actionError.value = error.localizedMessage ?: "Failed to claim bonus coins."
+            repository.renameRoom(state.currentUserId, state.roomId, clean).fold(
+                onSuccess = {
+                    _uiState.update { it.copy(roomName = clean, showRenameDialog = false) }
+                },
+                onFailure = { err ->
+                    _uiState.update { it.copy(errorMessage = err.message ?: "Failed to rename room") }
                 }
+            )
         }
     }
 
-    fun toggleReaction(message: RoomMessage, emoji: String) {
+    fun addMember(phoneOrUsername: String) {
+        val state = _uiState.value
+        val clean = phoneOrUsername.trim()
+        if (clean.isBlank() || state.roomId.isBlank() || state.currentUserId.isBlank()) return
         viewModelScope.launch {
-            repository.toggleReaction(
-                roomId = roomId,
-                messageId = message.id,
-                uid = currentUserId,
-                emoji = emoji,
-                currentReactions = message.reactions
-            ).onFailure { error ->
-                _actionError.value = error.localizedMessage ?: "Could not update reaction."
-            }
-        }
-    }
-
-    fun leaveRoom(onLeft: () -> Unit) {
-        viewModelScope.launch {
-            repository.leaveRoom(currentUserId, roomId)
-                .onSuccess { onLeft() }
-                .onFailure { error ->
-                    _actionError.value = error.localizedMessage ?: "Unable to leave channel."
+            repository.addMemberToRoom(state.currentUserId, state.roomId, clean).fold(
+                onSuccess = { addedLabel ->
+                    _uiState.update {
+                        it.copy(
+                            showAddMemberDialog = false,
+                            noticeMessage = "Added $addedLabel"
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update { it.copy(errorMessage = err.message ?: "Failed to add member") }
                 }
+            )
         }
     }
 
-    fun setLowDataMode(enabled: Boolean) {
-        viewModelScope.launch {
-            preferencesRepository.setLowDataMode(enabled)
-        }
+    fun setGiftTrayVisible(visible: Boolean) {
+        _uiState.update { it.copy(showGiftTray = visible) }
     }
 
-    fun setDarkTheme(enabled: Boolean) {
-        viewModelScope.launch {
-            preferencesRepository.setDarkTheme(enabled)
-        }
+    fun setRenameDialogVisible(visible: Boolean) {
+        _uiState.update { it.copy(showRenameDialog = visible) }
     }
 
-    fun showError(message: String) {
-        _actionError.value = message
+    fun setAddMemberDialogVisible(visible: Boolean) {
+        _uiState.update { it.copy(showAddMemberDialog = visible) }
     }
 
-    fun clearActionError() {
-        _actionError.value = null
+    fun clearError() {
+        _uiState.update { it.copy(errorMessage = null) }
     }
 
     fun clearNotice() {
-        _actionNotice.value = null
-    }
-
-    private companion object {
-        const val TAG = "ChatRoomVM"
-        const val STOP_TIMEOUT_MILLIS = 5_000L
-        const val DEFAULT_COINS = 100L
-        const val BONUS_COINS_AMOUNT = 50L
+        _uiState.update { it.copy(noticeMessage = null) }
     }
 }
