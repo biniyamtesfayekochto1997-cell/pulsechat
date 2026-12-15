@@ -33,6 +33,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -56,6 +58,10 @@ private fun PulseChatMainHost() {
     val scope = rememberCoroutineScope()
     val repository = remember {
         object : ChatRepository {
+            override fun observeUserProfile(uid: String): Flow<UserProfile?> {
+                return flowOf(null)
+            }
+
             override suspend fun syncCurrentUserProfile(
                 uid: String,
                 displayName: String,
