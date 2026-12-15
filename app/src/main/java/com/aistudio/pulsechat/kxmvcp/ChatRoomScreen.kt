@@ -1,489 +1,539 @@
 package com.aistudio.pulsechat.kxmvcp
 
 import android.content.Intent
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
+import android.text.format.DateFormat
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.Send
-import androidx.compose.material.icons.outlined.CardGiftcard
-import androidx.compose.material.icons.outlined.ChatBubbleOutline
-import androidx.compose.material.icons.outlined.DeleteOutline
-import androidx.compose.material.icons.rounded.CardGiftcard
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CardGiftcard
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.ExitToApp
+import androidx.compose.material.icons.filled.NetworkCheck
+import androidx.compose.material.icons.filled.PersonAdd
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.minimumInteractiveComponentSize
-import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.KeyboardCapitalization
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.aistudio.pulsechat.kxmvcp.R
-import kotlinx.coroutines.launch
-import java.text.DateFormat
 import java.util.Date
 
-private val QUICK_REACTIONS = listOf("⚡", "👍", "❤️", "🔥")
-
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun ChatRoomScreen(
     currentUserId: String,
     currentUserName: String,
-    userCoins: Long,
-    userAvatarBadge: String = AvatarBadges.INITIAL_KEY,
-    userStatusBio: String = "",
-    roomState: UiState<ChatRoom?>,
-    messagesState: UiState<List<RoomMessage>>,
-    networkState: NetworkState,
-    isLowDataMode: Boolean,
-    isDarkTheme: Boolean,
-    composerText: String,
-    actionError: String?,
-    actionNotice: String? = null,
-    onBackClick: () -> Unit,
-    onOpenProfile: (() -> Unit)? = null,
-    onComposerTextChanged: (String) -> Unit,
-    onSendMessage: () -> Unit,
-    onSendGift: (PulseGift) -> Unit,
-    onDeleteMessage: (String) -> Unit,
-    onRenameRoom: (String) -> Unit,
+    userCoins: Int,
+    roomState: Any?,
+    messagesState: List<RoomMessage> = emptyList(),
+    networkState: Any? = null,
+    isLowDataMode: Boolean = false,
+    isDarkTheme: Boolean = false,
+    composerText: String = "",
+    actionError: String? = null,
+    onBackClick: () -> Unit = {},
+    onComposerTextChanged: (String) -> Unit = {},
+    onSendMessage: (String) -> Unit = {},
+    onSendGift: (String, Int, String) -> Unit = { _, _, _ -> },
+    onDeleteMessage: (String) -> Unit = {},
+    onRenameRoom: (String) -> Unit = {},
     onAddMember: (String) -> Unit = {},
-    onClaimBonusCoins: () -> Unit,
-    onToggleReaction: (RoomMessage, String) -> Unit,
-    onLeaveRoom: () -> Unit,
-    onToggleLowDataMode: (Boolean) -> Unit,
-    onToggleDarkTheme: (Boolean) -> Unit,
-    onClearError: () -> Unit,
-    onClearNotice: () -> Unit = {},
-    onSignOut: () -> Unit,
+    onClaimBonusCoins: () -> Unit = {},
+    onToggleReaction: (String, String) -> Unit = { _, _ -> },
+    onLeaveRoom: () -> Unit = {},
+    onToggleLowDataMode: (Boolean) -> Unit = {},
+    onToggleDarkTheme: (Boolean) -> Unit = {},
+    onClearError: () -> Unit = {},
+    onSignOut: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    var showSessionSheet by rememberSaveable { mutableStateOf(false) }
-    var showGiftTray by rememberSaveable { mutableStateOf(false) }
-    var showRenameDialog by rememberSaveable { mutableStateOf(false) }
-    var showAddMemberDialog by rememberSaveable { mutableStateOf(false) }
-    var activeReactionTargetId by rememberSaveable { mutableStateOf<String?>(null) }
-
-    val snackbarHostState = remember { SnackbarHostState() }
-    val scope = rememberCoroutineScope()
-    val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
+    val clipboardManager = LocalClipboardManager.current
+    val listState = rememberLazyListState()
 
-    LaunchedEffect(actionNotice) {
-        if (!actionNotice.isNullOrBlank()) {
-            snackbarHostState.showSnackbar(actionNotice)
-            onClearNotice()
+    var activeReactionTargetId by remember { mutableStateOf<String?>(null) }
+    var showGiftSheet by remember { mutableStateOf(false) }
+    var showRenameDialog by remember { mutableStateOf(false) }
+    var showAddMemberDialog by remember { mutableStateOf(false) }
+    var renameInput by remember { mutableStateOf("") }
+    var recipientInput by remember { mutableStateOf("") }
+    var statusNotice by remember { mutableStateOf<String?>(null) }
+
+    val roomCode = remember(roomState) {
+        roomState?.toString()?.takeIf { it.isNotBlank() } ?: stringResource(R.string.app_name)
+    }
+
+    LaunchedEffect(messagesState.size) {
+        if (messagesState.isNotEmpty()) {
+            listState.animateScrollToItem(messagesState.lastIndex)
         }
     }
 
-    val room = (roomState as? UiState.Success)?.data
-    val isDirectRoom = room?.resolvedRoomType() == RoomType.DIRECT
-    val headerTitle = room?.displayTitleFor(currentUserId) ?: stringResource(R.string.app_name)
-    val roomCode = if (isDirectRoom) null else room?.joinCode
-    val isRoomCreator = room?.createdBy == currentUserId
-
-    val primaryGlow = MaterialTheme.colorScheme.primary
-    val bgColor = MaterialTheme.colorScheme.background
-
-    Box(
+    Scaffold(
         modifier = modifier
             .fillMaxSize()
-            .background(bgColor)
-            .drawBehind {
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            primaryGlow.copy(alpha = 0.08f),
-                            primaryGlow.copy(alpha = 0f)
-                        ),
-                        center = Offset(size.width * 0.88f, size.height * 0.08f),
-                        radius = size.maxDimension * 0.55f
-                    )
-                )
-            }
-    ) {
-        Column(modifier = Modifier.fillMaxSize()) {
-            PulseChatHeader(
-                title = headerTitle,
-                networkState = networkState,
-                onStatusPillClick = { showSessionSheet = true },
-                subtitleCode = roomCode,
-                onCopyCode = roomCode?.let { code ->
-                    {
-                        clipboard.setText(AnnotatedString(code))
-                        scope.launch {
-                            snackbarHostState.showSnackbar(
-                                context.getString(R.string.code_copied_notice, code)
-                            )
-                        }
-                    }
-                },
-                onShareCode = if (!isDirectRoom && room != null) {
-                    {
-                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                            type = "text/plain"
-                            putExtra(Intent.EXTRA_SUBJECT, context.getString(R.string.share_room_subject))
-                            putExtra(
-                                Intent.EXTRA_TEXT,
-                                context.getString(R.string.share_room_body, room.name, room.joinCode)
-                            )
-                        }
-                        context.startActivity(
-                            Intent.createChooser(shareIntent, context.getString(R.string.cd_share_code))
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .imePadding(),
+        topBar = {
+            TopAppBar(
+                title = {
+                    Column {
+                        Text(
+                            text = stringResource(R.string.app_name),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = stringResource(R.string.coins_balance_format, userCoins),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                } else null,
-                onBackClick = onBackClick
+                },
+                navigationIcon = {
+                    IconButton(onClick = onBackClick) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = stringResource(R.string.action_close)
+                        )
+                    }
+                },
+                actions = {
+                    IconButton(
+                        onClick = {
+                            clipboardManager.setText(AnnotatedString(roomCode))
+                            statusNotice = context.getString(R.string.code_copied_notice)
+                        }
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.ContentCopy,
+                            contentDescription = stringResource(R.string.cd_share_code)
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_SUBJECT, context.getString(R.string.share_room_subject))
+                                putExtra(
+                                    Intent.EXTRA_TEXT,
+                                    context.getString(R.string.share_room_body, roomCode)
+                                )
+                            }
+                            context.startActivity(
+                                Intent.createChooser(
+                                    shareIntent,
+                                    context.getString(R.string.share_room_subject)
+                                )
+                            )
+                        }
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Share,
+                            contentDescription = stringResource(R.string.cd_share_code)
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            renameInput = ""
+                            showRenameDialog = true
+                        }
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Edit,
+                            contentDescription = stringResource(R.string.dialog_rename_room_title)
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            recipientInput = ""
+                            showAddMemberDialog = true
+                        }
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.PersonAdd,
+                            contentDescription = stringResource(R.string.dialog_add_member_title)
+                        )
+                    }
+                    IconButton(onClick = onLeaveRoom) {
+                        Icon(
+                            imageVector = Icons.Default.ExitToApp,
+                            contentDescription = stringResource(R.string.action_close)
+                        )
+                    }
+                }
             )
-
-            AnimatedVisibility(visible = actionError != null) {
-                actionError?.let { errorMsg ->
+        },
+        bottomBar = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surface)
+            ) {
+                val effectiveError = actionError ?: statusNotice
+                if (!effectiveError.isNullOrBlank()) {
                     Surface(
-                        color = MaterialTheme.colorScheme.error.copy(alpha = 0.14f),
+                        color = if (actionError != null) {
+                            MaterialTheme.colorScheme.errorContainer
+                        } else {
+                            MaterialTheme.colorScheme.secondaryContainer
+                        },
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 8.dp),
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(
-                                text = errorMsg,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.error,
+                                text = effectiveError,
+                                style = MaterialTheme.typography.bodySmall,
                                 modifier = Modifier.weight(1f)
                             )
-                            TextButton(onClick = onClearError) {
-                                Text(text = stringResource(R.string.action_close))
+                            IconButton(
+                                onClick = {
+                                    statusNotice = null
+                                    onClearError()
+                                }
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = stringResource(R.string.action_close)
+                                )
                             }
                         }
                     }
                 }
-            }
 
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-                contentAlignment = Alignment.TopCenter
-            ) {
-                when (messagesState) {
-                    UiState.Loading -> {
-                        Box(
-                            modifier = Modifier.fillMaxSize(),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            CircularProgressIndicator(
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.testTag("loading_indicator")
-                            )
-                        }
-                    }
-
-                    is UiState.Error -> {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(24.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = messagesState.message,
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = MaterialTheme.colorScheme.error,
-                                textAlign = TextAlign.Center
-                            )
-                        }
-                    }
-
-                    is UiState.Success -> {
-                        MessageFeed(
-                            messages = messagesState.data,
-                            currentUserId = currentUserId,
-                            activeReactionTargetId = activeReactionTargetId,
-                            onBubbleLongPress = { msgId ->
-                                activeReactionTargetId =
-                                    if (activeReactionTargetId == msgId) null else msgId
-                            },
-                            onSelectReaction = { message, emoji ->
-                                activeReactionTargetId = null
-                                onToggleReaction(message, emoji)
-                            },
-                            onDeleteMessage = { messageId ->
-                                activeReactionTargetId = null
-                                onDeleteMessage(messageId)
-                            },
-                            modifier = Modifier
-                                .widthIn(max = 760.dp)
-                                .fillMaxSize()
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(onClick = { showGiftSheet = true }) {
+                        Icon(
+                            imageVector = Icons.Default.CardGiftcard,
+                            contentDescription = stringResource(R.string.cd_send_gift)
                         )
                     }
-                }
-            }
-
-            ComposerBar(
-                text = composerText,
-                userCoins = userCoins,
-                showGiftTray = showGiftTray,
-                onToggleGiftTray = { showGiftTray = !showGiftTray },
-                onSendGift = { gift ->
-                    if (userCoins < gift.cost) {
-                        scope.launch {
-                            snackbarHostState.showSnackbar(
-                                context.getString(R.string.error_insufficient_coins)
-                            )
+                    OutlinedTextField(
+                        value = composerText,
+                        onValueChange = onComposerTextChanged,
+                        placeholder = {
+                            Text(text = stringResource(R.string.composer_placeholder))
+                        },
+                        modifier = Modifier.weight(1f),
+                        maxLines = 4
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Button(
+                        onClick = {
+                            val trimmed = composerText.trim()
+                            if (trimmed.isNotEmpty()) {
+                                if (userCoins < 0) {
+                                    statusNotice = context.getString(R.string.error_insufficient_coins)
+                                } else {
+                                    onSendMessage(trimmed)
+                                    onComposerTextChanged("")
+                                }
+                            }
                         }
-                    } else {
-                        showGiftTray = false
-                        onSendGift(gift)
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.Send,
+                            contentDescription = stringResource(R.string.cd_send_message)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(text = stringResource(R.string.action_send))
                     }
-                },
-                onTextChanged = onComposerTextChanged,
-                onSend = onSendMessage
-            )
-        }
-
-        SnackbarHost(
-            hostState = snackbarHostState,
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(bottom = 84.dp)
-        )
-
-        if (showRenameDialog && room != null) {
-            RenameRoomDialog(
-                initialName = room.name,
-                onDismiss = { showRenameDialog = false },
-                onConfirm = { newName ->
-                    showRenameDialog = false
-                    onRenameRoom(newName)
                 }
-            )
-        }
-
-        if (showAddMemberDialog && room != null) {
-            AddMemberDialog(
-                onDismiss = { showAddMemberDialog = false },
-                onConfirm = { query ->
-                    showAddMemberDialog = false
-                    onAddMember(query)
-                }
-            )
-        }
-
-        if (showSessionSheet) {
-            val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-            ModalBottomSheet(
-                onDismissRequest = { showSessionSheet = false },
-                sheetState = sheetState,
-                containerColor = MaterialTheme.colorScheme.surface,
-                contentColor = MaterialTheme.colorScheme.onSurface
-            ) {
-                SessionDiagnosticsSheetContent(
-                    userName = currentUserName,
-                    coins = userCoins,
-                    avatarBadge = userAvatarBadge,
-                    statusBio = userStatusBio,
-                    onOpenProfile = onOpenProfile?.let { openProfile ->
-                        {
-                            showSessionSheet = false
-                            openProfile()
-                        }
-                    },
-                    networkState = networkState,
-                    isLowDataMode = isLowDataMode,
-                    isDarkTheme = isDarkTheme,
-                    onClaimBonusCoins = onClaimBonusCoins,
-                    onToggleLowDataMode = onToggleLowDataMode,
-                    onToggleDarkTheme = onToggleDarkTheme,
-                    onAddMember = if (isRoomCreator && !isDirectRoom) {
-                        {
-                            showSessionSheet = false
-                            showAddMemberDialog = true
-                        }
-                    } else null,
-                    onRenameRoom = if (isRoomCreator && !isDirectRoom) {
-                        {
-                            showSessionSheet = false
-                            showRenameDialog = true
-                        }
-                    } else null,
-                    onLeaveRoom = {
-                        showSessionSheet = false
-                        onLeaveRoom()
-                    },
-                    onSignOut = {
-                        showSessionSheet = false
-                        onSignOut()
-                    },
-                    onDismiss = { showSessionSheet = false }
-                )
             }
         }
-    }
-}
-
-@Composable
-private fun MessageFeed(
-    messages: List<RoomMessage>,
-    currentUserId: String,
-    activeReactionTargetId: String?,
-    onBubbleLongPress: (String) -> Unit,
-    onSelectReaction: (RoomMessage, String) -> Unit,
-    onDeleteMessage: (String) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val listState = rememberLazyListState()
-
-    LaunchedEffect(messages.size) {
-        if (messages.isNotEmpty()) {
-            listState.animateScrollToItem(messages.lastIndex)
-        }
-    }
-
-    if (messages.isEmpty()) {
-        Box(
-            modifier = modifier.padding(32.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Icon(
-                    imageVector = Icons.Outlined.ChatBubbleOutline,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(44.dp)
-                )
-                Spacer(modifier = Modifier.height(12.dp))
+    ) { innerPadding ->
+        if (messagesState.isEmpty()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .padding(24.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
                 Text(
                     text = stringResource(R.string.empty_feed_title),
                     style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onBackground
+                    fontWeight = FontWeight.SemiBold
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
                     text = stringResource(R.string.empty_feed_subtitle),
                     style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                Spacer(modifier = Modifier.height(16.dp))
+                OutlinedButton(onClick = onClaimBonusCoins) {
+                    Icon(imageVector = Icons.Default.Refresh, contentDescription = null)
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(text = stringResource(R.string.coins_balance_format, userCoins))
+                }
+            }
+        } else {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                items(
+                    items = messagesState,
+                    key = { it.id }
+                ) { message ->
+                    val type = message.messageType()
+                    val isSystem = type == MessageType.SYSTEM
+                    val isGift = type == MessageType.GIFT
+                    val isMe = !isSystem && message.senderId == currentUserId
+                    MessageBubble(
+                        message = message,
+                        currentUserId = currentUserId,
+                        isMe = isMe,
+                        isSystem = isSystem,
+                        isGift = isGift,
+                        showReactionPicker = activeReactionTargetId == message.id,
+                        maxBubbleWidth = 300.dp,
+                        onLongPress = {
+                            activeReactionTargetId =
+                                if (activeReactionTargetId == message.id) null else message.id
+                        },
+                        onSelectReaction = { emoji ->
+                            onToggleReaction(message.id, emoji)
+                            activeReactionTargetId = null
+                        },
+                        onDeleteMessage = { onDeleteMessage(message.id) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                    )
+                }
             }
         }
-        return
     }
 
-    BoxWithConstraints(modifier = modifier) {
-        val maxBubbleWidth = (maxWidth * 0.82f).coerceAtMost(440.dp)
-        LazyColumn(
-            state = listState,
-            modifier = Modifier
-                .fillMaxSize()
-                .testTag("message_feed"),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            items(
-                items = messages,
-                key = { it.id }
-            ) { message ->
-                val type = message.messageType()
-                val isSystem = type == MessageType.SYSTEM
-                val isGift = type == MessageType.GIFT
-                val isMe = !isSystem && message.senderId == currentUserId
-                MessageBubble(
-                    message = message,
-                    currentUserId = currentUserId,
-                    isMe = isMe,
-                    isSystem = isSystem,
-                    isGift = isGift,
-                    showReactionPicker = activeReactionTargetId == message.id,
-                    maxBubbleWidth = maxBubbleWidth,
-                    onLongPress = { onBubbleLongPress(message.id) },
-                    onSelectReaction = { emoji -> onSelectReaction(message, emoji) },
-                    onDeleteMessage = { onDeleteMessage(message.id) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        
-                )
+    if (showGiftSheet) {
+        ModalBottomSheet(onDismissRequest = { showGiftSheet = false }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = stringResource(R.string.gift_tray_title),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = stringResource(R.string.coins_balance_format, userCoins),
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                }
+                HorizontalDivider()
+                val giftCost = 10
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf("🌹", "🎉", "💎").forEach { emoji ->
+                        Button(
+                            onClick = {
+                                if (userCoins < giftCost) {
+                                    statusNotice = context.getString(R.string.error_insufficient_coins)
+                                } else {
+                                    onSendGift(emoji, giftCost, currentUserName)
+                                }
+                                showGiftSheet = false
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(
+                                text = "$emoji • ${stringResource(R.string.gift_cost_badge, giftCost)}"
+                            )
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(imageVector = Icons.Default.NetworkCheck, contentDescription = null)
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(text = stringResource(R.string.gift_badge_label))
+                    }
+                    Switch(
+                        checked = isLowDataMode,
+                        onCheckedChange = onToggleLowDataMode
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(text = if (isDarkTheme) "Dark" else "Light")
+                    Switch(
+                        checked = isDarkTheme,
+                        onCheckedChange = onToggleDarkTheme
+                    )
+                }
+                Spacer(modifier = Modifier.height(8.dp))
             }
         }
+    }
+
+    if (showRenameDialog) {
+        AlertDialog(
+            onDismissRequest = { showRenameDialog = false },
+            title = { Text(text = stringResource(R.string.dialog_rename_room_title)) },
+            text = {
+                OutlinedTextField(
+                    value = renameInput,
+                    onValueChange = { renameInput = it },
+                    label = { Text(text = stringResource(R.string.dialog_room_name_label)) },
+                    singleLine = true
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        if (renameInput.isNotBlank()) {
+                            onRenameRoom(renameInput.trim())
+                        }
+                        showRenameDialog = false
+                    }
+                ) {
+                    Text(text = stringResource(R.string.action_save))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRenameDialog = false }) {
+                    Text(text = stringResource(R.string.action_cancel))
+                }
+            }
+        )
+    }
+
+    if (showAddMemberDialog) {
+        AlertDialog(
+            onDismissRequest = { showAddMemberDialog = false },
+            title = { Text(text = stringResource(R.string.dialog_add_member_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(text = stringResource(R.string.dialog_recipient_label))
+                    OutlinedTextField(
+                        value = recipientInput,
+                        onValueChange = { recipientInput = it },
+                        placeholder = { Text(text = stringResource(R.string.dialog_recipient_placeholder)) },
+                        singleLine = true
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        if (recipientInput.isNotBlank()) {
+                            onAddMember(recipientInput.trim())
+                        }
+                        showAddMemberDialog = false
+                    }
+                ) {
+                    Text(text = stringResource(R.string.action_add_member))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAddMemberDialog = false }) {
+                    Text(text = stringResource(R.string.action_cancel))
+                }
+            }
+        )
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun MessageBubble(
     message: RoomMessage,
@@ -527,529 +577,91 @@ private fun MessageBubble(
         else -> BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
     }
 
-    val giftMeta = remember(message.giftId) { PulseGifts.findById(message.giftId) }
-    val msgType = message.messageType()
+    val alignment = when {
+        isSystem -> Alignment.CenterHorizontally
+        isMe -> Alignment.End
+        else -> Alignment.Start
+    }
 
     Column(
         modifier = modifier,
-        horizontalAlignment = if (isMe) Alignment.End else Alignment.Start
+        horizontalAlignment = alignment
     ) {
-        Surface(
-            color = containerColor,
+        if (showReactionPicker) {
+            Row(
+                modifier = Modifier.padding(bottom = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                listOf("👍", "❤️", "😂", "🔥").forEach { emoji ->
+                    FilterChip(
+                        selected = false,
+                        onClick = { onSelectReaction(emoji) },
+                        label = { Text(text = emoji) }
+                    )
+                }
+                if (isMe || message.senderId == currentUserId) {
+                    IconButton(onClick = onDeleteMessage) {
+                        Icon(
+                            imageVector = Icons.Default.Delete,
+                            contentDescription = stringResource(R.string.action_delete_message)
+                        )
+                    }
+                }
+            }
+        }
+
+        Card(
             shape = bubbleShape,
+            colors = CardDefaults.cardColors(containerColor = containerColor),
             border = borderStroke,
-            tonalElevation = if (isMe && !isGift) 0.dp else 1.dp,
             modifier = Modifier
-                .widthIn(min = 90.dp, max = maxBubbleWidth)
+                .widthIn(max = maxBubbleWidth)
                 .clip(bubbleShape)
                 .combinedClickable(
-                    onClick = {},
+                    onClick = {
+                        if (showReactionPicker) onLongPress()
+                    },
                     onLongClick = onLongPress
                 )
-                .testTag("message_bubble_${message.id}")
         ) {
-            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-                if (!isMe || isGift) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.padding(bottom = 3.dp)
-                    ) {
-                        Text(
-                            text = when {
-                                isSystem -> stringResource(R.string.sender_system)
-                                isMe -> stringResource(R.string.sender_you)
-                                else -> message.senderName
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                        if (isGift) {
-                            Surface(
-                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
-                                shape = CircleShape
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.gift_badge_label),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                )
-                            }
-                        }
-                    }
+            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                val senderLabel = when {
+                    isSystem -> stringResource(R.string.sender_system)
+                    isMe -> stringResource(R.string.sender_you)
+                    else -> message.senderName.ifBlank { stringResource(R.string.sender_system) }
                 }
-
-                when (msgType) {
-                    MessageType.GIFT -> {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Text(
-                                text = giftMeta?.emoji ?: "🎁",
-                                style = MaterialTheme.typography.headlineMedium
-                            )
-                            Column {
-                                Text(
-                                    text = giftMeta?.let {
-                                        stringResource(R.string.gift_sent_caption, it.label)
-                                    } ?: message.text,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = textColor
-                                )
-                                val cost = message.giftCost ?: giftMeta?.cost
-                                if (cost != null) {
-                                    Text(
-                                        text = stringResource(R.string.gift_cost_badge, cost),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    else -> {
-                        Text(
-                            text = message.text,
-                            style = MaterialTheme.typography.bodyLarge.copy(
-                                fontWeight = if (isMe) FontWeight.Medium else FontWeight.Normal
-                            ),
-                            color = textColor
-                        )
-                    }
+                Text(
+                    text = senderLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = textColor.copy(alpha = 0.85f)
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                if (isGift) {
+                    Text(
+                        text = stringResource(R.string.gift_sent_caption),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = textColor
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
                 }
-
-                if (formattedTime.isNotEmpty()) {
+                Text(
+                    text = message.text,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = textColor
+                )
+                if (formattedTime.isNotBlank()) {
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
                         text = formattedTime,
                         style = MaterialTheme.typography.labelSmall,
-                        color = textColor.copy(alpha = 0.72f),
-                        textAlign = TextAlign.End,
+                        color = textColor.copy(alpha = 0.7f),
                         modifier = Modifier.align(Alignment.End)
                     )
                 }
             }
         }
-
-        if (message.reactions.isNotEmpty()) {
-            Spacer(modifier = Modifier.height(4.dp))
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                message.reactions.forEach { (emoji, users) ->
-                    if (users.isNotEmpty()) {
-                        val reactedByMe = currentUserId in users
-                        Surface(
-                            color = if (reactedByMe) {
-                                MaterialTheme.colorScheme.primaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.surfaceVariant
-                            },
-                            shape = CircleShape,
-                            border = BorderStroke(
-                                1.dp,
-                                if (reactedByMe) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)
-                                }
-                            ),
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .clickable { onSelectReaction(emoji) }
-                                .testTag("reaction_chip_${message.id}_$emoji")
-                        ) {
-                            Text(
-                                text = "$emoji ${users.size}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (reactedByMe) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurface
-                                },
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        AnimatedVisibility(visible = showReactionPicker) {
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceVariant,
-                shape = CircleShape,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                modifier = Modifier.padding(top = 6.dp)
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    QUICK_REACTIONS.forEach { emoji ->
-                        Text(
-                            text = emoji,
-                            style = MaterialTheme.typography.titleMedium,
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .clickable { onSelectReaction(emoji) }
-                                .padding(horizontal = 8.dp, vertical = 4.dp)
-                        )
-                    }
-
-                    if (isMe && !isSystem) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.error.copy(alpha = 0.14f),
-                            shape = CircleShape,
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .clickable(onClick = onDeleteMessage)
-                                .testTag("delete_message_${message.id}")
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.DeleteOutline,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.error,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(
-                                    text = stringResource(R.string.action_delete_message),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.error
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
     }
-}
-
-@Composable
-private fun ComposerBar(
-    text: String,
-    userCoins: Long,
-    showGiftTray: Boolean,
-    onToggleGiftTray: () -> Unit,
-    onSendGift: (PulseGift) -> Unit,
-    onTextChanged: (String) -> Unit,
-    onSend: () -> Unit
-) {
-    var isFocused by remember { mutableStateOf(false) }
-    val borderColor by animateColorAsState(
-        targetValue = if (isFocused) {
-            MaterialTheme.colorScheme.primary
-        } else {
-            MaterialTheme.colorScheme.outline
-        },
-        animationSpec = tween(durationMillis = 150),
-        label = "composer_border"
-    )
-    val canSend = text.isNotBlank()
-
-    Surface(
-        color = MaterialTheme.colorScheme.surface,
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .imePadding()
-        ) {
-
-            AnimatedVisibility(visible = showGiftTray) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
-                ) {
-                    HorizontalDivider(
-                        thickness = 1.dp,
-                        color = MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
-                    )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = stringResource(R.string.gift_tray_title),
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Text(
-                            text = stringResource(R.string.coins_balance_format, userCoins),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                    LazyRow(
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(bottom = 8.dp)
-                            .testTag("gift_tray")
-                    ) {
-                        items(PulseGifts.CATALOG, key = { it.id }) { gift ->
-                            val affordable = userCoins >= gift.cost
-                            Surface(
-                                color = MaterialTheme.colorScheme.surface,
-                                shape = MaterialTheme.shapes.medium,
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (affordable) {
-                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
-                                    } else {
-                                        MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)
-                                    }
-                                ),
-                                modifier = Modifier
-                                    .clip(MaterialTheme.shapes.medium)
-                                    .clickable { onSendGift(gift) }
-                                    .testTag("gift_item_${gift.id}")
-                            ) {
-                                Column(
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
-                                ) {
-                                    Text(
-                                        text = gift.emoji,
-                                        style = MaterialTheme.typography.titleLarge
-                                    )
-                                    Spacer(modifier = Modifier.height(4.dp))
-                                    Text(
-                                        text = gift.label,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                    Text(
-                                        text = stringResource(R.string.gift_cost_badge, gift.cost),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (affordable) {
-                                            MaterialTheme.colorScheme.primary
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurfaceVariant
-                                        }
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            HorizontalDivider(
-                thickness = 1.dp,
-                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)
-            )
-            Box(
-                modifier = Modifier.fillMaxWidth(),
-                contentAlignment = Alignment.Center
-            ) {
-                Row(
-                    modifier = Modifier
-                        .widthIn(max = 760.dp)
-                        .fillMaxWidth()
-                        .padding(horizontal = 8.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.Bottom,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    IconButton(
-                        onClick = onToggleGiftTray,
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .clip(CircleShape)
-                            .background(
-                                if (showGiftTray) MaterialTheme.colorScheme.primaryContainer
-                                else MaterialTheme.colorScheme.surfaceVariant
-                            )
-                            .testTag("gift_tray_button")
-                    ) {
-                        Icon(
-                            imageVector = if (showGiftTray) {
-                                Icons.Rounded.CardGiftcard
-                            } else {
-                                Icons.Outlined.CardGiftcard
-                            },
-                            contentDescription = stringResource(R.string.cd_send_gift),
-                            tint = if (showGiftTray) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            }
-                        )
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp, max = 120.dp)
-                            .clip(RoundedCornerShape(24.dp))
-                            .background(MaterialTheme.colorScheme.surfaceVariant)
-                            .border(1.dp, borderColor, RoundedCornerShape(24.dp))
-                            .padding(horizontal = 14.dp, vertical = 13.dp),
-                        contentAlignment = Alignment.CenterStart
-                    ) {
-                        if (text.isEmpty()) {
-                            Text(
-                                text = stringResource(R.string.composer_placeholder),
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        BasicTextField(
-                            value = text,
-                            onValueChange = { if (it.length <= 1000) onTextChanged(it) },
-                            textStyle = MaterialTheme.typography.bodyLarge.copy(
-                                color = MaterialTheme.colorScheme.onSurface
-                            ),
-                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                            keyboardOptions = KeyboardOptions(
-                                capitalization = KeyboardCapitalization.Sentences,
-                                imeAction = ImeAction.Send
-                            ),
-                            keyboardActions = KeyboardActions(
-                                onSend = { if (canSend) onSend() }
-                            ),
-                            maxLines = 4,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .onFocusChanged { isFocused = it.isFocused }
-                                .testTag("message_input")
-                        )
-                    }
-
-                    Button(
-                        onClick = onSend,
-                        enabled = canSend,
-                        shape = CircleShape,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.primary,
-                            contentColor = MaterialTheme.colorScheme.onPrimary,
-                            disabledContainerColor = MaterialTheme.colorScheme.surfaceVariant,
-                            disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant
-                        ),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("send_button")
-                    ) {
-                        Text(
-                            text = stringResource(R.string.action_send),
-                            style = MaterialTheme.typography.labelLarge
-                        )
-                        Spacer(modifier = Modifier.width(5.dp))
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.Send,
-                            contentDescription = stringResource(R.string.cd_send_message),
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun RenameRoomDialog(
-    initialName: String,
-    onDismiss: () -> Unit,
-    onConfirm: (String) -> Unit
-) {
-    var name by rememberSaveable(initialName) { mutableStateOf(initialName) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = MaterialTheme.colorScheme.surface,
-        title = {
-            Text(
-                text = stringResource(R.string.dialog_rename_room_title),
-                style = MaterialTheme.typography.titleLarge
-            )
-        },
-        text = {
-            OutlinedTextField(
-                value = name,
-                onValueChange = { if (it.length <= 60) name = it },
-                label = { Text(stringResource(R.string.dialog_room_name_label)) },
-                singleLine = true,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("rename_room_input")
-            )
-        },
-        confirmButton = {
-            Button(
-                onClick = { onConfirm(name) },
-                enabled = name.isNotBlank(),
-                modifier = Modifier.testTag("confirm_rename_room_button")
-            ) {
-                Text(stringResource(R.string.action_save))
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.action_cancel))
-            }
-        }
-    )
-}
-
-@Composable
-private fun AddMemberDialog(
-    onDismiss: () -> Unit,
-    onConfirm: (String) -> Unit
-) {
-    var query by rememberSaveable { mutableStateOf("") }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = MaterialTheme.colorScheme.surface,
-        title = {
-            Text(
-                text = stringResource(R.string.dialog_add_member_title),
-                style = MaterialTheme.typography.titleLarge
-            )
-        },
-        text = {
-            OutlinedTextField(
-                value = query,
-                onValueChange = { if (it.length <= 64) query = it },
-                label = { Text(stringResource(R.string.dialog_recipient_label)) },
-                placeholder = { Text(stringResource(R.string.dialog_recipient_placeholder)) },
-                singleLine = true,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("add_member_query_input")
-            )
-        },
-        confirmButton = {
-            Button(
-                onClick = { onConfirm(query) },
-                enabled = query.trim().length >= 3,
-                modifier = Modifier.testTag("confirm_add_member_button")
-            ) {
-                Text(stringResource(R.string.action_add_member))
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.action_cancel))
-            }
-        }
-    )
 }
