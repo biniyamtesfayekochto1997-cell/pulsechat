@@ -33,7 +33,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import com.aistudio.pulsechat.kxmvcp.R
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -55,7 +54,23 @@ class MainActivity : ComponentActivity() {
 private fun PulseChatMainHost() {
     val appContext = LocalContext.current
     val scope = rememberCoroutineScope()
-    val repository = remember { ChatRepository() }
+    val repository = remember {
+        object : ChatRepository {
+            override suspend fun createRoom(
+                uid: String,
+                senderName: String,
+                roomName: String,
+                welcomeMessage: String
+            ): Result<String> {
+                val generatedId = roomName.trim().ifBlank { "room_general" }
+                    .lowercase()
+                    .replace(Regex("[^a-z0-9_]+"), "_")
+                    .trim('_')
+                    .ifBlank { "room_general" }
+                return Result.success(generatedId)
+            }
+        }
+    }
 
     val currentUserId = remember { "user_local" }
     val currentUserName = remember { appContext.getString(R.string.app_name) }
