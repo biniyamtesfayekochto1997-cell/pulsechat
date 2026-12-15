@@ -62,6 +62,10 @@ private fun PulseChatMainHost() {
                 return flowOf(null)
             }
 
+            override fun observeContacts(uid: String): Flow<List<SavedContact>> {
+                return flowOf(emptyList())
+            }
+
             override suspend fun syncCurrentUserProfile(
                 uid: String,
                 displayName: String,
