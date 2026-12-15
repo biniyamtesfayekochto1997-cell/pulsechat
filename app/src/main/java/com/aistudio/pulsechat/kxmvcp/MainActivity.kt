@@ -96,6 +96,12 @@ private fun PulseChatMainHost() {
                 return Result.success(Unit)
             }
 
+            override suspend fun resolveRecipient(
+                query: String
+            ): Result<DirectoryEntry?> {
+                return Result.success(null)
+            }
+
             override suspend fun createRoom(
                 uid: String,
                 senderName: String,
