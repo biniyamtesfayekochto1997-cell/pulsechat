@@ -162,6 +162,14 @@ private fun PulseChatMainHost() {
                 return Result.success("dm_$baseId")
             }
 
+            override suspend fun addMemberToRoom(
+                uid: String,
+                roomId: String,
+                phoneOrUsername: String
+            ): Result<String> {
+                return Result.success(phoneOrUsername.trim())
+            }
+
             override suspend fun createRoom(
                 uid: String,
                 senderName: String,
