@@ -224,6 +224,16 @@ private fun PulseChatMainHost() {
                 return Result.success(Unit)
             }
 
+            override suspend fun toggleReaction(
+                roomId: String,
+                messageId: String,
+                uid: String,
+                emoji: String,
+                currentReactions: Map<String, List<String>>
+            ): Result<Unit> {
+                return Result.success(Unit)
+            }
+
             override suspend fun createRoom(
                 uid: String,
                 senderName: String,
