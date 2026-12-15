@@ -123,6 +123,15 @@ private fun PulseChatMainHost() {
                 return Result.success(Unit)
             }
 
+            override suspend fun ensureDefaultRoom(
+                uid: String,
+                senderName: String,
+                defaultRoomName: String,
+                welcomeMessage: String
+            ): Result<Unit> {
+                return Result.success(Unit)
+            }
+
             override suspend fun createRoom(
                 uid: String,
                 senderName: String,
