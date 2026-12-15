@@ -56,6 +56,15 @@ private fun PulseChatMainHost() {
     val scope = rememberCoroutineScope()
     val repository = remember {
         object : ChatRepository {
+            override suspend fun syncCurrentUserProfile(
+                uid: String,
+                displayName: String,
+                photoUrl: String?,
+                phoneNumber: String?
+            ): Result<Unit> {
+                return Result.success(Unit)
+            }
+
             override suspend fun createRoom(
                 uid: String,
                 senderName: String,
