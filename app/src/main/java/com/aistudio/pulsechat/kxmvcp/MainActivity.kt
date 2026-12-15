@@ -89,6 +89,13 @@ private fun PulseChatMainHost() {
                 return Result.success(newUsername)
             }
 
+            override suspend fun claimBonusCoins(
+                uid: String,
+                amount: Long
+            ): Result<Unit> {
+                return Result.success(Unit)
+            }
+
             override suspend fun createRoom(
                 uid: String,
                 senderName: String,
