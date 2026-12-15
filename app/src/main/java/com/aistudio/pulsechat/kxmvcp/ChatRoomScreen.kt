@@ -476,7 +476,7 @@ private fun MessageFeed(
                     onDeleteMessage = { onDeleteMessage(message.id) },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .animateItem()
+                        
                 )
             }
         }
