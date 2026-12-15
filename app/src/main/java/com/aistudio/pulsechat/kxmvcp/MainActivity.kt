@@ -70,6 +70,10 @@ private fun PulseChatMainHost() {
                 return flowOf(emptyList())
             }
 
+            override fun observeRoom(roomId: String): Flow<ChatRoom?> {
+                return flowOf(null)
+            }
+
             override suspend fun syncCurrentUserProfile(
                 uid: String,
                 displayName: String,
