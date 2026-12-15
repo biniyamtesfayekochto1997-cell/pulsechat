@@ -206,6 +206,17 @@ private fun PulseChatMainHost() {
                 return Result.success(Unit)
             }
 
+            override suspend fun sendGift(
+                roomId: String,
+                uid: String,
+                senderName: String,
+                gift: PulseGift,
+                memberUids: List<String>,
+                currentCoins: Long
+            ): Result<Unit> {
+                return Result.success(Unit)
+            }
+
             override suspend fun createRoom(
                 uid: String,
                 senderName: String,
