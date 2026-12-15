@@ -170,6 +170,17 @@ private fun PulseChatMainHost() {
                 return Result.success(phoneOrUsername.trim())
             }
 
+            override suspend fun joinRoomByCode(
+                uid: String,
+                rawCode: String
+            ): Result<String> {
+                val cleanCode = rawCode.trim().lowercase()
+                    .replace(Regex("[^a-z0-9_]+"), "_")
+                    .trim('_')
+                    .ifBlank { "room_general" }
+                return Result.success(cleanCode)
+            }
+
             override suspend fun createRoom(
                 uid: String,
                 senderName: String,
