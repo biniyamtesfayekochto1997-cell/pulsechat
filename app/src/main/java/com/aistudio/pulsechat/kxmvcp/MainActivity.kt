@@ -82,6 +82,13 @@ private fun PulseChatMainHost() {
                 return Result.success(Unit)
             }
 
+            override suspend fun updateUsername(
+                uid: String,
+                newUsername: String
+            ): Result<String> {
+                return Result.success(newUsername)
+            }
+
             override suspend fun createRoom(
                 uid: String,
                 senderName: String,
