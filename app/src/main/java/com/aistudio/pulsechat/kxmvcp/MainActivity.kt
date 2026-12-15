@@ -116,6 +116,13 @@ private fun PulseChatMainHost() {
                 return Result.success(Unit)
             }
 
+            override suspend fun deleteContact(
+                uid: String,
+                contactId: String
+            ): Result<Unit> {
+                return Result.success(Unit)
+            }
+
             override suspend fun createRoom(
                 uid: String,
                 senderName: String,
