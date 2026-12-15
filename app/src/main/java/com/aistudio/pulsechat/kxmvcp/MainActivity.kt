@@ -106,6 +106,16 @@ private fun PulseChatMainHost() {
                 return Result.success(null)
             }
 
+            override suspend fun saveContact(
+                uid: String,
+                contactId: String?,
+                name: String,
+                phoneNumber: String,
+                username: String
+            ): Result<Unit> {
+                return Result.success(Unit)
+            }
+
             override suspend fun createRoom(
                 uid: String,
                 senderName: String,
