@@ -147,6 +147,21 @@ private fun PulseChatMainHost() {
                 return Result.success(Unit)
             }
 
+            override suspend fun openOrCreateDirectRoom(
+                uid: String,
+                senderName: String,
+                recipientUid: String,
+                recipientName: String
+            ): Result<String> {
+                val baseId = recipientUid.trim().ifBlank {
+                    recipientName.trim().ifBlank { "direct_user" }
+                }.lowercase()
+                    .replace(Regex("[^a-z0-9_]+"), "_")
+                    .trim('_')
+                    .ifBlank { "direct_user" }
+                return Result.success("dm_$baseId")
+            }
+
             override suspend fun createRoom(
                 uid: String,
                 senderName: String,
