@@ -86,12 +86,22 @@ private val PulseChatDarkColors = darkColorScheme(
     outline = Color(0xFF2A3E4C)
 )
 
+private val AvatarPalette = listOf(
+    0xFF22C55E,
+    0xFF3B82F6,
+    0xFFF59E0B,
+    0xFFEC4899,
+    0xFF8B5CF6
+)
+
 private data class TelegramProfileInfo(
+    val uid: String = "",
     val displayName: String,
     val username: String,
     val phoneNumber: String,
     val bio: String,
     val coins: Int? = null,
+    val avatarColorHex: Long = 0xFF22C55E,
     val isCurrentUser: Boolean = false
 )
 
@@ -162,6 +172,7 @@ private fun saveUniqueUsername(
     rawUsername: String,
     displayName: String,
     bio: String,
+    avatarColorHex: Long,
     onResult: (Boolean, String) -> Unit
 ) {
     val cleanName = displayName.trim()
@@ -204,7 +215,8 @@ private fun saveUniqueUsername(
                 "phoneNumber" to phone,
                 "displayName" to cleanName,
                 "username" to "@$cleanUsername",
-                "bio" to bio.trim()
+                "bio" to bio.trim(),
+                "avatarColorHex" to avatarColorHex
             ),
             SetOptions.merge()
         )
@@ -213,6 +225,85 @@ private fun saveUniqueUsername(
     }.addOnFailureListener { e ->
         onResult(false, e.message ?: "Failed to save username")
     }
+}
+
+private fun loadPeerProfileFromFirestore(
+    db: FirebaseFirestore,
+    rawQuery: String,
+    onLoaded: (TelegramProfileInfo) -> Unit
+) {
+    val trimmed = rawQuery.trim()
+    val cleanKey = trimmed
+        .removePrefix("@")
+        .lowercase()
+        .replace(Regex("[^a-z0-9_+]+"), "_")
+        .trim('_')
+        .ifBlank { "friend_1" }
+
+    val fallbackProfile = TelegramProfileInfo(
+        uid = cleanKey,
+        displayName = trimmed.ifBlank { cleanKey },
+        username = if (cleanKey.startsWith("@")) cleanKey else "@$cleanKey",
+        phoneNumber = if (cleanKey.all { it.isDigit() }) "+$cleanKey" else "",
+        bio = "PulseChat Member",
+        coins = null,
+        avatarColorHex = 0xFF3B82F6,
+        isCurrentUser = false
+    )
+
+    fun readUserDoc(targetUid: String, defaultUsername: String, defaultName: String) {
+        db.collection("users").document(targetUid).get()
+            .addOnSuccessListener { userDoc ->
+                if (userDoc.exists()) {
+                    val name = userDoc.getString("displayName").orEmpty().ifBlank { defaultName }
+                    val uname = userDoc.getString("username").orEmpty().ifBlank { defaultUsername }
+                    val phone = userDoc.getString("phoneNumber").orEmpty()
+                    val formattedPhone = if (phone.isNotBlank() && !phone.startsWith("+")) {
+                        "+251$phone"
+                    } else {
+                        phone
+                    }
+                    val userBio = userDoc.getString("bio").orEmpty().ifBlank { "PulseChat Member" }
+                    val colorHex = userDoc.getLong("avatarColorHex") ?: 0xFF3B82F6
+                    onLoaded(
+                        TelegramProfileInfo(
+                            uid = targetUid,
+                            displayName = name,
+                            username = uname,
+                            phoneNumber = formattedPhone,
+                            bio = userBio,
+                            coins = null,
+                            avatarColorHex = colorHex,
+                            isCurrentUser = false
+                        )
+                    )
+                } else {
+                    onLoaded(fallbackProfile.copy(uid = targetUid, username = defaultUsername, displayName = defaultName))
+                }
+            }
+            .addOnFailureListener {
+                onLoaded(fallbackProfile)
+            }
+    }
+
+    db.collection("usernames").document(cleanKey).get()
+        .addOnSuccessListener { unameDoc ->
+            if (unameDoc.exists()) {
+                val mappedUid = unameDoc.getString("uid").orEmpty().ifBlank { cleanKey }
+                val mappedUsername = unameDoc.getString("username").orEmpty().ifBlank { "@$cleanKey" }
+                readUserDoc(mappedUid, mappedUsername, mappedUsername.removePrefix("@"))
+            } else {
+                val candidateUid = if (cleanKey.all { it.isDigit() } && !cleanKey.startsWith("251")) {
+                    "251$cleanKey"
+                } else {
+                    cleanKey
+                }
+                readUserDoc(candidateUid, "@$cleanKey", trimmed.ifBlank { cleanKey })
+            }
+        }
+        .addOnFailureListener {
+            onLoaded(fallbackProfile)
+        }
 }
 
 private fun createUniqueRoom(
@@ -826,13 +917,21 @@ private fun TelegramStyleProfileScreen(
     editableDisplayName: String,
     editableUsername: String,
     editableBio: String,
+    editableAvatarColorHex: Long,
     statusMessage: String?,
     onDisplayNameChange: (String) -> Unit,
     onUsernameChange: (String) -> Unit,
     onBioChange: (String) -> Unit,
+    onAvatarColorChange: (Long) -> Unit,
     onSaveSelfProfile: () -> Unit,
+    onBackToRooms: () -> Unit,
     onStartChatWithUser: (String) -> Unit
 ) {
+    val clipboardManager = LocalClipboardManager.current
+    val activeColor = Color(
+        if (profile.isCurrentUser) editableAvatarColorHex else profile.avatarColorHex
+    )
+
     val avatarLetter = profile.displayName
         .trim()
         .removePrefix("@")
@@ -865,16 +964,16 @@ private fun TelegramStyleProfileScreen(
         ) {
             Box(
                 modifier = Modifier
-                    .size(76.dp)
+                    .size(80.dp)
                     .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)),
+                    .background(activeColor.copy(alpha = 0.24f)),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
                     text = avatarLetter,
                     style = MaterialTheme.typography.headlineMedium,
                     fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary
+                    color = activeColor
                 )
             }
             Spacer(modifier = Modifier.height(12.dp))
@@ -885,7 +984,7 @@ private fun TelegramStyleProfileScreen(
             )
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-                text = if (profile.isCurrentUser) "online" else "PulseChat member",
+                text = if (profile.isCurrentUser) "online • Active account" else "PulseChat member",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.primary
             )
@@ -909,10 +1008,25 @@ private fun TelegramStyleProfileScreen(
                     )
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
                 }
-                TelegramProfileRow(
-                    label = "Username",
-                    value = normalizedUsername
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(modifier = Modifier.weight(1f)) {
+                        TelegramProfileRow(
+                            label = "Username",
+                            value = normalizedUsername,
+                            subtitle = "Tap Copy to share"
+                        )
+                    }
+                    TextButton(
+                        onClick = { clipboardManager.setText(AnnotatedString(normalizedUsername)) },
+                        modifier = Modifier.padding(end = 12.dp)
+                    ) {
+                        Text("Copy")
+                    }
+                }
                 if (profile.bio.isNotBlank()) {
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
                     TelegramProfileRow(
@@ -947,10 +1061,36 @@ private fun TelegramStyleProfileScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
-                        text = "Your Profile Details",
+                        text = "Edit Your Profile",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold
                     )
+                    Text(
+                        text = "Avatar Badge Color",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        AvatarPalette.forEach { hex ->
+                            val selected = editableAvatarColorHex == hex
+                            Box(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(hex))
+                                    .clickable { onAvatarColorChange(hex) },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (selected) {
+                                    Text(
+                                        text = "✓",
+                                        color = Color.White,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+                    }
                     OutlinedTextField(
                         value = editableDisplayName,
                         onValueChange = onDisplayNameChange,
@@ -992,16 +1132,33 @@ private fun TelegramStyleProfileScreen(
                     ) {
                         Text("Save Profile")
                     }
+                    OutlinedButton(
+                        onClick = onBackToRooms,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Back to Rooms")
+                    }
                 }
             }
         } else {
-            Button(
-                onClick = { onStartChatWithUser(profile.username.removePrefix("@")) },
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp)
+                    .padding(horizontal = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text("Send Message")
+                Button(
+                    onClick = { onStartChatWithUser(profile.uid.ifBlank { profile.username.removePrefix("@") }) },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Send Message")
+                }
+                OutlinedButton(
+                    onClick = onBackToRooms,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Back to Rooms")
+                }
             }
         }
     }
@@ -1163,6 +1320,9 @@ private fun PulseChatMainHost() {
     var bio by remember {
         mutableStateOf(prefs.getString("bio", "") ?: "")
     }
+    var avatarColorHex by remember {
+        mutableStateOf(prefs.getLong("avatar_color_hex", 0xFF22C55E))
+    }
     var profileStatusMessage by remember { mutableStateOf<String?>(null) }
     var roomStatusMessage by remember { mutableStateOf<String?>(null) }
     var dmStatusMessage by remember { mutableStateOf<String?>(null) }
@@ -1195,6 +1355,7 @@ private fun PulseChatMainHost() {
                         val remoteName = doc.getString("displayName").orEmpty()
                         val remoteUser = doc.getString("username").orEmpty()
                         val remoteBio = doc.getString("bio").orEmpty()
+                        val remoteColor = doc.getLong("avatarColorHex")
                         if (remoteName.isNotBlank() && displayName.isBlank()) {
                             displayName = remoteName
                             prefs.edit().putString("display_name", remoteName).apply()
@@ -1206,6 +1367,10 @@ private fun PulseChatMainHost() {
                         if (remoteBio.isNotBlank() && bio.isBlank()) {
                             bio = remoteBio
                             prefs.edit().putString("bio", remoteBio).apply()
+                        }
+                        if (remoteColor != null) {
+                            avatarColorHex = remoteColor
+                            prefs.edit().putLong("avatar_color_hex", remoteColor).apply()
                         }
                     }
                     if (displayName.isBlank() || username.isBlank()) {
@@ -1277,6 +1442,7 @@ private fun PulseChatMainHost() {
                             persistRoomsList()
                         }
                         inspectedPeerProfile = null
+                        activeScreen = "rooms"
                         activeRoomId = allowedRoomId
                         targetRoomId = allowedRoomId
                     },
@@ -1614,7 +1780,7 @@ private fun PulseChatMainHost() {
                         }
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(
-                            text = if (activeScreen == "profile") "Your Info" else activeSenderName,
+                            text = if (activeScreen == "profile") "Profile" else activeSenderName,
                             style = MaterialTheme.typography.titleMedium
                         )
                     }
@@ -1717,11 +1883,13 @@ private fun PulseChatMainHost() {
 
                     activeScreen == "profile" -> {
                         val activeProfile = inspectedPeerProfile ?: TelegramProfileInfo(
+                            uid = currentUserId,
                             displayName = displayName,
                             username = username,
                             phoneNumber = if (phoneNumber.isNotBlank()) "+251${phoneNumber.trim()}" else "",
                             bio = bio,
                             coins = userCoins,
+                            avatarColorHex = avatarColorHex,
                             isCurrentUser = true
                         )
                         TelegramStyleProfileScreen(
@@ -1729,6 +1897,7 @@ private fun PulseChatMainHost() {
                             editableDisplayName = displayName,
                             editableUsername = username,
                             editableBio = bio,
+                            editableAvatarColorHex = avatarColorHex,
                             statusMessage = profileStatusMessage,
                             onDisplayNameChange = {
                                 displayName = it
@@ -1739,6 +1908,10 @@ private fun PulseChatMainHost() {
                                 profileStatusMessage = null
                             },
                             onBioChange = { bio = it },
+                            onAvatarColorChange = { pickedHex ->
+                                avatarColorHex = pickedHex
+                                prefs.edit().putLong("avatar_color_hex", pickedHex).apply()
+                            },
                             onSaveSelfProfile = {
                                 saveUniqueUsername(
                                     db = db,
@@ -1746,7 +1919,8 @@ private fun PulseChatMainHost() {
                                     phone = phoneNumber.trim(),
                                     rawUsername = username,
                                     displayName = displayName,
-                                    bio = bio
+                                    bio = bio,
+                                    avatarColorHex = avatarColorHex
                                 ) { ok, msg ->
                                     if (ok) {
                                         val cleanName = displayName.trim()
@@ -1764,12 +1938,17 @@ private fun PulseChatMainHost() {
                                             .putString("display_name", cleanName)
                                             .putString("username", cleanUser)
                                             .putString("bio", cleanBio)
+                                            .putLong("avatar_color_hex", avatarColorHex)
                                             .apply()
-                                        activeScreen = "rooms"
                                     } else {
                                         profileStatusMessage = msg
                                     }
                                 }
+                            },
+                            onBackToRooms = {
+                                inspectedPeerProfile = null
+                                profileStatusMessage = null
+                                activeScreen = "rooms"
                             },
                             onStartChatWithUser = { peerId ->
                                 launchPrivateChat(peerId)
@@ -1794,7 +1973,7 @@ private fun PulseChatMainHost() {
                                     recipientQuery = it
                                     dmStatusMessage = null
                                 },
-                                label = { Text("Friend username or ID") },
+                                label = { Text("Friend @username or phone ID") },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth()
                             )
@@ -1806,16 +1985,11 @@ private fun PulseChatMainHost() {
                                 }
                                 OutlinedButton(
                                     onClick = {
-                                        val cleanTarget = recipientQuery.trim().ifBlank { "friend_1" }
-                                        inspectedPeerProfile = TelegramProfileInfo(
-                                            displayName = cleanTarget,
-                                            username = "@${cleanTarget.lowercase()}",
-                                            phoneNumber = "",
-                                            bio = "PulseChat Contact",
-                                            coins = null,
-                                            isCurrentUser = false
-                                        )
-                                        activeScreen = "profile"
+                                        loadPeerProfileFromFirestore(db, recipientQuery) { loaded ->
+                                            inspectedPeerProfile = loaded
+                                            profileStatusMessage = null
+                                            activeScreen = "profile"
+                                        }
                                     }
                                 ) {
                                     Text("View Profile")
