@@ -236,6 +236,61 @@ private fun createUniqueRoom(
     }
 }
 
+private fun openPrivateRoomSafely(
+    db: FirebaseFirestore,
+    roomId: String,
+    currentUid: String,
+    partnerUid: String,
+    onAllowed: (String) -> Unit,
+    onDenied: (String) -> Unit
+) {
+    val cleanRoomId = roomId.trim()
+    if (cleanRoomId.isBlank()) {
+        onDenied("Invalid room ID")
+        return
+    }
+
+    val roomRef = db.collection("rooms").document(cleanRoomId)
+    val allowedMembers = listOf(currentUid, partnerUid)
+        .map { it.trim() }
+        .filter { it.isNotBlank() }
+        .distinct()
+
+    roomRef.get()
+        .addOnSuccessListener { doc ->
+            if (!doc.exists()) {
+                roomRef.set(
+                    mapOf(
+                        "roomId" to cleanRoomId,
+                        "isPrivate" to true,
+                        "members" to allowedMembers,
+                        "createdAt" to FieldValue.serverTimestamp()
+                    ),
+                    SetOptions.merge()
+                ).addOnSuccessListener {
+                    onAllowed(cleanRoomId)
+                }.addOnFailureListener { e ->
+                    onDenied(e.message ?: "Failed to create private room")
+                }
+            } else {
+                val isPrivate = doc.getBoolean("isPrivate") ?: false
+                @Suppress("UNCHECKED_CAST")
+                val members = (doc.get("members") as? List<String>).orEmpty()
+                if (isPrivate && members.isNotEmpty() && !members.contains(currentUid)) {
+                    onDenied("This is a private room. Access denied.")
+                } else {
+                    if (isPrivate && partnerUid.isNotBlank() && !members.contains(partnerUid)) {
+                        roomRef.update("members", FieldValue.arrayUnion(currentUid, partnerUid))
+                    }
+                    onAllowed(cleanRoomId)
+                }
+            }
+        }
+        .addOnFailureListener { e ->
+            onDenied(e.message ?: "Unable to verify room access")
+        }
+}
+
 @Composable
 private fun TelegramProfileRow(
     label: String,
@@ -596,6 +651,7 @@ private fun PulseChatMainHost() {
     }
     var profileStatusMessage by remember { mutableStateOf<String?>(null) }
     var roomStatusMessage by remember { mutableStateOf<String?>(null) }
+    var dmStatusMessage by remember { mutableStateOf<String?>(null) }
     var userCoins by remember { mutableIntStateOf(100) }
     var activeScreen by remember { mutableStateOf("rooms") }
     var inspectedPeerProfile by remember { mutableStateOf<TelegramProfileInfo?>(null) }
@@ -636,6 +692,35 @@ private fun PulseChatMainHost() {
 
     fun persistRoomsList() {
         prefs.edit().putString("saved_rooms", rooms.joinToString(",")).apply()
+    }
+
+    fun launchPrivateChat(rawTarget: String) {
+        val cleanTarget = rawTarget.trim().ifBlank { "friend_1" }
+        val normalizedTargetId = cleanTarget.removePrefix("@")
+            .lowercase()
+            .replace(Regex("[^a-z0-9_]+"), "_")
+            .trim('_')
+            .ifBlank { "friend_1" }
+        val candidateRoomId = "dm_$normalizedTargetId"
+        openPrivateRoomSafely(
+            db = db,
+            roomId = candidateRoomId,
+            currentUid = currentUserId,
+            partnerUid = normalizedTargetId,
+            onAllowed = { allowedRoomId ->
+                dmStatusMessage = null
+                if (!rooms.contains(allowedRoomId)) {
+                    rooms.add(allowedRoomId)
+                    persistRoomsList()
+                }
+                inspectedPeerProfile = null
+                activeRoomId = allowedRoomId
+                targetRoomId = allowedRoomId
+            },
+            onDenied = { deniedReason ->
+                dmStatusMessage = deniedReason
+            }
+        )
     }
 
     val messagesByRoom = remember { mutableStateMapOf<String, MutableList<RoomMessage>>() }
@@ -801,6 +886,7 @@ private fun PulseChatMainHost() {
                         targetRoomId = ""
                         inspectedPeerProfile = null
                         roomStatusMessage = null
+                        dmStatusMessage = null
                         activeScreen = "rooms"
                         scope.launch { drawerState.close() }
                     }
@@ -822,6 +908,7 @@ private fun PulseChatMainHost() {
                     onClick = {
                         targetRoomId = ""
                         inspectedPeerProfile = null
+                        dmStatusMessage = null
                         activeScreen = "contacts"
                         scope.launch { drawerState.close() }
                     }
@@ -1035,23 +1122,7 @@ private fun PulseChatMainHost() {
                                 }
                             },
                             onStartChatWithUser = { peerId ->
-                                scope.launch {
-                                    val cleanTarget = peerId.trim().ifBlank { "friend_1" }
-                                    repository.openOrCreateDirectRoom(
-                                        uid = currentUserId,
-                                        senderName = displayName,
-                                        recipientUid = cleanTarget,
-                                        recipientName = cleanTarget
-                                    ).getOrNull()?.let { dmRoomId ->
-                                        if (!rooms.contains(dmRoomId)) {
-                                            rooms.add(dmRoomId)
-                                            persistRoomsList()
-                                        }
-                                        inspectedPeerProfile = null
-                                        activeRoomId = dmRoomId
-                                        targetRoomId = dmRoomId
-                                    }
-                                }
+                                launchPrivateChat(peerId)
                             }
                         )
                     }
@@ -1069,31 +1140,17 @@ private fun PulseChatMainHost() {
                             )
                             OutlinedTextField(
                                 value = recipientQuery,
-                                onValueChange = { recipientQuery = it },
+                                onValueChange = {
+                                    recipientQuery = it
+                                    dmStatusMessage = null
+                                },
                                 label = { Text("Friend username or ID") },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth()
                             )
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button(
-                                    onClick = {
-                                        scope.launch {
-                                            val cleanTarget = recipientQuery.trim().ifBlank { "friend_1" }
-                                            repository.openOrCreateDirectRoom(
-                                                uid = currentUserId,
-                                                senderName = displayName,
-                                                recipientUid = cleanTarget,
-                                                recipientName = cleanTarget
-                                            ).getOrNull()?.let { dmRoomId ->
-                                                if (!rooms.contains(dmRoomId)) {
-                                                    rooms.add(dmRoomId)
-                                                    persistRoomsList()
-                                                }
-                                                activeRoomId = dmRoomId
-                                                targetRoomId = dmRoomId
-                                            }
-                                        }
-                                    }
+                                    onClick = { launchPrivateChat(recipientQuery) }
                                 ) {
                                     Text("Start Private Chat")
                                 }
@@ -1113,6 +1170,13 @@ private fun PulseChatMainHost() {
                                 ) {
                                     Text("View Profile")
                                 }
+                            }
+                            if (!dmStatusMessage.isNullOrBlank()) {
+                                Text(
+                                    text = dmStatusMessage.orEmpty(),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error
+                                )
                             }
                         }
                     }
@@ -1237,32 +1301,26 @@ private fun PulseChatMainHost() {
                             Spacer(modifier = Modifier.height(20.dp))
                             OutlinedTextField(
                                 value = recipientQuery,
-                                onValueChange = { recipientQuery = it },
+                                onValueChange = {
+                                    recipientQuery = it
+                                    dmStatusMessage = null
+                                },
                                 label = { Text("Friend username or ID") },
                                 singleLine = true
                             )
                             Spacer(modifier = Modifier.height(8.dp))
                             OutlinedButton(
-                                onClick = {
-                                    scope.launch {
-                                        val cleanTarget = recipientQuery.trim().ifBlank { "friend_1" }
-                                        repository.openOrCreateDirectRoom(
-                                            uid = currentUserId,
-                                            senderName = displayName,
-                                            recipientUid = cleanTarget,
-                                            recipientName = cleanTarget
-                                        ).getOrNull()?.let { dmRoomId ->
-                                            if (!rooms.contains(dmRoomId)) {
-                                                rooms.add(dmRoomId)
-                                                persistRoomsList()
-                                            }
-                                            activeRoomId = dmRoomId
-                                            targetRoomId = dmRoomId
-                                        }
-                                    }
-                                }
+                                onClick = { launchPrivateChat(recipientQuery) }
                             ) {
                                 Text("Start Private Chat")
+                            }
+                            if (!dmStatusMessage.isNullOrBlank()) {
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = dmStatusMessage.orEmpty(),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error
+                                )
                             }
                         }
                     }
