@@ -114,6 +114,13 @@ private fun formatTimestampTime(ts: Timestamp?): String {
     return SimpleDateFormat("HH:mm", Locale.getDefault()).format(ts.toDate())
 }
 
+private fun formatRoomDisplayLabel(roomId: String, myUid: String): String {
+    if (!roomId.startsWith("dm_")) return roomId
+    val parts = roomId.removePrefix("dm_").split("_")
+    val otherId = parts.firstOrNull { it.isNotBlank() && it != myUid }
+    return if (!otherId.isNullOrBlank()) "Private Chat ($otherId)" else roomId
+}
+
 private fun sendPulseMessage(
     db: FirebaseFirestore,
     roomId: String,
@@ -478,7 +485,7 @@ private fun EnhancedRoomMessagesView(
             }
             Column(horizontalAlignment = Alignment.End) {
                 Text(
-                    text = roomId,
+                    text = formatRoomDisplayLabel(roomId, currentUserId),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold
                 )
@@ -1135,13 +1142,17 @@ private fun PulseChatMainHost() {
                 saved.split(",")
                     .map { it.trim() }
                     .filter { it.isNotBlank() }
+                    .distinct()
                     .forEach { if (!contains(it)) add(it) }
             }
         }
     }
 
     fun persistRoomsList() {
-        prefs.edit().putString("saved_rooms", rooms.joinToString(",")).apply()
+        val cleanUnique = rooms.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+        rooms.clear()
+        rooms.addAll(cleanUnique)
+        prefs.edit().putString("saved_rooms", cleanUnique.joinToString(",")).apply()
     }
 
     DisposableEffect(isSignedIn, currentUserId) {
@@ -1207,11 +1218,12 @@ private fun PulseChatMainHost() {
     val editedIds = remember { mutableStateMapOf<String, Boolean>() }
     val replyMap = remember { mutableStateMapOf<String, Pair<String, String>>() }
     val currentRoomKey = activeRoomId.ifBlank { targetRoomId }
+    val isActivelyViewingRoom = targetRoomId.isNotBlank() && targetRoomId == currentRoomKey
 
-    LaunchedEffect(currentRoomKey, composerText, currentUserId) {
+    LaunchedEffect(isActivelyViewingRoom, currentRoomKey, composerText, currentUserId) {
         if (currentRoomKey.isNotBlank() && currentUserId.isNotBlank()) {
             val roomDoc = db.collection("rooms").document(currentRoomKey)
-            if (composerText.isNotBlank()) {
+            if (isActivelyViewingRoom && composerText.isNotBlank()) {
                 roomDoc.set(
                     mapOf("typingUsers" to FieldValue.arrayUnion(currentUserId)),
                     SetOptions.merge()
@@ -1225,7 +1237,7 @@ private fun PulseChatMainHost() {
         }
     }
 
-    DisposableEffect(currentRoomKey, currentUserId) {
+    DisposableEffect(currentRoomKey, currentUserId, isActivelyViewingRoom) {
         if (currentRoomKey.isBlank()) {
             onDispose {}
         } else {
@@ -1255,7 +1267,11 @@ private fun PulseChatMainHost() {
 
                         @Suppress("UNCHECKED_CAST")
                         val seenBy = (doc.get("seenBy") as? List<String>).orEmpty()
-                        if (senderId.isNotBlank() && senderId != currentUserId && !seenBy.contains(currentUserId)) {
+                        if (isActivelyViewingRoom &&
+                            senderId.isNotBlank() &&
+                            senderId != currentUserId &&
+                            !seenBy.contains(currentUserId)
+                        ) {
                             doc.reference.update("seenBy", FieldValue.arrayUnion(currentUserId))
                         }
                         seenByMap[doc.id] = seenBy
@@ -1760,6 +1776,7 @@ private fun PulseChatMainHost() {
                     }
 
                     else -> {
+                        val uniqueRooms = rooms.distinct()
                         Column(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -1767,13 +1784,13 @@ private fun PulseChatMainHost() {
                                 .padding(16.dp),
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
-                            if (rooms.isNotEmpty()) {
+                            if (uniqueRooms.isNotEmpty()) {
                                 Text(
                                     text = "Saved Rooms & Chats",
                                     style = MaterialTheme.typography.titleMedium
                                 )
                                 Spacer(modifier = Modifier.height(8.dp))
-                                rooms.forEach { roomItem ->
+                                uniqueRooms.forEach { roomItem ->
                                     OutlinedButton(
                                         onClick = {
                                             activeRoomId = roomItem
@@ -1783,7 +1800,7 @@ private fun PulseChatMainHost() {
                                             .fillMaxWidth()
                                             .padding(vertical = 3.dp)
                                     ) {
-                                        Text(roomItem)
+                                        Text(formatRoomDisplayLabel(roomItem, currentUserId))
                                     }
                                 }
                                 Spacer(modifier = Modifier.height(16.dp))
