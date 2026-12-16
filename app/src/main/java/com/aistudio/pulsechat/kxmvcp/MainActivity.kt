@@ -173,6 +173,69 @@ private fun saveUniqueUsername(
     }
 }
 
+private fun createUniqueRoom(
+    db: FirebaseFirestore,
+    uid: String,
+    senderName: String,
+    rawRoomName: String,
+    welcomeMessage: String,
+    onResult: (Boolean, String, String) -> Unit
+) {
+    val cleanRoomId = rawRoomName.trim()
+        .lowercase()
+        .replace(Regex("[^a-z0-9_]+"), "_")
+        .trim('_')
+
+    if (cleanRoomId.length < 3) {
+        onResult(false, "", "Room name must be at least 3 characters")
+        return
+    }
+
+    val registryRef = db.collection("room_names").document(cleanRoomId)
+    val roomRef = db.collection("rooms").document(cleanRoomId)
+
+    db.runTransaction { tx ->
+        val existing = tx.get(registryRef)
+        val ownerUid = existing.getString("uid")
+        if (existing.exists() && ownerUid != null && ownerUid.isNotBlank() && ownerUid != uid) {
+            throw IllegalStateException("Room name '$cleanRoomId' is already taken")
+        }
+
+        tx.set(
+            registryRef,
+            mapOf(
+                "roomId" to cleanRoomId,
+                "uid" to uid,
+                "createdAt" to FieldValue.serverTimestamp()
+            ),
+            SetOptions.merge()
+        )
+        tx.set(
+            roomRef,
+            mapOf(
+                "roomId" to cleanRoomId,
+                "name" to rawRoomName.trim(),
+                "ownerUid" to uid,
+                "createdAt" to FieldValue.serverTimestamp()
+            ),
+            SetOptions.merge()
+        )
+    }.addOnSuccessListener {
+        if (welcomeMessage.isNotBlank()) {
+            sendPulseMessage(
+                db = db,
+                roomId = cleanRoomId,
+                senderId = uid,
+                senderName = senderName,
+                text = welcomeMessage
+            )
+        }
+        onResult(true, cleanRoomId, "Created room '$cleanRoomId'")
+    }.addOnFailureListener { e ->
+        onResult(false, "", e.message ?: "Failed to create room")
+    }
+}
+
 @Composable
 private fun TelegramProfileRow(
     label: String,
@@ -532,6 +595,7 @@ private fun PulseChatMainHost() {
         mutableStateOf(prefs.getString("bio", "Building PulseChat") ?: "Building PulseChat")
     }
     var profileStatusMessage by remember { mutableStateOf<String?>(null) }
+    var roomStatusMessage by remember { mutableStateOf<String?>(null) }
     var userCoins by remember { mutableIntStateOf(100) }
     var activeScreen by remember { mutableStateOf("rooms") }
     var inspectedPeerProfile by remember { mutableStateOf<TelegramProfileInfo?>(null) }
@@ -736,6 +800,7 @@ private fun PulseChatMainHost() {
                     onClick = {
                         targetRoomId = ""
                         inspectedPeerProfile = null
+                        roomStatusMessage = null
                         activeScreen = "rooms"
                         scope.launch { drawerState.close() }
                     }
@@ -1123,37 +1188,50 @@ private fun PulseChatMainHost() {
 
                             OutlinedTextField(
                                 value = searchQuery,
-                                onValueChange = { searchQuery = it },
+                                onValueChange = {
+                                    searchQuery = it
+                                    roomStatusMessage = null
+                                },
                                 label = { Text("Room name") },
                                 singleLine = true
                             )
                             Spacer(modifier = Modifier.height(12.dp))
                             Button(
                                 onClick = {
-                                    scope.launch {
-                                        val roomName = searchQuery.ifBlank {
-                                            "PulseChat"
-                                        }
-                                        val welcome = "Start the conversation in this room"
-                                        repository.createRoom(
-                                            uid = currentUserId,
-                                            senderName = displayName,
-                                            roomName = roomName,
-                                            welcomeMessage = welcome
-                                        ).getOrNull()?.let { createdId ->
-                                            if (createdId.isNotBlank()) {
-                                                if (!rooms.contains(createdId)) {
-                                                    rooms.add(createdId)
-                                                    persistRoomsList()
-                                                }
-                                                activeRoomId = createdId
-                                                targetRoomId = createdId
+                                    val roomName = searchQuery.trim().ifBlank {
+                                        "PulseChat"
+                                    }
+                                    val welcome = "Start the conversation in this room"
+                                    createUniqueRoom(
+                                        db = db,
+                                        uid = currentUserId,
+                                        senderName = displayName,
+                                        rawRoomName = roomName,
+                                        welcomeMessage = welcome
+                                    ) { ok, createdId, msg ->
+                                        if (ok && createdId.isNotBlank()) {
+                                            roomStatusMessage = null
+                                            if (!rooms.contains(createdId)) {
+                                                rooms.add(createdId)
+                                                persistRoomsList()
                                             }
+                                            activeRoomId = createdId
+                                            targetRoomId = createdId
+                                        } else {
+                                            roomStatusMessage = msg
                                         }
                                     }
                                 }
                             ) {
                                 Text("Save")
+                            }
+                            if (!roomStatusMessage.isNullOrBlank()) {
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = roomStatusMessage.orEmpty(),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error
+                                )
                             }
 
                             Spacer(modifier = Modifier.height(20.dp))
