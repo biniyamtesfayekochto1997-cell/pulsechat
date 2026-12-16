@@ -24,6 +24,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -57,7 +58,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.google.firebase.Timestamp
@@ -118,7 +121,7 @@ private fun formatRoomDisplayLabel(roomId: String, myUid: String): String {
     if (!roomId.startsWith("dm_")) return roomId
     val parts = roomId.removePrefix("dm_").split("_")
     val otherId = parts.firstOrNull { it.isNotBlank() && it != myUid }
-    return if (!otherId.isNullOrBlank()) "Private Chat ($otherId)" else roomId
+    return if (!otherId.isNullOrBlank()) "Private Chat ($otherId)" else "Private Chat"
 }
 
 private fun sendPulseMessage(
@@ -345,7 +348,7 @@ private fun resolveTwoWayDmRoom(
         .trim('_')
 
     if (cleanQuery.isBlank()) {
-        onError("Enter a friend username or ID")
+        onError("Enter a friend @username or phone ID")
         return
     }
 
@@ -356,12 +359,20 @@ private fun resolveTwoWayDmRoom(
             } else {
                 cleanQuery
             }
+            if (resolvedPartnerUid == currentUid.trim()) {
+                onError("You cannot start a private chat with yourself")
+                return@addOnSuccessListener
+            }
             val pair = listOf(currentUid.trim(), resolvedPartnerUid).sorted()
             val dmRoomId = "dm_${pair[0]}_${pair[1]}"
             val label = if (doc.exists()) "@$cleanQuery" else cleanQuery
             onResolved(dmRoomId, resolvedPartnerUid, label)
         }
         .addOnFailureListener {
+            if (cleanQuery == currentUid.trim()) {
+                onError("You cannot start a private chat with yourself")
+                return@addOnFailureListener
+            }
             val pair = listOf(currentUid.trim(), cleanQuery).sorted()
             onResolved("dm_${pair[0]}_${pair[1]}", cleanQuery, cleanQuery)
         }
@@ -453,6 +464,7 @@ private fun MessageReactionsRow(
 private fun EnhancedRoomMessagesView(
     roomId: String,
     currentUserId: String,
+    availableTargetRooms: List<String>,
     messages: List<RoomMessage>,
     typingUsers: List<String>,
     seenByMap: Map<String, List<String>>,
@@ -463,12 +475,58 @@ private fun EnhancedRoomMessagesView(
     onBackClick: () -> Unit,
     onComposerTextChanged: (String) -> Unit,
     onSendMessage: (String, RoomMessage?) -> Unit,
+    onForwardMessage: (String, RoomMessage) -> Unit,
     onToggleReaction: (String, String) -> Unit,
     onEditMessage: (String, String) -> Unit,
     onDeleteMessage: (String) -> Unit
 ) {
+    val clipboardManager = LocalClipboardManager.current
     var replyingTo by remember { mutableStateOf<RoomMessage?>(null) }
     var editingMessage by remember { mutableStateOf<RoomMessage?>(null) }
+    var forwardingMessage by remember { mutableStateOf<RoomMessage?>(null) }
+    var copiedNotice by remember { mutableStateOf<String?>(null) }
+
+    if (forwardingMessage != null) {
+        val targetMsg = forwardingMessage!!
+        val destinations = availableTargetRooms.filter { it != roomId }.distinct()
+        AlertDialog(
+            onDismissRequest = { forwardingMessage = null },
+            title = { Text("Forward Message") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "\"${targetMsg.text}\"",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (destinations.isEmpty()) {
+                        Text(
+                            text = "No other saved room available yet.",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    } else {
+                        destinations.forEach { destRoom ->
+                            OutlinedButton(
+                                onClick = {
+                                    onForwardMessage(destRoom, targetMsg)
+                                    forwardingMessage = null
+                                    copiedNotice = "Forwarded to ${formatRoomDisplayLabel(destRoom, currentUserId)}"
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(formatRoomDisplayLabel(destRoom, currentUserId))
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { forwardingMessage = null }) {
+                    Text("Close")
+                }
+            }
+        )
+    }
 
     Column(
         modifier = Modifier
@@ -498,6 +556,15 @@ private fun EnhancedRoomMessagesView(
                     )
                 }
             }
+        }
+
+        if (!copiedNotice.isNullOrBlank()) {
+            Text(
+                text = copiedNotice.orEmpty(),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(vertical = 2.dp)
+            )
         }
 
         HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
@@ -605,6 +672,19 @@ private fun EnhancedRoomMessagesView(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.End
                         ) {
+                            TextButton(
+                                onClick = {
+                                    clipboardManager.setText(AnnotatedString(msg.text))
+                                    copiedNotice = "Copied to clipboard"
+                                }
+                            ) {
+                                Text("Copy", style = MaterialTheme.typography.labelSmall)
+                            }
+                            TextButton(
+                                onClick = { forwardingMessage = msg }
+                            ) {
+                                Text("Forward", style = MaterialTheme.typography.labelSmall)
+                            }
                             TextButton(
                                 onClick = {
                                     editingMessage = null
@@ -1560,6 +1640,7 @@ private fun PulseChatMainHost() {
                         EnhancedRoomMessagesView(
                             roomId = currentRoomKey,
                             currentUserId = currentUserId,
+                            availableTargetRooms = rooms.distinct(),
                             messages = currentRoomMessages,
                             typingUsers = currentTypingUsers,
                             seenByMap = seenByMap,
@@ -1583,6 +1664,15 @@ private fun PulseChatMainHost() {
                                     )
                                     composerText = ""
                                 }
+                            },
+                            onForwardMessage = { destinationRoomId, sourceMsg ->
+                                sendPulseMessage(
+                                    db = db,
+                                    roomId = destinationRoomId,
+                                    senderId = currentUserId,
+                                    senderName = activeSenderName,
+                                    text = "Forwarded (${sourceMsg.senderName}): ${sourceMsg.text}"
+                                )
                             },
                             onToggleReaction = { messageId, emoji ->
                                 if (currentRoomKey.isNotBlank() && messageId.isNotBlank()) {
