@@ -6,9 +6,12 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -41,6 +44,7 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -60,6 +64,9 @@ import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.SetOptions
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
@@ -102,20 +109,36 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+private fun formatMessageTime(date: Date?): String {
+    if (date == null) return ""
+    return SimpleDateFormat("HH:mm", Locale.getDefault()).format(date)
+}
+
 private fun sendPulseMessage(
     db: FirebaseFirestore,
     roomId: String,
     senderId: String,
     senderName: String,
-    text: String
+    text: String,
+    replyToMessageId: String? = null,
+    replyToSender: String? = null,
+    replyToText: String? = null
 ) {
     if (roomId.isBlank() || text.isBlank()) return
-    val payload = hashMapOf(
+    val payload = hashMapOf<String, Any?>(
         "senderId" to senderId,
         "senderName" to senderName,
         "text" to text,
+        "seenBy" to listOf(senderId),
+        "reactions" to emptyMap<String, List<String>>(),
+        "edited" to false,
         "createdAt" to FieldValue.serverTimestamp()
     )
+    if (!replyToMessageId.isNullOrBlank()) {
+        payload["replyToMessageId"] = replyToMessageId
+        payload["replyToSender"] = replyToSender.orEmpty()
+        payload["replyToText"] = replyToText.orEmpty()
+    }
     db.collection("rooms")
         .document(roomId)
         .collection("messages")
@@ -216,6 +239,7 @@ private fun createUniqueRoom(
                 "roomId" to cleanRoomId,
                 "name" to rawRoomName.trim(),
                 "ownerUid" to uid,
+                "isPrivate" to false,
                 "createdAt" to FieldValue.serverTimestamp()
             ),
             SetOptions.merge()
@@ -289,6 +313,379 @@ private fun openPrivateRoomSafely(
         .addOnFailureListener { e ->
             onDenied(e.message ?: "Unable to verify room access")
         }
+}
+
+private fun resolveTwoWayDmRoom(
+    db: FirebaseFirestore,
+    currentUid: String,
+    rawRecipient: String,
+    onResolved: (roomId: String, partnerUid: String, labelName: String) -> Unit,
+    onError: (String) -> Unit
+) {
+    val cleanQuery = rawRecipient.trim()
+        .removePrefix("@")
+        .lowercase()
+        .replace(Regex("[^a-z0-9_]+"), "_")
+        .trim('_')
+
+    if (cleanQuery.isBlank()) {
+        onError("Enter a friend username or ID")
+        return
+    }
+
+    db.collection("usernames").document(cleanQuery).get()
+        .addOnSuccessListener { doc ->
+            val resolvedPartnerUid = if (doc.exists()) {
+                doc.getString("uid")?.trim().takeUnless { it.isNullOrBlank() } ?: cleanQuery
+            } else {
+                cleanQuery
+            }
+            val pair = listOf(currentUid.trim(), resolvedPartnerUid).sorted()
+            val dmRoomId = "dm_${pair[0]}_${pair[1]}"
+            val label = if (doc.exists()) "@$cleanQuery" else cleanQuery
+            onResolved(dmRoomId, resolvedPartnerUid, label)
+        }
+        .addOnFailureListener {
+            val pair = listOf(currentUid.trim(), cleanQuery).sorted()
+            onResolved("dm_${pair[0]}_${pair[1]}", cleanQuery, cleanQuery)
+        }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun MessageReactionsRow(
+    message: RoomMessage,
+    currentUserId: String,
+    onToggleReaction: (String, String) -> Unit
+) {
+    val quickEmojis = listOf("👍", "❤️", "😂", "🔥")
+    val entries = message.reactions.filterValues { it.isNotEmpty() }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 4.dp)
+    ) {
+        if (entries.isNotEmpty()) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                entries.forEach { (emoji, users) ->
+                    val reactedByMe = users.contains(currentUserId)
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (reactedByMe) {
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.24f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant
+                        },
+                        modifier = Modifier.clickable {
+                            onToggleReaction(message.id, emoji)
+                        }
+                    ) {
+                        Text(
+                            text = "$emoji ${users.size}",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = if (reactedByMe) FontWeight.Bold else FontWeight.Normal,
+                            color = if (reactedByMe) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(3.dp))
+        }
+
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            quickEmojis.forEach { emoji ->
+                val isSelected = message.reactions[emoji]?.contains(currentUserId) == true
+                Text(
+                    text = emoji,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (isSelected) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(
+                            if (isSelected) {
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                            } else {
+                                Color.Transparent
+                            }
+                        )
+                        .clickable { onToggleReaction(message.id, emoji) }
+                        .padding(horizontal = 4.dp, vertical = 2.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun EnhancedRoomMessagesView(
+    roomId: String,
+    currentUserId: String,
+    currentUserName: String,
+    messages: List<RoomMessage>,
+    typingUsers: List<String>,
+    composerText: String,
+    onBackClick: () -> Unit,
+    onComposerTextChanged: (String) -> Unit,
+    onSendMessage: (String, RoomMessage?) -> Unit,
+    onToggleReaction: (String, String) -> Unit,
+    onEditMessage: (String, String) -> Unit,
+    onDeleteMessage: (String) -> Unit
+) {
+    var replyingTo by remember { mutableStateOf<RoomMessage?>(null) }
+    var editingMessage by remember { mutableStateOf<RoomMessage?>(null) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(12.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            TextButton(onClick = onBackClick) {
+                Text("← Back")
+            }
+            Column(horizontalAlignment = Alignment.End) {
+                Text(
+                    text = roomId,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+                val activeTypers = typingUsers.filter { it != currentUserId }
+                if (activeTypers.isNotEmpty()) {
+                    Text(
+                        text = "typing...",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+        }
+
+        HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
+
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            if (messages.isEmpty()) {
+                Text(
+                    text = "No messages yet. Say hello!",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = 16.dp)
+                )
+            }
+
+            messages.forEach { msg ->
+                val isMine = msg.senderId == currentUserId
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (isMine) {
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                        } else {
+                            MaterialTheme.colorScheme.surface
+                        }
+                    )
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = if (isMine) "You" else msg.senderName,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = if (isMine) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                }
+                            )
+                            val timeStr = formatMessageTime(msg.createdAt)
+                            val seenLabel = if (isMine && msg.seenBy.any { it != currentUserId }) {
+                                " • Seen"
+                            } else if (isMine) {
+                                " • Sent"
+                            } else {
+                                ""
+                            }
+                            Text(
+                                text = "$timeStr$seenLabel${if (msg.edited) " • edited" else ""}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+
+                        if (!msg.replyToText.isNullOrBlank()) {
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = "Reply to ${msg.replyToSender ?: "User"}: ${msg.replyToText}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = msg.text,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+
+                        MessageReactionsRow(
+                            message = msg,
+                            currentUserId = currentUserId,
+                            onToggleReaction = onToggleReaction
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End
+                        ) {
+                            TextButton(
+                                onClick = {
+                                    editingMessage = null
+                                    replyingTo = msg
+                                }
+                            ) {
+                                Text("Reply", style = MaterialTheme.typography.labelSmall)
+                            }
+                            if (isMine) {
+                                TextButton(
+                                    onClick = {
+                                        replyingTo = null
+                                        editingMessage = msg
+                                        onComposerTextChanged(msg.text)
+                                    }
+                                ) {
+                                    Text("Edit", style = MaterialTheme.typography.labelSmall)
+                                }
+                                TextButton(
+                                    onClick = { onDeleteMessage(msg.id) }
+                                ) {
+                                    Text(
+                                        "Delete",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.error
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (replyingTo != null || editingMessage != null) {
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 4.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = if (editingMessage != null) {
+                            "Editing: ${editingMessage?.text}"
+                        } else {
+                            "Replying to ${replyingTo?.senderName}: ${replyingTo?.text}"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 1,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(
+                        onClick = {
+                            replyingTo = null
+                            editingMessage = null
+                            onComposerTextChanged("")
+                        }
+                    ) {
+                        Text("Cancel")
+                    }
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedTextField(
+                value = composerText,
+                onValueChange = onComposerTextChanged,
+                placeholder = { Text("Type a message...") },
+                singleLine = true,
+                modifier = Modifier.weight(1f)
+            )
+            Button(
+                onClick = {
+                    val trimmed = composerText.trim()
+                    if (trimmed.isNotEmpty()) {
+                        val activeEdit = editingMessage
+                        if (activeEdit != null) {
+                            onEditMessage(activeEdit.id, trimmed)
+                            editingMessage = null
+                            onComposerTextChanged("")
+                        } else {
+                            val activeReply = replyingTo
+                            onSendMessage(trimmed, activeReply)
+                            replyingTo = null
+                        }
+                    }
+                }
+            ) {
+                Text(if (editingMessage != null) "Save" else "Send")
+            }
+        }
+    }
 }
 
 @Composable
@@ -567,13 +964,8 @@ private fun PulseChatMainHost() {
                 recipientUid: String,
                 recipientName: String
             ): Result<String> {
-                val baseId = recipientUid.trim().ifBlank {
-                    recipientName.trim().ifBlank { "direct_user" }
-                }.lowercase()
-                    .replace(Regex("[^a-z0-9_]+"), "_")
-                    .trim('_')
-                    .ifBlank { "direct_user" }
-                return Result.success("dm_$baseId")
+                val pair = listOf(uid.trim(), recipientUid.trim()).sorted()
+                return Result.success("dm_${pair[0]}_${pair[1]}")
             }
 
             override suspend fun addMemberToRoom(
@@ -652,6 +1044,9 @@ private fun PulseChatMainHost() {
     var profileStatusMessage by remember { mutableStateOf<String?>(null) }
     var roomStatusMessage by remember { mutableStateOf<String?>(null) }
     var dmStatusMessage by remember { mutableStateOf<String?>(null) }
+    var discoverQuery by remember { mutableStateOf("") }
+    var discoverResults = remember { mutableStateListOf<String>() }
+    var discoverStatus by remember { mutableStateOf<String?>(null) }
     var userCoins by remember { mutableIntStateOf(100) }
     var activeScreen by remember { mutableStateOf("rooms") }
     var inspectedPeerProfile by remember { mutableStateOf<TelegramProfileInfo?>(null) }
@@ -660,9 +1055,7 @@ private fun PulseChatMainHost() {
     var searchQuery by remember { mutableStateOf("") }
     var recipientQuery by remember { mutableStateOf("") }
     var composerText by remember { mutableStateOf("") }
-    var actionError by remember { mutableStateOf<String?>(null) }
     var isLowDataMode by remember { mutableStateOf(false) }
-    var isDarkTheme by remember { mutableStateOf(true) }
 
     var isSignedIn by remember {
         mutableStateOf(prefs.getBoolean("signed_in", false))
@@ -695,42 +1088,71 @@ private fun PulseChatMainHost() {
     }
 
     fun launchPrivateChat(rawTarget: String) {
-        val cleanTarget = rawTarget.trim().ifBlank { "friend_1" }
-        val normalizedTargetId = cleanTarget.removePrefix("@")
-            .lowercase()
-            .replace(Regex("[^a-z0-9_]+"), "_")
-            .trim('_')
-            .ifBlank { "friend_1" }
-        val candidateRoomId = "dm_$normalizedTargetId"
-        openPrivateRoomSafely(
+        resolveTwoWayDmRoom(
             db = db,
-            roomId = candidateRoomId,
             currentUid = currentUserId,
-            partnerUid = normalizedTargetId,
-            onAllowed = { allowedRoomId ->
-                dmStatusMessage = null
-                if (!rooms.contains(allowedRoomId)) {
-                    rooms.add(allowedRoomId)
-                    persistRoomsList()
-                }
-                inspectedPeerProfile = null
-                activeRoomId = allowedRoomId
-                targetRoomId = allowedRoomId
+            rawRecipient = rawTarget,
+            onResolved = { dmRoomId, partnerUid, _ ->
+                openPrivateRoomSafely(
+                    db = db,
+                    roomId = dmRoomId,
+                    currentUid = currentUserId,
+                    partnerUid = partnerUid,
+                    onAllowed = { allowedRoomId ->
+                        dmStatusMessage = null
+                        if (!rooms.contains(allowedRoomId)) {
+                            rooms.add(allowedRoomId)
+                            persistRoomsList()
+                        }
+                        inspectedPeerProfile = null
+                        activeRoomId = allowedRoomId
+                        targetRoomId = allowedRoomId
+                    },
+                    onDenied = { deniedReason ->
+                        dmStatusMessage = deniedReason
+                    }
+                )
             },
-            onDenied = { deniedReason ->
-                dmStatusMessage = deniedReason
+            onError = { err ->
+                dmStatusMessage = err
             }
         )
     }
 
     val messagesByRoom = remember { mutableStateMapOf<String, MutableList<RoomMessage>>() }
+    val typingByRoom = remember { mutableStateMapOf<String, List<String>>() }
     val currentRoomKey = activeRoomId.ifBlank { targetRoomId }
 
-    DisposableEffect(currentRoomKey) {
+    LaunchedEffect(currentRoomKey, composerText, currentUserId) {
+        if (currentRoomKey.isNotBlank() && currentUserId.isNotBlank()) {
+            val roomDoc = db.collection("rooms").document(currentRoomKey)
+            if (composerText.isNotBlank()) {
+                roomDoc.set(
+                    mapOf("typingUsers" to FieldValue.arrayUnion(currentUserId)),
+                    SetOptions.merge()
+                )
+            } else {
+                roomDoc.set(
+                    mapOf("typingUsers" to FieldValue.arrayRemove(currentUserId)),
+                    SetOptions.merge()
+                )
+            }
+        }
+    }
+
+    DisposableEffect(currentRoomKey, currentUserId) {
         if (currentRoomKey.isBlank()) {
             onDispose {}
         } else {
             val list = messagesByRoom.getOrPut(currentRoomKey) { mutableStateListOf() }
+            val roomListener = db.collection("rooms")
+                .document(currentRoomKey)
+                .addSnapshotListener { roomSnap, _ ->
+                    @Suppress("UNCHECKED_CAST")
+                    val typers = (roomSnap?.get("typingUsers") as? List<String>).orEmpty()
+                    typingByRoom[currentRoomKey] = typers
+                }
+
             val registration = db.collection("rooms")
                 .document(currentRoomKey)
                 .collection("messages")
@@ -741,23 +1163,60 @@ private fun PulseChatMainHost() {
                         val text = doc.getString("text") ?: return@mapNotNull null
                         val senderId = doc.getString("senderId") ?: ""
                         val senderName = doc.getString("senderName") ?: "PulseChat"
+                        val edited = doc.getBoolean("edited") ?: false
+                        val createdAt = doc.getDate("createdAt")
+                        val replyToMessageId = doc.getString("replyToMessageId")
+                        val replyToSender = doc.getString("replyToSender")
+                        val replyToText = doc.getString("replyToText")
+
+                        @Suppress("UNCHECKED_CAST")
+                        val seenBy = (doc.get("seenBy") as? List<String>).orEmpty()
+                        if (senderId.isNotBlank() && senderId != currentUserId && !seenBy.contains(currentUserId)) {
+                            doc.reference.update("seenBy", FieldValue.arrayUnion(currentUserId))
+                        }
+
+                        @Suppress("UNCHECKED_CAST")
+                        val rawReactions = doc.get("reactions") as? Map<String, Any?>
+                        val parsedReactions: Map<String, List<String>> = rawReactions
+                            ?.mapNotNull { (k, v) ->
+                                @Suppress("UNCHECKED_CAST")
+                                val users = (v as? List<*>)?.mapNotNull { it as? String }.orEmpty()
+                                if (k.isNotBlank()) k to users else null
+                            }
+                            ?.toMap()
+                            .orEmpty()
+
                         RoomMessage(
                             id = doc.id,
                             senderId = senderId,
                             senderName = senderName,
-                            text = text
+                            text = text,
+                            createdAt = createdAt,
+                            seenBy = seenBy,
+                            reactions = parsedReactions,
+                            edited = edited,
+                            replyToMessageId = replyToMessageId,
+                            replyToSender = replyToSender,
+                            replyToText = replyToText
                         )
                     }
                     list.clear()
                     list.addAll(synced)
                 }
             onDispose {
+                db.collection("rooms").document(currentRoomKey)
+                    .set(
+                        mapOf("typingUsers" to FieldValue.arrayRemove(currentUserId)),
+                        SetOptions.merge()
+                    )
+                roomListener.remove()
                 registration.remove()
             }
         }
     }
 
     val currentRoomMessages = messagesByRoom[currentRoomKey].orEmpty()
+    val currentTypingUsers = typingByRoom[currentRoomKey].orEmpty()
 
     if (!isSignedIn) {
         Surface(
@@ -985,41 +1444,58 @@ private fun PulseChatMainHost() {
             ) {
                 when {
                     targetRoomId.isNotBlank() -> {
-                        ChatRoomScreen(
+                        EnhancedRoomMessagesView(
+                            roomId = currentRoomKey,
                             currentUserId = currentUserId,
                             currentUserName = displayName,
-                            userCoins = userCoins,
-                            roomState = activeRoomId.ifBlank { targetRoomId },
-                            messagesState = currentRoomMessages,
-                            networkState = null,
-                            isLowDataMode = isLowDataMode,
-                            isDarkTheme = isDarkTheme,
+                            messages = currentRoomMessages,
+                            typingUsers = currentTypingUsers,
                             composerText = composerText,
-                            actionError = actionError,
-                            onBackClick = {
-                                targetRoomId = ""
-                            },
-                            onComposerTextChanged = { updated ->
-                                composerText = updated
-                            },
-                            onSendMessage = { text ->
-                                val cleanText = text.trim()
-                                if (cleanText.isNotEmpty() && currentRoomKey.isNotBlank()) {
+                            onBackClick = { targetRoomId = "" },
+                            onComposerTextChanged = { updated -> composerText = updated },
+                            onSendMessage = { cleanText, replyTarget ->
+                                if (currentRoomKey.isNotBlank()) {
                                     sendPulseMessage(
                                         db = db,
                                         roomId = currentRoomKey,
                                         senderId = currentUserId,
                                         senderName = displayName,
-                                        text = cleanText
+                                        text = cleanText,
+                                        replyToMessageId = replyTarget?.id,
+                                        replyToSender = replyTarget?.senderName,
+                                        replyToText = replyTarget?.text
                                     )
                                     composerText = ""
                                 }
                             },
-                            onSendGift = { _, cost, _ ->
-                                if (userCoins >= cost) {
-                                    userCoins -= cost
-                                } else {
-                                    actionError = "Not enough coins"
+                            onToggleReaction = { messageId, emoji ->
+                                if (currentRoomKey.isNotBlank() && messageId.isNotBlank()) {
+                                    val msg = currentRoomMessages.firstOrNull { it.id == messageId }
+                                    val existingUsers = msg?.reactions?.get(emoji).orEmpty()
+                                    val updatedUsers = if (existingUsers.contains(currentUserId)) {
+                                        existingUsers - currentUserId
+                                    } else {
+                                        existingUsers + currentUserId
+                                    }
+                                    db.collection("rooms")
+                                        .document(currentRoomKey)
+                                        .collection("messages")
+                                        .document(messageId)
+                                        .update("reactions.$emoji", updatedUsers)
+                                }
+                            },
+                            onEditMessage = { messageId, newText ->
+                                if (currentRoomKey.isNotBlank() && messageId.isNotBlank()) {
+                                    db.collection("rooms")
+                                        .document(currentRoomKey)
+                                        .collection("messages")
+                                        .document(messageId)
+                                        .update(
+                                            mapOf(
+                                                "text" to newText,
+                                                "edited" to true
+                                            )
+                                        )
                                 }
                             },
                             onDeleteMessage = { messageId ->
@@ -1030,41 +1506,6 @@ private fun PulseChatMainHost() {
                                         .document(messageId)
                                         .delete()
                                 }
-                            },
-                            onRenameRoom = { newName ->
-                                if (newName.isNotBlank()) {
-                                    activeRoomId = newName
-                                }
-                            },
-                            onAddMember = { _ -> },
-                            onClaimBonusCoins = {
-                                userCoins += 25
-                            },
-                            onToggleReaction = { _, _ -> },
-                            onLeaveRoom = {
-                                val nextRoom = rooms.firstOrNull { it != targetRoomId }
-                                if (nextRoom != null) {
-                                    activeRoomId = nextRoom
-                                    targetRoomId = nextRoom
-                                } else {
-                                    targetRoomId = ""
-                                }
-                            },
-                            onToggleLowDataMode = { enabled ->
-                                isLowDataMode = enabled
-                            },
-                            onToggleDarkTheme = { enabled ->
-                                isDarkTheme = enabled
-                            },
-                            onClearError = {
-                                actionError = null
-                            },
-                            onSignOut = {
-                                prefs.edit().putBoolean("signed_in", false).apply()
-                                targetRoomId = ""
-                                inspectedPeerProfile = null
-                                isSignedIn = false
-                                codeSent = false
                             }
                         )
                     }
@@ -1219,8 +1660,8 @@ private fun PulseChatMainHost() {
                         Column(
                             modifier = Modifier
                                 .fillMaxSize()
+                                .verticalScroll(rememberScrollState())
                                 .padding(16.dp),
-                            verticalArrangement = Arrangement.Center,
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             if (rooms.isNotEmpty()) {
@@ -1244,9 +1685,7 @@ private fun PulseChatMainHost() {
                                 }
                                 Spacer(modifier = Modifier.height(16.dp))
                             } else {
-                                Text(
-                                    text = "No messages yet"
-                                )
+                                Text(text = "No messages yet")
                                 Spacer(modifier = Modifier.height(8.dp))
                             }
 
@@ -1256,15 +1695,14 @@ private fun PulseChatMainHost() {
                                     searchQuery = it
                                     roomStatusMessage = null
                                 },
-                                label = { Text("Room name") },
-                                singleLine = true
+                                label = { Text("New unique room name") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
                             )
-                            Spacer(modifier = Modifier.height(12.dp))
+                            Spacer(modifier = Modifier.height(10.dp))
                             Button(
                                 onClick = {
-                                    val roomName = searchQuery.trim().ifBlank {
-                                        "PulseChat"
-                                    }
+                                    val roomName = searchQuery.trim().ifBlank { "PulseChat" }
                                     val welcome = "Start the conversation in this room"
                                     createUniqueRoom(
                                         db = db,
@@ -1298,15 +1736,86 @@ private fun PulseChatMainHost() {
                                 )
                             }
 
-                            Spacer(modifier = Modifier.height(20.dp))
+                            Spacer(modifier = Modifier.height(18.dp))
+                            HorizontalDivider()
+                            Spacer(modifier = Modifier.height(14.dp))
+
+                            OutlinedTextField(
+                                value = discoverQuery,
+                                onValueChange = {
+                                    discoverQuery = it
+                                    discoverStatus = null
+                                },
+                                label = { Text("Search public rooms") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            OutlinedButton(
+                                onClick = {
+                                    val q = discoverQuery.trim().lowercase()
+                                    db.collection("rooms").get()
+                                        .addOnSuccessListener { snap ->
+                                            val matches = snap.documents.mapNotNull { doc ->
+                                                val isPrivate = doc.getBoolean("isPrivate") ?: false
+                                                val id = doc.getString("roomId") ?: doc.id
+                                                val matchesText = q.isBlank() || id.lowercase().contains(q)
+                                                if (!isPrivate && matchesText) id else null
+                                            }
+                                            discoverResults.clear()
+                                            discoverResults.addAll(matches)
+                                            discoverStatus = if (matches.isEmpty()) {
+                                                "No public rooms found"
+                                            } else {
+                                                "Found ${matches.size} public room(s)"
+                                            }
+                                        }
+                                        .addOnFailureListener {
+                                            discoverStatus = "Could not search rooms"
+                                        }
+                                }
+                            ) {
+                                Text("Find Public Rooms")
+                            }
+                            if (!discoverStatus.isNullOrBlank()) {
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = discoverStatus.orEmpty(),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            discoverResults.forEach { foundRoomId ->
+                                OutlinedButton(
+                                    onClick = {
+                                        if (!rooms.contains(foundRoomId)) {
+                                            rooms.add(foundRoomId)
+                                            persistRoomsList()
+                                        }
+                                        activeRoomId = foundRoomId
+                                        targetRoomId = foundRoomId
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 2.dp)
+                                ) {
+                                    Text("Join: $foundRoomId")
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(18.dp))
+                            HorizontalDivider()
+                            Spacer(modifier = Modifier.height(14.dp))
+
                             OutlinedTextField(
                                 value = recipientQuery,
                                 onValueChange = {
                                     recipientQuery = it
                                     dmStatusMessage = null
                                 },
-                                label = { Text("Friend username or ID") },
-                                singleLine = true
+                                label = { Text("Friend @username or ID") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
                             )
                             Spacer(modifier = Modifier.height(8.dp))
                             OutlinedButton(
