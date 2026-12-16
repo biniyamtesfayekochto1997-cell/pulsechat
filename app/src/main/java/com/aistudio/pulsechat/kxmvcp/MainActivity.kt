@@ -312,8 +312,8 @@ private fun openPrivateRoomSafely(
                 if (isPrivate && members.isNotEmpty() && !members.contains(currentUid)) {
                     onDenied("This is a private room. Access denied.")
                 } else {
-                    if (isPrivate && partnerUid.isNotBlank() && !members.contains(partnerUid)) {
-                        roomRef.update("members", FieldValue.arrayUnion(currentUid, partnerUid))
+                    if (isPrivate && allowedMembers.isNotEmpty()) {
+                        roomRef.update("members", FieldValue.arrayUnion(*allowedMembers.toTypedArray()))
                     }
                     onAllowed(cleanRoomId)
                 }
@@ -1142,6 +1142,30 @@ private fun PulseChatMainHost() {
 
     fun persistRoomsList() {
         prefs.edit().putString("saved_rooms", rooms.joinToString(",")).apply()
+    }
+
+    DisposableEffect(isSignedIn, currentUserId) {
+        if (!isSignedIn || currentUserId == "user_local") {
+            onDispose {}
+        } else {
+            val reg = db.collection("rooms")
+                .whereArrayContains("members", currentUserId)
+                .addSnapshotListener { snap, err ->
+                    if (err != null || snap == null) return@addSnapshotListener
+                    var changed = false
+                    snap.documents.forEach { doc ->
+                        val roomId = (doc.getString("roomId") ?: doc.id).trim()
+                        if (roomId.isNotBlank() && !rooms.contains(roomId)) {
+                            rooms.add(roomId)
+                            changed = true
+                        }
+                    }
+                    if (changed) {
+                        persistRoomsList()
+                    }
+                }
+            onDispose { reg.remove() }
+        }
     }
 
     fun launchPrivateChat(rawTarget: String) {
