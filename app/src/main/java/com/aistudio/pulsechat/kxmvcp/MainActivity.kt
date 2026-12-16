@@ -60,12 +60,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.google.firebase.Timestamp
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.SetOptions
 import java.text.SimpleDateFormat
-import java.util.Date
 import java.util.Locale
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
@@ -109,9 +109,9 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private fun formatMessageTime(date: Date?): String {
-    if (date == null) return ""
-    return SimpleDateFormat("HH:mm", Locale.getDefault()).format(date)
+private fun formatTimestampTime(ts: Timestamp?): String {
+    if (ts == null) return ""
+    return SimpleDateFormat("HH:mm", Locale.getDefault()).format(ts.toDate())
 }
 
 private fun sendPulseMessage(
@@ -354,12 +354,13 @@ private fun resolveTwoWayDmRoom(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun MessageReactionsRow(
-    message: RoomMessage,
+    messageId: String,
+    reactions: Map<String, List<String>>,
     currentUserId: String,
     onToggleReaction: (String, String) -> Unit
 ) {
     val quickEmojis = listOf("👍", "❤️", "😂", "🔥")
-    val entries = message.reactions.filterValues { it.isNotEmpty() }
+    val entries = reactions.filterValues { it.isNotEmpty() }
 
     Column(
         modifier = Modifier
@@ -381,7 +382,7 @@ private fun MessageReactionsRow(
                             MaterialTheme.colorScheme.surfaceVariant
                         },
                         modifier = Modifier.clickable {
-                            onToggleReaction(message.id, emoji)
+                            onToggleReaction(messageId, emoji)
                         }
                     ) {
                         Text(
@@ -406,7 +407,7 @@ private fun MessageReactionsRow(
             verticalAlignment = Alignment.CenterVertically
         ) {
             quickEmojis.forEach { emoji ->
-                val isSelected = message.reactions[emoji]?.contains(currentUserId) == true
+                val isSelected = reactions[emoji]?.contains(currentUserId) == true
                 Text(
                     text = emoji,
                     style = MaterialTheme.typography.bodySmall,
@@ -424,7 +425,7 @@ private fun MessageReactionsRow(
                                 Color.Transparent
                             }
                         )
-                        .clickable { onToggleReaction(message.id, emoji) }
+                        .clickable { onToggleReaction(messageId, emoji) }
                         .padding(horizontal = 4.dp, vertical = 2.dp)
                 )
             }
@@ -436,9 +437,12 @@ private fun MessageReactionsRow(
 private fun EnhancedRoomMessagesView(
     roomId: String,
     currentUserId: String,
-    currentUserName: String,
     messages: List<RoomMessage>,
     typingUsers: List<String>,
+    seenByMap: Map<String, List<String>>,
+    reactionsMap: Map<String, Map<String, List<String>>>,
+    editedIds: Set<String>,
+    replyMap: Map<String, Pair<String, String>>,
     composerText: String,
     onBackClick: () -> Unit,
     onComposerTextChanged: (String) -> Unit,
@@ -500,6 +504,11 @@ private fun EnhancedRoomMessagesView(
 
             messages.forEach { msg ->
                 val isMine = msg.senderId == currentUserId
+                val msgSeenBy = seenByMap[msg.id].orEmpty()
+                val msgReactions = reactionsMap[msg.id].orEmpty()
+                val isEdited = editedIds.contains(msg.id)
+                val replyPair = replyMap[msg.id]
+
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(12.dp),
@@ -530,8 +539,8 @@ private fun EnhancedRoomMessagesView(
                                     MaterialTheme.colorScheme.onSurface
                                 }
                             )
-                            val timeStr = formatMessageTime(msg.createdAt)
-                            val seenLabel = if (isMine && msg.seenBy.any { it != currentUserId }) {
+                            val timeStr = formatTimestampTime(msg.createdAt)
+                            val seenLabel = if (isMine && msgSeenBy.any { it != currentUserId }) {
                                 " • Seen"
                             } else if (isMine) {
                                 " • Sent"
@@ -539,13 +548,13 @@ private fun EnhancedRoomMessagesView(
                                 ""
                             }
                             Text(
-                                text = "$timeStr$seenLabel${if (msg.edited) " • edited" else ""}",
+                                text = "$timeStr$seenLabel${if (isEdited) " • edited" else ""}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
 
-                        if (!msg.replyToText.isNullOrBlank()) {
+                        if (replyPair != null && replyPair.second.isNotBlank()) {
                             Spacer(modifier = Modifier.height(4.dp))
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
@@ -553,7 +562,7 @@ private fun EnhancedRoomMessagesView(
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Text(
-                                    text = "Reply to ${msg.replyToSender ?: "User"}: ${msg.replyToText}",
+                                    text = "Reply to ${replyPair.first}: ${replyPair.second}",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 2,
@@ -570,7 +579,8 @@ private fun EnhancedRoomMessagesView(
                         )
 
                         MessageReactionsRow(
-                            message = msg,
+                            messageId = msg.id,
+                            reactions = msgReactions,
                             currentUserId = currentUserId,
                             onToggleReaction = onToggleReaction
                         )
@@ -1045,7 +1055,7 @@ private fun PulseChatMainHost() {
     var roomStatusMessage by remember { mutableStateOf<String?>(null) }
     var dmStatusMessage by remember { mutableStateOf<String?>(null) }
     var discoverQuery by remember { mutableStateOf("") }
-    var discoverResults = remember { mutableStateListOf<String>() }
+    val discoverResults = remember { mutableStateListOf<String>() }
     var discoverStatus by remember { mutableStateOf<String?>(null) }
     var userCoins by remember { mutableIntStateOf(100) }
     var activeScreen by remember { mutableStateOf("rooms") }
@@ -1121,6 +1131,10 @@ private fun PulseChatMainHost() {
 
     val messagesByRoom = remember { mutableStateMapOf<String, MutableList<RoomMessage>>() }
     val typingByRoom = remember { mutableStateMapOf<String, List<String>>() }
+    val seenByMap = remember { mutableStateMapOf<String, List<String>>() }
+    val reactionsMap = remember { mutableStateMapOf<String, Map<String, List<String>>>() }
+    val editedIds = remember { mutableStateMapOf<String, Boolean>() }
+    val replyMap = remember { mutableStateMapOf<String, Pair<String, String>>() }
     val currentRoomKey = activeRoomId.ifBlank { targetRoomId }
 
     LaunchedEffect(currentRoomKey, composerText, currentUserId) {
@@ -1164,8 +1178,7 @@ private fun PulseChatMainHost() {
                         val senderId = doc.getString("senderId") ?: ""
                         val senderName = doc.getString("senderName") ?: "PulseChat"
                         val edited = doc.getBoolean("edited") ?: false
-                        val createdAt = doc.getDate("createdAt")
-                        val replyToMessageId = doc.getString("replyToMessageId")
+                        val createdAt = doc.getTimestamp("createdAt")
                         val replyToSender = doc.getString("replyToSender")
                         val replyToText = doc.getString("replyToText")
 
@@ -1173,6 +1186,14 @@ private fun PulseChatMainHost() {
                         val seenBy = (doc.get("seenBy") as? List<String>).orEmpty()
                         if (senderId.isNotBlank() && senderId != currentUserId && !seenBy.contains(currentUserId)) {
                             doc.reference.update("seenBy", FieldValue.arrayUnion(currentUserId))
+                        }
+                        seenByMap[doc.id] = seenBy
+                        editedIds[doc.id] = edited
+
+                        if (!replyToText.isNullOrBlank()) {
+                            replyMap[doc.id] = (replyToSender.orEmpty().ifBlank { "User" }) to replyToText
+                        } else {
+                            replyMap.remove(doc.id)
                         }
 
                         @Suppress("UNCHECKED_CAST")
@@ -1185,19 +1206,14 @@ private fun PulseChatMainHost() {
                             }
                             ?.toMap()
                             .orEmpty()
+                        reactionsMap[doc.id] = parsedReactions
 
                         RoomMessage(
                             id = doc.id,
                             senderId = senderId,
                             senderName = senderName,
                             text = text,
-                            createdAt = createdAt,
-                            seenBy = seenBy,
-                            reactions = parsedReactions,
-                            edited = edited,
-                            replyToMessageId = replyToMessageId,
-                            replyToSender = replyToSender,
-                            replyToText = replyToText
+                            createdAt = createdAt
                         )
                     }
                     list.clear()
@@ -1217,6 +1233,7 @@ private fun PulseChatMainHost() {
 
     val currentRoomMessages = messagesByRoom[currentRoomKey].orEmpty()
     val currentTypingUsers = typingByRoom[currentRoomKey].orEmpty()
+    val currentEditedSet = editedIds.filterValues { it }.keys
 
     if (!isSignedIn) {
         Surface(
@@ -1447,9 +1464,12 @@ private fun PulseChatMainHost() {
                         EnhancedRoomMessagesView(
                             roomId = currentRoomKey,
                             currentUserId = currentUserId,
-                            currentUserName = displayName,
                             messages = currentRoomMessages,
                             typingUsers = currentTypingUsers,
+                            seenByMap = seenByMap,
+                            reactionsMap = reactionsMap,
+                            editedIds = currentEditedSet,
+                            replyMap = replyMap,
                             composerText = composerText,
                             onBackClick = { targetRoomId = "" },
                             onComposerTextChanged = { updated -> composerText = updated },
@@ -1470,8 +1490,7 @@ private fun PulseChatMainHost() {
                             },
                             onToggleReaction = { messageId, emoji ->
                                 if (currentRoomKey.isNotBlank() && messageId.isNotBlank()) {
-                                    val msg = currentRoomMessages.firstOrNull { it.id == messageId }
-                                    val existingUsers = msg?.reactions?.get(emoji).orEmpty()
+                                    val existingUsers = reactionsMap[messageId]?.get(emoji).orEmpty()
                                     val updatedUsers = if (existingUsers.contains(currentUserId)) {
                                         existingUsers - currentUserId
                                     } else {
