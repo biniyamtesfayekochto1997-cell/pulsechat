@@ -59,6 +59,7 @@ import androidx.compose.ui.unit.dp
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.Query
+import com.google.firebase.firestore.SetOptions
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
@@ -121,6 +122,57 @@ private fun sendPulseMessage(
         .add(payload)
 }
 
+private fun saveUniqueUsername(
+    db: FirebaseFirestore,
+    uid: String,
+    rawUsername: String,
+    displayName: String,
+    bio: String,
+    onResult: (Boolean, String) -> Unit
+) {
+    val cleanUsername = rawUsername.trim()
+        .removePrefix("@")
+        .lowercase()
+        .replace(Regex("[^a-z0-9_]"), "")
+
+    if (cleanUsername.length < 3) {
+        onResult(false, "Username must be at least 3 characters")
+        return
+    }
+
+    val usernameRef = db.collection("usernames").document(cleanUsername)
+    val userRef = db.collection("users").document(uid)
+
+    db.runTransaction { tx ->
+        val existing = tx.get(usernameRef)
+        val ownerUid = existing.getString("uid")
+        if (existing.exists() && ownerUid != null && ownerUid != uid) {
+            throw IllegalStateException("Username @$cleanUsername is already taken")
+        }
+
+        tx.set(
+            usernameRef,
+            mapOf(
+                "uid" to uid,
+                "username" to "@$cleanUsername"
+            )
+        )
+        tx.set(
+            userRef,
+            mapOf(
+                "displayName" to displayName,
+                "username" to "@$cleanUsername",
+                "bio" to bio
+            ),
+            SetOptions.merge()
+        )
+    }.addOnSuccessListener {
+        onResult(true, "Saved @$cleanUsername")
+    }.addOnFailureListener { e ->
+        onResult(false, e.message ?: "Failed to save username")
+    }
+}
+
 @Composable
 private fun TelegramProfileRow(
     label: String,
@@ -153,6 +205,7 @@ private fun TelegramStyleProfileScreen(
     editableDisplayName: String,
     editableUsername: String,
     editableBio: String,
+    statusMessage: String?,
     onDisplayNameChange: (String) -> Unit,
     onUsernameChange: (String) -> Unit,
     onBioChange: (String) -> Unit,
@@ -296,6 +349,17 @@ private fun TelegramStyleProfileScreen(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
+                    if (!statusMessage.isNullOrBlank()) {
+                        Text(
+                            text = statusMessage,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (statusMessage.startsWith("Saved")) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.error
+                            }
+                        )
+                    }
                     Button(
                         onClick = onSaveSelfProfile,
                         modifier = Modifier.fillMaxWidth()
@@ -467,6 +531,7 @@ private fun PulseChatMainHost() {
     var bio by remember {
         mutableStateOf(prefs.getString("bio", "Building PulseChat") ?: "Building PulseChat")
     }
+    var profileStatusMessage by remember { mutableStateOf<String?>(null) }
     var userCoins by remember { mutableIntStateOf(100) }
     var activeScreen by remember { mutableStateOf("rooms") }
     var inspectedPeerProfile by remember { mutableStateOf<TelegramProfileInfo?>(null) }
@@ -681,6 +746,7 @@ private fun PulseChatMainHost() {
                     onClick = {
                         targetRoomId = ""
                         inspectedPeerProfile = null
+                        profileStatusMessage = null
                         activeScreen = "profile"
                         scope.launch { drawerState.close() }
                     }
@@ -751,6 +817,7 @@ private fun PulseChatMainHost() {
                     TextButton(
                         onClick = {
                             inspectedPeerProfile = null
+                            profileStatusMessage = null
                             activeScreen = "profile"
                         }
                     ) {
@@ -864,23 +931,43 @@ private fun PulseChatMainHost() {
                             editableDisplayName = displayName,
                             editableUsername = username,
                             editableBio = bio,
+                            statusMessage = profileStatusMessage,
                             onDisplayNameChange = { displayName = it },
-                            onUsernameChange = { username = it },
+                            onUsernameChange = {
+                                username = it
+                                profileStatusMessage = null
+                            },
                             onBioChange = { bio = it },
                             onSaveSelfProfile = {
                                 val cleanName = displayName.trim().ifBlank { "PulseChat" }
-                                val rawUser = username.trim().removePrefix("@").ifBlank { "pulse_user" }
-                                val cleanUser = "@$rawUser"
                                 val cleanBio = bio.trim().ifBlank { "Building PulseChat" }
-                                displayName = cleanName
-                                username = cleanUser
-                                bio = cleanBio
-                                prefs.edit()
-                                    .putString("display_name", cleanName)
-                                    .putString("username", cleanUser)
-                                    .putString("bio", cleanBio)
-                                    .apply()
-                                activeScreen = "rooms"
+                                saveUniqueUsername(
+                                    db = db,
+                                    uid = currentUserId,
+                                    rawUsername = username,
+                                    displayName = cleanName,
+                                    bio = cleanBio
+                                ) { ok, msg ->
+                                    if (ok) {
+                                        val rawUser = username.trim()
+                                            .removePrefix("@")
+                                            .lowercase()
+                                            .replace(Regex("[^a-z0-9_]"), "")
+                                        val cleanUser = "@$rawUser"
+                                        displayName = cleanName
+                                        username = cleanUser
+                                        bio = cleanBio
+                                        profileStatusMessage = msg
+                                        prefs.edit()
+                                            .putString("display_name", cleanName)
+                                            .putString("username", cleanUser)
+                                            .putString("bio", cleanBio)
+                                            .apply()
+                                        activeScreen = "rooms"
+                                    } else {
+                                        profileStatusMessage = msg
+                                    }
+                                }
                             },
                             onStartChatWithUser = { peerId ->
                                 scope.launch {
