@@ -31,12 +31,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
-import com.aistudio.pulsechat.kxmvcp.R
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -55,7 +53,6 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun PulseChatMainHost() {
-    val appContext = LocalContext.current
     val scope = rememberCoroutineScope()
     val repository = remember {
         object : ChatRepository {
@@ -252,7 +249,7 @@ private fun PulseChatMainHost() {
     }
 
     val currentUserId = remember { "user_local" }
-    val currentUserName = remember { appContext.getString(R.string.app_name) }
+    val currentUserName = remember { "PulseChat" }
     var userCoins by remember { mutableIntStateOf(100) }
     var activeScreen by remember { mutableStateOf("rooms") }
     var targetRoomId by remember { mutableStateOf("") }
@@ -285,7 +282,7 @@ private fun PulseChatMainHost() {
                     }
                     Spacer(modifier = Modifier.width(4.dp))
                     TextButton(onClick = { activeScreen = "settings" }) {
-                        Text(appContext.getString(R.string.app_name))
+                        Text("PulseChat")
                     }
                 }
             }
@@ -323,7 +320,7 @@ private fun PulseChatMainHost() {
                         if (userCoins >= cost) {
                             userCoins -= cost
                         } else {
-                            actionError = appContext.getString(R.string.error_insufficient_coins)
+                            actionError = "Not enough coins"
                         }
                     },
                     onDeleteMessage = { _ -> },
@@ -368,13 +365,13 @@ private fun PulseChatMainHost() {
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Text(
-                        text = appContext.getString(R.string.empty_feed_title)
+                        text = "No messages yet"
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     OutlinedTextField(
                         value = searchQuery,
                         onValueChange = { searchQuery = it },
-                        label = { Text(appContext.getString(R.string.dialog_room_name_label)) },
+                        label = { Text("Room name") },
                         singleLine = true
                     )
                     Spacer(modifier = Modifier.height(12.dp))
@@ -382,9 +379,9 @@ private fun PulseChatMainHost() {
                         onClick = {
                             scope.launch {
                                 val roomName = searchQuery.ifBlank {
-                                    appContext.getString(R.string.app_name)
+                                    "PulseChat"
                                 }
-                                val welcome = appContext.getString(R.string.empty_feed_subtitle)
+                                val welcome = "Start the conversation in this room"
                                 repository.createRoom(
                                     uid = currentUserId,
                                     senderName = currentUserName,
@@ -402,7 +399,7 @@ private fun PulseChatMainHost() {
                             }
                         }
                     ) {
-                        Text(appContext.getString(R.string.action_save))
+                        Text("Save")
                     }
                 }
             }
