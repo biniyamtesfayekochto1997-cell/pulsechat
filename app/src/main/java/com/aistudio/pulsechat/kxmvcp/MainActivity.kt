@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -255,13 +256,111 @@ private fun PulseChatMainHost() {
     var targetRoomId by remember { mutableStateOf("") }
     var activeRoomId by remember { mutableStateOf("") }
     var searchQuery by remember { mutableStateOf("") }
+    var recipientQuery by remember { mutableStateOf("") }
     var composerText by remember { mutableStateOf("") }
     var actionError by remember { mutableStateOf<String?>(null) }
     var isLowDataMode by remember { mutableStateOf(false) }
     var isDarkTheme by remember { mutableStateOf(false) }
 
+    var isSignedIn by remember { mutableStateOf(false) }
+    var phoneNumber by remember { mutableStateOf("90961446") }
+    var codeSent by remember { mutableStateOf(false) }
+    var verificationCode by remember { mutableStateOf("123456") }
+    var authError by remember { mutableStateOf<String?>(null) }
+
     val rooms = remember { mutableStateListOf<String>() }
     val messagesState = remember { mutableStateListOf<RoomMessage>() }
+
+    if (!isSignedIn) {
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = MaterialTheme.colorScheme.background
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(20.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(
+                    text = "PulseChat Sign In",
+                    style = MaterialTheme.typography.headlineSmall
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+
+                if (!codeSent) {
+                    OutlinedTextField(
+                        value = phoneNumber,
+                        onValueChange = {
+                            phoneNumber = it
+                            authError = null
+                        },
+                        label = { Text("Phone number (+251)") },
+                        prefix = { Text("+251 ") },
+                        singleLine = true
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Button(
+                        onClick = {
+                            if (phoneNumber.trim().isNotEmpty()) {
+                                codeSent = true
+                                authError = null
+                            } else {
+                                authError = "Enter your phone number"
+                            }
+                        }
+                    ) {
+                        Text("Send Verification Code")
+                    }
+                } else {
+                    Text(text = "Sent to +251${phoneNumber.trim()} (test code: 123456)")
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = verificationCode,
+                        onValueChange = {
+                            verificationCode = it
+                            authError = null
+                        },
+                        label = { Text("6-digit code") },
+                        singleLine = true
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(
+                            onClick = {
+                                codeSent = false
+                                authError = null
+                            }
+                        ) {
+                            Text("Change number")
+                        }
+                        Button(
+                            onClick = {
+                                if (verificationCode.trim() == "123456") {
+                                    isSignedIn = true
+                                    authError = null
+                                } else {
+                                    authError = "Enter 123456 to continue"
+                                }
+                            }
+                        ) {
+                            Text("Verify & Continue")
+                        }
+                    }
+                }
+
+                if (authError != null) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = authError.orEmpty(),
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
+        }
+        return
+    }
 
     Scaffold(
         topBar = {
@@ -354,6 +453,8 @@ private fun PulseChatMainHost() {
                     },
                     onSignOut = {
                         targetRoomId = ""
+                        isSignedIn = false
+                        codeSent = false
                     }
                 )
             } else {
@@ -400,6 +501,36 @@ private fun PulseChatMainHost() {
                         }
                     ) {
                         Text("Save")
+                    }
+
+                    Spacer(modifier = Modifier.height(20.dp))
+                    OutlinedTextField(
+                        value = recipientQuery,
+                        onValueChange = { recipientQuery = it },
+                        label = { Text("Friend username or ID") },
+                        singleLine = true
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = {
+                            scope.launch {
+                                val cleanTarget = recipientQuery.trim().ifBlank { "friend_1" }
+                                repository.openOrCreateDirectRoom(
+                                    uid = currentUserId,
+                                    senderName = currentUserName,
+                                    recipientUid = cleanTarget,
+                                    recipientName = cleanTarget
+                                ).getOrNull()?.let { dmRoomId ->
+                                    if (!rooms.contains(dmRoomId)) {
+                                        rooms.add(dmRoomId)
+                                    }
+                                    activeRoomId = dmRoomId
+                                    targetRoomId = dmRoomId
+                                }
+                            }
+                        }
+                    ) {
+                        Text("Start Private Chat")
                     }
                 }
             }
