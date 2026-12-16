@@ -148,11 +148,18 @@ private fun sendPulseMessage(
 private fun saveUniqueUsername(
     db: FirebaseFirestore,
     uid: String,
+    phone: String,
     rawUsername: String,
     displayName: String,
     bio: String,
     onResult: (Boolean, String) -> Unit
 ) {
+    val cleanName = displayName.trim()
+    if (cleanName.length < 2) {
+        onResult(false, "Please enter your name (at least 2 characters)")
+        return
+    }
+
     val cleanUsername = rawUsername.trim()
         .removePrefix("@")
         .lowercase()
@@ -183,9 +190,11 @@ private fun saveUniqueUsername(
         tx.set(
             userRef,
             mapOf(
-                "displayName" to displayName,
+                "uid" to uid,
+                "phoneNumber" to phone,
+                "displayName" to cleanName,
                 "username" to "@$cleanUsername",
-                "bio" to bio
+                "bio" to bio.trim()
             ),
             SetOptions.merge()
         )
@@ -743,12 +752,14 @@ private fun TelegramStyleProfileScreen(
         .firstOrNull()
         ?.uppercaseChar()
         ?.toString()
-        ?: "P"
+        ?: "U"
 
     val normalizedUsername = if (profile.username.startsWith("@")) {
         profile.username
+    } else if (profile.username.isNotBlank()) {
+        "@${profile.username}"
     } else {
-        "@${profile.username.ifBlank { "pulse_user" }}"
+        "@not_set"
     }
 
     Column(
@@ -781,7 +792,7 @@ private fun TelegramStyleProfileScreen(
             }
             Spacer(modifier = Modifier.height(12.dp))
             Text(
-                text = profile.displayName.ifBlank { "PulseChat" },
+                text = profile.displayName.ifBlank { "Set your name below" },
                 style = MaterialTheme.typography.headlineSmall,
                 fontWeight = FontWeight.SemiBold
             )
@@ -849,28 +860,31 @@ private fun TelegramStyleProfileScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
-                        text = "Edit Profile",
+                        text = "Your Profile Details",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold
                     )
                     OutlinedTextField(
                         value = editableDisplayName,
                         onValueChange = onDisplayNameChange,
-                        label = { Text("Display name") },
+                        label = { Text("Your name") },
+                        placeholder = { Text("Enter your name") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
                     OutlinedTextField(
                         value = editableUsername,
                         onValueChange = onUsernameChange,
-                        label = { Text("Username") },
+                        label = { Text("Your @username") },
+                        placeholder = { Text("e.g. @yourname") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
                     OutlinedTextField(
                         value = editableBio,
                         onValueChange = onBioChange,
-                        label = { Text("Bio") },
+                        label = { Text("Bio (optional)") },
+                        placeholder = { Text("Write something about yourself") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -1042,14 +1056,25 @@ private fun PulseChatMainHost() {
         }
     }
 
+    var isSignedIn by remember {
+        mutableStateOf(prefs.getBoolean("signed_in", false))
+    }
+    var phoneNumber by remember {
+        mutableStateOf(prefs.getString("phone_number", "") ?: "")
+    }
+    val currentUserId = remember(phoneNumber) {
+        val cleanPhone = phoneNumber.trim()
+        if (cleanPhone.isNotBlank()) "251$cleanPhone" else "user_local"
+    }
+
     var displayName by remember {
-        mutableStateOf(prefs.getString("display_name", "PulseChat") ?: "PulseChat")
+        mutableStateOf(prefs.getString("display_name", "") ?: "")
     }
     var username by remember {
-        mutableStateOf(prefs.getString("username", "@pulse_user") ?: "@pulse_user")
+        mutableStateOf(prefs.getString("username", "") ?: "")
     }
     var bio by remember {
-        mutableStateOf(prefs.getString("bio", "Building PulseChat") ?: "Building PulseChat")
+        mutableStateOf(prefs.getString("bio", "") ?: "")
     }
     var profileStatusMessage by remember { mutableStateOf<String?>(null) }
     var roomStatusMessage by remember { mutableStateOf<String?>(null) }
@@ -1067,19 +1092,41 @@ private fun PulseChatMainHost() {
     var composerText by remember { mutableStateOf("") }
     var isLowDataMode by remember { mutableStateOf(false) }
 
-    var isSignedIn by remember {
-        mutableStateOf(prefs.getBoolean("signed_in", false))
-    }
-    var phoneNumber by remember {
-        mutableStateOf(prefs.getString("phone_number", "90961446") ?: "90961446")
-    }
-    val currentUserId = remember(phoneNumber) {
-        val cleanPhone = phoneNumber.trim()
-        if (cleanPhone.isNotBlank()) "251$cleanPhone" else "user_local"
-    }
     var codeSent by remember { mutableStateOf(false) }
     var verificationCode by remember { mutableStateOf("123456") }
     var authError by remember { mutableStateOf<String?>(null) }
+
+    val activeSenderName = displayName.trim().ifBlank {
+        username.trim().removePrefix("@").ifBlank { "User" }
+    }
+
+    LaunchedEffect(isSignedIn, currentUserId) {
+        if (isSignedIn && currentUserId != "user_local") {
+            db.collection("users").document(currentUserId).get()
+                .addOnSuccessListener { doc ->
+                    if (doc.exists()) {
+                        val remoteName = doc.getString("displayName").orEmpty()
+                        val remoteUser = doc.getString("username").orEmpty()
+                        val remoteBio = doc.getString("bio").orEmpty()
+                        if (remoteName.isNotBlank() && displayName.isBlank()) {
+                            displayName = remoteName
+                            prefs.edit().putString("display_name", remoteName).apply()
+                        }
+                        if (remoteUser.isNotBlank() && username.isBlank()) {
+                            username = remoteUser
+                            prefs.edit().putString("username", remoteUser).apply()
+                        }
+                        if (remoteBio.isNotBlank() && bio.isBlank()) {
+                            bio = remoteBio
+                            prefs.edit().putString("bio", remoteBio).apply()
+                        }
+                    }
+                    if (displayName.isBlank() || username.isBlank()) {
+                        activeScreen = "profile"
+                    }
+                }
+        }
+    }
 
     val rooms = remember {
         mutableStateListOf<String>().apply {
@@ -1176,7 +1223,7 @@ private fun PulseChatMainHost() {
                     val synced = snapshot.documents.mapNotNull { doc ->
                         val text = doc.getString("text") ?: return@mapNotNull null
                         val senderId = doc.getString("senderId") ?: ""
-                        val senderName = doc.getString("senderName") ?: "PulseChat"
+                        val senderName = doc.getString("senderName") ?: "User"
                         val edited = doc.getBoolean("edited") ?: false
                         val createdAt = doc.getTimestamp("createdAt")
                         val replyToSender = doc.getString("replyToSender")
@@ -1257,21 +1304,23 @@ private fun PulseChatMainHost() {
                     OutlinedTextField(
                         value = phoneNumber,
                         onValueChange = {
-                            phoneNumber = it
+                            phoneNumber = it.filter { ch -> ch.isDigit() }
                             authError = null
                         },
-                        label = { Text("Phone number (+251)") },
+                        label = { Text("Your phone number (+251)") },
+                        placeholder = { Text("e.g. 911223344") },
                         prefix = { Text("+251 ") },
                         singleLine = true
                     )
                     Spacer(modifier = Modifier.height(12.dp))
                     Button(
                         onClick = {
-                            if (phoneNumber.trim().isNotEmpty()) {
+                            val cleanPhone = phoneNumber.trim()
+                            if (cleanPhone.length >= 9) {
                                 codeSent = true
                                 authError = null
                             } else {
-                                authError = "Enter your phone number"
+                                authError = "Enter your own phone number (at least 9 digits)"
                             }
                         }
                     ) {
@@ -1302,10 +1351,17 @@ private fun PulseChatMainHost() {
                         Button(
                             onClick = {
                                 if (verificationCode.trim() == "123456") {
+                                    val cleanPhone = phoneNumber.trim()
                                     prefs.edit()
                                         .putBoolean("signed_in", true)
-                                        .putString("phone_number", phoneNumber.trim())
+                                        .putString("phone_number", cleanPhone)
+                                        .remove("display_name")
+                                        .remove("username")
+                                        .remove("bio")
                                         .apply()
+                                    displayName = ""
+                                    username = ""
+                                    bio = ""
                                     isSignedIn = true
                                     authError = null
                                 } else {
@@ -1343,7 +1399,7 @@ private fun PulseChatMainHost() {
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "$displayName • $username",
+                        text = "${displayName.ifBlank { "Set name" }} • ${username.ifBlank { "@set_username" }}",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1438,7 +1494,7 @@ private fun PulseChatMainHost() {
                         }
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(
-                            text = if (activeScreen == "profile") "User Info" else displayName,
+                            text = if (activeScreen == "profile") "Your Info" else activeSenderName,
                             style = MaterialTheme.typography.titleMedium
                         )
                     }
@@ -1479,7 +1535,7 @@ private fun PulseChatMainHost() {
                                         db = db,
                                         roomId = currentRoomKey,
                                         senderId = currentUserId,
-                                        senderName = displayName,
+                                        senderName = activeSenderName,
                                         text = cleanText,
                                         replyToMessageId = replyTarget?.id,
                                         replyToSender = replyTarget?.senderName,
@@ -1533,7 +1589,7 @@ private fun PulseChatMainHost() {
                         val activeProfile = inspectedPeerProfile ?: TelegramProfileInfo(
                             displayName = displayName,
                             username = username,
-                            phoneNumber = "+251${phoneNumber.trim()}",
+                            phoneNumber = if (phoneNumber.isNotBlank()) "+251${phoneNumber.trim()}" else "",
                             bio = bio,
                             coins = userCoins,
                             isCurrentUser = true
@@ -1544,28 +1600,32 @@ private fun PulseChatMainHost() {
                             editableUsername = username,
                             editableBio = bio,
                             statusMessage = profileStatusMessage,
-                            onDisplayNameChange = { displayName = it },
+                            onDisplayNameChange = {
+                                displayName = it
+                                profileStatusMessage = null
+                            },
                             onUsernameChange = {
                                 username = it
                                 profileStatusMessage = null
                             },
                             onBioChange = { bio = it },
                             onSaveSelfProfile = {
-                                val cleanName = displayName.trim().ifBlank { "PulseChat" }
-                                val cleanBio = bio.trim().ifBlank { "Building PulseChat" }
                                 saveUniqueUsername(
                                     db = db,
                                     uid = currentUserId,
+                                    phone = phoneNumber.trim(),
                                     rawUsername = username,
-                                    displayName = cleanName,
-                                    bio = cleanBio
+                                    displayName = displayName,
+                                    bio = bio
                                 ) { ok, msg ->
                                     if (ok) {
+                                        val cleanName = displayName.trim()
                                         val rawUser = username.trim()
                                             .removePrefix("@")
                                             .lowercase()
                                             .replace(Regex("[^a-z0-9_]"), "")
                                         val cleanUser = "@$rawUser"
+                                        val cleanBio = bio.trim()
                                         displayName = cleanName
                                         username = cleanUser
                                         bio = cleanBio
@@ -1726,7 +1786,7 @@ private fun PulseChatMainHost() {
                                     createUniqueRoom(
                                         db = db,
                                         uid = currentUserId,
-                                        senderName = displayName,
+                                        senderName = activeSenderName,
                                         rawRoomName = roomName,
                                         welcomeMessage = welcome
                                     ) { ok, createdId, msg ->
