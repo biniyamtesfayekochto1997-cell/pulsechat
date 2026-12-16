@@ -40,6 +40,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -55,11 +56,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.Query
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
-import org.json.JSONArray
-import org.json.JSONObject
 
 private val PulseChatDarkColors = darkColorScheme(
     primary = Color(0xFF22C55E),
@@ -99,39 +101,24 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private fun encodeMessagesJson(messages: List<RoomMessage>): String {
-    val array = JSONArray()
-    for (msg in messages) {
-        val obj = JSONObject()
-        obj.put("id", msg.id)
-        obj.put("senderId", msg.senderId)
-        obj.put("senderName", msg.senderName)
-        obj.put("text", msg.text)
-        array.put(obj)
-    }
-    return array.toString()
-}
-
-private fun decodeMessagesJson(raw: String): MutableList<RoomMessage> {
-    val result = mutableStateListOf<RoomMessage>()
-    if (raw.isBlank()) return result
-    return try {
-        val array = JSONArray(raw)
-        for (i in 0 until array.length()) {
-            val obj = array.optJSONObject(i) ?: continue
-            result.add(
-                RoomMessage(
-                    id = obj.optString("id", "msg_$i"),
-                    senderId = obj.optString("senderId", "user_local"),
-                    senderName = obj.optString("senderName", "PulseChat"),
-                    text = obj.optString("text", "")
-                )
-            )
-        }
-        result
-    } catch (_: Exception) {
-        result
-    }
+private fun sendPulseMessage(
+    db: FirebaseFirestore,
+    roomId: String,
+    senderId: String,
+    senderName: String,
+    text: String
+) {
+    if (roomId.isBlank() || text.isBlank()) return
+    val payload = hashMapOf(
+        "senderId" to senderId,
+        "senderName" to senderName,
+        "text" to text,
+        "createdAt" to FieldValue.serverTimestamp()
+    )
+    db.collection("rooms")
+        .document(roomId)
+        .collection("messages")
+        .add(payload)
 }
 
 @Composable
@@ -336,6 +323,7 @@ private fun PulseChatMainHost() {
     val prefs = remember {
         context.getSharedPreferences("pulsechat_prefs", Context.MODE_PRIVATE)
     }
+    val db = remember { FirebaseFirestore.getInstance() }
     val scope = rememberCoroutineScope()
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
 
@@ -470,7 +458,6 @@ private fun PulseChatMainHost() {
         }
     }
 
-    val currentUserId = remember { "user_local" }
     var displayName by remember {
         mutableStateOf(prefs.getString("display_name", "PulseChat") ?: "PulseChat")
     }
@@ -498,6 +485,10 @@ private fun PulseChatMainHost() {
     var phoneNumber by remember {
         mutableStateOf(prefs.getString("phone_number", "90961446") ?: "90961446")
     }
+    val currentUserId = remember(phoneNumber) {
+        val cleanPhone = phoneNumber.trim()
+        if (cleanPhone.isNotBlank()) "251$cleanPhone" else "user_local"
+    }
     var codeSent by remember { mutableStateOf(false) }
     var verificationCode by remember { mutableStateOf("123456") }
     var authError by remember { mutableStateOf<String?>(null) }
@@ -521,9 +512,35 @@ private fun PulseChatMainHost() {
     val messagesByRoom = remember { mutableStateMapOf<String, MutableList<RoomMessage>>() }
     val currentRoomKey = activeRoomId.ifBlank { targetRoomId }
 
-    if (currentRoomKey.isNotBlank() && !messagesByRoom.containsKey(currentRoomKey)) {
-        val loaded = decodeMessagesJson(prefs.getString("msgs_$currentRoomKey", "") ?: "")
-        messagesByRoom[currentRoomKey] = loaded
+    DisposableEffect(currentRoomKey) {
+        if (currentRoomKey.isBlank()) {
+            onDispose {}
+        } else {
+            val list = messagesByRoom.getOrPut(currentRoomKey) { mutableStateListOf() }
+            val registration = db.collection("rooms")
+                .document(currentRoomKey)
+                .collection("messages")
+                .orderBy("createdAt", Query.Direction.ASCENDING)
+                .addSnapshotListener { snapshot, error ->
+                    if (error != null || snapshot == null) return@addSnapshotListener
+                    val synced = snapshot.documents.mapNotNull { doc ->
+                        val text = doc.getString("text") ?: return@mapNotNull null
+                        val senderId = doc.getString("senderId") ?: ""
+                        val senderName = doc.getString("senderName") ?: "PulseChat"
+                        RoomMessage(
+                            id = doc.id,
+                            senderId = senderId,
+                            senderName = senderName,
+                            text = text
+                        )
+                    }
+                    list.clear()
+                    list.addAll(synced)
+                }
+            onDispose {
+                registration.remove()
+            }
+        }
     }
 
     val currentRoomMessages = messagesByRoom[currentRoomKey].orEmpty()
@@ -642,7 +659,7 @@ private fun PulseChatMainHost() {
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = "Local Preview • Coins: $userCoins",
+                        text = "Firestore Sync • Coins: $userCoins",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.primary
                     )
@@ -769,20 +786,13 @@ private fun PulseChatMainHost() {
                             onSendMessage = { text ->
                                 val cleanText = text.trim()
                                 if (cleanText.isNotEmpty() && currentRoomKey.isNotBlank()) {
-                                    val roomList = messagesByRoom.getOrPut(currentRoomKey) {
-                                        decodeMessagesJson(prefs.getString("msgs_$currentRoomKey", "") ?: "")
-                                    }
-                                    roomList.add(
-                                        RoomMessage(
-                                            id = "msg_${roomList.size + 1}_${System.currentTimeMillis()}",
-                                            senderId = currentUserId,
-                                            senderName = displayName,
-                                            text = cleanText
-                                        )
+                                    sendPulseMessage(
+                                        db = db,
+                                        roomId = currentRoomKey,
+                                        senderId = currentUserId,
+                                        senderName = displayName,
+                                        text = cleanText
                                     )
-                                    prefs.edit()
-                                        .putString("msgs_$currentRoomKey", encodeMessagesJson(roomList))
-                                        .apply()
                                     composerText = ""
                                 }
                             },
@@ -793,7 +803,15 @@ private fun PulseChatMainHost() {
                                     actionError = "Not enough coins"
                                 }
                             },
-                            onDeleteMessage = { _ -> },
+                            onDeleteMessage = { messageId ->
+                                if (currentRoomKey.isNotBlank() && messageId.isNotBlank()) {
+                                    db.collection("rooms")
+                                        .document(currentRoomKey)
+                                        .collection("messages")
+                                        .document(messageId)
+                                        .delete()
+                                }
+                            },
                             onRenameRoom = { newName ->
                                 if (newName.isNotBlank()) {
                                     activeRoomId = newName
