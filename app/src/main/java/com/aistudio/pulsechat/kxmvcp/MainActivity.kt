@@ -3,6 +3,7 @@ package com.aistudio.pulsechat.kxmvcp
 import android.content.Context
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
@@ -679,8 +680,16 @@ private fun EnhancedRoomMessagesView(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            TextButton(onClick = onBackClick) {
-                Text("← Back")
+            TextButton(
+                onClick = onBackClick,
+                contentPadding = PaddingValues(horizontal = 8.dp)
+            ) {
+                Text(
+                    text = "←",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary
+                )
             }
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -1432,6 +1441,23 @@ private fun PulseChatMainHost() {
         username.trim().removePrefix("@").ifBlank { "User" }
     }
 
+    fun navigateBackToRooms() {
+        targetRoomId = ""
+        inspectedPeerProfile = null
+        profileStatusMessage = null
+        roomStatusMessage = null
+        dmStatusMessage = null
+        activeScreen = "rooms"
+    }
+
+    BackHandler(enabled = isSignedIn && (drawerState.isOpen || targetRoomId.isNotBlank() || activeScreen != "rooms")) {
+        if (drawerState.isOpen) {
+            scope.launch { drawerState.close() }
+        } else {
+            navigateBackToRooms()
+        }
+    }
+
     LaunchedEffect(isSignedIn, currentUserId) {
         if (isSignedIn && currentUserId != "user_local") {
             db.collection("users").document(currentUserId)
@@ -2018,11 +2044,7 @@ private fun PulseChatMainHost() {
                     label = { Text("Channels & Rooms") },
                     selected = activeScreen == "rooms" && targetRoomId.isBlank(),
                     onClick = {
-                        targetRoomId = ""
-                        inspectedPeerProfile = null
-                        roomStatusMessage = null
-                        dmStatusMessage = null
-                        activeScreen = "rooms"
+                        navigateBackToRooms()
                         scope.launch { drawerState.close() }
                     }
                 )
@@ -2080,83 +2102,105 @@ private fun PulseChatMainHost() {
             }
         }
     ) {
+        val showSubScreenTopBar = targetRoomId.isBlank()
         Scaffold(
             topBar = {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(MaterialTheme.colorScheme.surface)
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+                if (showSubScreenTopBar) {
                     Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(MaterialTheme.colorScheme.surface)
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        TextButton(
-                            onClick = { scope.launch { drawerState.open() } },
-                            contentPadding = PaddingValues(horizontal = 6.dp)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
                         ) {
-                            Text("☰", style = MaterialTheme.typography.titleLarge)
+                            if (activeScreen != "rooms") {
+                                TextButton(
+                                    onClick = { navigateBackToRooms() },
+                                    contentPadding = PaddingValues(horizontal = 6.dp)
+                                ) {
+                                    Text(
+                                        text = "←",
+                                        style = MaterialTheme.typography.titleLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            } else {
+                                TextButton(
+                                    onClick = { scope.launch { drawerState.open() } },
+                                    contentPadding = PaddingValues(horizontal = 6.dp)
+                                ) {
+                                    Text("☰", style = MaterialTheme.typography.titleLarge)
+                                }
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "⚡",
+                                    style = MaterialTheme.typography.labelLarge
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = when (activeScreen) {
+                                    "profile" -> inspectedPeerProfile?.displayName ?: "Profile"
+                                    "contacts" -> "Contacts"
+                                    "settings" -> "Settings"
+                                    else -> "PulseChat"
+                                },
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
+                            )
                         }
+
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = Color(0xFF132A1E),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable { isLowDataMode = !isLowDataMode }
+                        ) {
+                            Text(
+                                text = if (isLowDataMode) "• Low Data" else "• Online + Low Data",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.width(6.dp))
+
                         Box(
                             modifier = Modifier
-                                .size(28.dp)
+                                .size(32.dp)
                                 .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)),
+                                .background(MaterialTheme.colorScheme.surfaceVariant)
+                                .border(1.dp, MaterialTheme.colorScheme.outline, CircleShape)
+                                .clickable {
+                                    inspectedPeerProfile = null
+                                    profileStatusMessage = null
+                                    activeScreen = "profile"
+                                },
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                text = "⚡",
-                                style = MaterialTheme.typography.labelLarge
+                                text = activeSenderName.firstOrNull()?.uppercaseChar()?.toString() ?: "P",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
                             )
                         }
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = if (activeScreen == "profile") "Profile" else "PulseChat",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1
-                        )
-                    }
-
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = Color(0xFF132A1E),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(14.dp))
-                            .clickable { isLowDataMode = !isLowDataMode }
-                    ) {
-                        Text(
-                            text = if (isLowDataMode) "• Low Data" else "• Online + Low Data",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.width(6.dp))
-
-                    Box(
-                        modifier = Modifier
-                            .size(32.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.surfaceVariant)
-                            .border(1.dp, MaterialTheme.colorScheme.outline, CircleShape)
-                            .clickable {
-                                inspectedPeerProfile = null
-                                profileStatusMessage = null
-                                activeScreen = "profile"
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = activeSenderName.firstOrNull()?.uppercaseChar()?.toString() ?: "P",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary
-                        )
                     }
                 }
             }
@@ -2186,7 +2230,7 @@ private fun PulseChatMainHost() {
                             editedIds = currentEditedSet,
                             replyMap = replyMap,
                             composerText = composerText,
-                            onBackClick = { targetRoomId = "" },
+                            onBackClick = { navigateBackToRooms() },
                             onComposerTextChanged = { updated -> composerText = updated },
                             onSendMessage = { cleanText, replyTarget ->
                                 if (currentRoomKey.isNotBlank()) {
@@ -2317,11 +2361,7 @@ private fun PulseChatMainHost() {
                                     }
                                 }
                             },
-                            onBackToRooms = {
-                                inspectedPeerProfile = null
-                                profileStatusMessage = null
-                                activeScreen = "rooms"
-                            },
+                            onBackToRooms = { navigateBackToRooms() },
                             onStartChatWithUser = { peerId ->
                                 launchPrivateChat(peerId)
                             }
