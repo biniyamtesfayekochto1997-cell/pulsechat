@@ -27,6 +27,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -285,7 +286,9 @@ private fun PulseChatMainHost() {
     var authError by remember { mutableStateOf<String?>(null) }
 
     val rooms = remember { mutableStateListOf<String>() }
-    val messagesState = remember { mutableStateListOf<RoomMessage>() }
+    val messagesByRoom = remember { mutableStateMapOf<String, MutableList<RoomMessage>>() }
+    val currentRoomKey = activeRoomId.ifBlank { targetRoomId }
+    val currentRoomMessages = messagesByRoom[currentRoomKey].orEmpty()
 
     if (!isSignedIn) {
         Surface(
@@ -414,7 +417,7 @@ private fun PulseChatMainHost() {
                     currentUserName = currentUserName,
                     userCoins = userCoins,
                     roomState = activeRoomId.ifBlank { targetRoomId },
-                    messagesState = messagesState,
+                    messagesState = currentRoomMessages,
                     networkState = null,
                     isLowDataMode = isLowDataMode,
                     isDarkTheme = isDarkTheme,
@@ -427,7 +430,19 @@ private fun PulseChatMainHost() {
                         composerText = updated
                     },
                     onSendMessage = { text ->
-                        if (text.isNotBlank()) {
+                        val cleanText = text.trim()
+                        if (cleanText.isNotEmpty() && currentRoomKey.isNotBlank()) {
+                            val roomList = messagesByRoom.getOrPut(currentRoomKey) {
+                                mutableStateListOf()
+                            }
+                            roomList.add(
+                                RoomMessage(
+                                    id = "msg_${roomList.size + 1}_${System.currentTimeMillis()}",
+                                    senderId = currentUserId,
+                                    senderName = currentUserName,
+                                    text = cleanText
+                                )
+                            )
                             composerText = ""
                         }
                     },
