@@ -98,6 +98,17 @@ private val AvatarPalette = listOf(
     0xFF8B5CF6
 )
 
+private enum class ChatRoomKind(val wireValue: String, val label: String, val badgeSymbol: String) {
+    GROUP("group", "Group", "👥"),
+    CHANNEL("channel", "Channel", "📢");
+
+    companion object {
+        fun fromWire(raw: String?): ChatRoomKind {
+            return if (raw?.trim()?.lowercase() == "channel") CHANNEL else GROUP
+        }
+    }
+}
+
 private data class TelegramProfileInfo(
     val uid: String = "",
     val displayName: String,
@@ -115,7 +126,9 @@ private data class TelegramProfileInfo(
 private data class RoomSummaryMeta(
     val lastText: String = "",
     val lastTime: String = "",
-    val peerLabel: String? = null
+    val peerLabel: String? = null,
+    val roomKind: ChatRoomKind = ChatRoomKind.GROUP,
+    val ownerUid: String = ""
 )
 
 class MainActivity : ComponentActivity() {
@@ -381,11 +394,12 @@ private fun loadPeerProfileFromFirestore(
         }
 }
 
-private fun createUniqueRoom(
+private fun createUniqueTypedRoom(
     db: FirebaseFirestore,
     uid: String,
     senderName: String,
     rawRoomName: String,
+    kind: ChatRoomKind,
     welcomeMessage: String,
     onResult: (Boolean, String, String) -> Unit
 ) {
@@ -395,7 +409,7 @@ private fun createUniqueRoom(
         .trim('_')
 
     if (cleanRoomId.length < 3) {
-        onResult(false, "", "Room name must be at least 3 characters")
+        onResult(false, "", "${kind.label} name must be at least 3 characters")
         return
     }
 
@@ -406,13 +420,14 @@ private fun createUniqueRoom(
         val existing = tx.get(registryRef)
         val ownerUid = existing.getString("uid")
         if (existing.exists() && ownerUid != null && ownerUid.isNotBlank() && ownerUid != uid) {
-            throw IllegalStateException("Room name '$cleanRoomId' is already taken")
+            throw IllegalStateException("'${cleanRoomId}' is already taken")
         }
 
         tx.set(
             registryRef,
             mapOf(
                 "roomId" to cleanRoomId,
+                "type" to kind.wireValue,
                 "uid" to uid,
                 "createdAt" to FieldValue.serverTimestamp()
             ),
@@ -423,7 +438,10 @@ private fun createUniqueRoom(
             mapOf(
                 "roomId" to cleanRoomId,
                 "name" to rawRoomName.trim(),
+                "type" to kind.wireValue,
                 "ownerUid" to uid,
+                "members" to listOf(uid),
+                "subscribers" to listOf(uid),
                 "isPrivate" to false,
                 "createdAt" to FieldValue.serverTimestamp()
             ),
@@ -439,9 +457,9 @@ private fun createUniqueRoom(
                 text = welcomeMessage
             )
         }
-        onResult(true, cleanRoomId, "Created room '$cleanRoomId'")
+        onResult(true, cleanRoomId, "Created ${kind.label} '$cleanRoomId'")
     }.addOnFailureListener { e ->
-        onResult(false, "", e.message ?: "Failed to create room")
+        onResult(false, "", e.message ?: "Failed to create ${kind.label}")
     }
 }
 
@@ -625,6 +643,8 @@ private fun MessageReactionsRow(
 private fun EnhancedRoomMessagesView(
     roomId: String,
     roomDisplayTitle: String,
+    roomKind: ChatRoomKind,
+    canSendInRoom: Boolean,
     currentUserId: String,
     availableTargetRooms: List<String>,
     roomMetaMap: Map<String, RoomSummaryMeta>,
@@ -741,11 +761,23 @@ private fun EnhancedRoomMessagesView(
                     maxLines = 1
                 )
                 val activeTypers = typingUsers.filter { it != currentUserId }
-                if (activeTypers.isNotEmpty()) {
+                if (activeTypers.isNotEmpty() && roomKind == ChatRoomKind.GROUP) {
                     Text(
                         text = "typing...",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary
+                    )
+                } else if (roomKind == ChatRoomKind.CHANNEL) {
+                    Text(
+                        text = "📢 Broadcast Channel",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                } else {
+                    Text(
+                        text = "👥 Group",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
@@ -793,6 +825,8 @@ private fun EnhancedRoomMessagesView(
                 Text(
                     text = if (chatSearchQuery.isNotBlank()) {
                         "No matching messages found."
+                    } else if (roomKind == ChatRoomKind.CHANNEL) {
+                        "No broadcasts posted in this channel yet."
                     } else {
                         "No messages yet. Say hello!"
                     },
@@ -902,15 +936,17 @@ private fun EnhancedRoomMessagesView(
                             ) {
                                 Text("Forward", style = MaterialTheme.typography.labelSmall)
                             }
-                            TextButton(
-                                onClick = {
-                                    editingMessage = null
-                                    replyingTo = msg
+                            if (canSendInRoom) {
+                                TextButton(
+                                    onClick = {
+                                        editingMessage = null
+                                        replyingTo = msg
+                                    }
+                                ) {
+                                    Text("Reply", style = MaterialTheme.typography.labelSmall)
                                 }
-                            ) {
-                                Text("Reply", style = MaterialTheme.typography.labelSmall)
                             }
-                            if (isMine) {
+                            if (isMine && canSendInRoom) {
                                 TextButton(
                                     onClick = {
                                         replyingTo = null
@@ -934,6 +970,24 @@ private fun EnhancedRoomMessagesView(
                     }
                 }
             }
+        }
+
+        if (!canSendInRoom) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 6.dp)
+            ) {
+                Text(
+                    text = "📢 Only channel admin can post in this channel.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(12.dp)
+                )
+            }
+            return
         }
 
         if (replyingTo != null || editingMessage != null) {
@@ -984,7 +1038,9 @@ private fun EnhancedRoomMessagesView(
             OutlinedTextField(
                 value = composerText,
                 onValueChange = onComposerTextChanged,
-                placeholder = { Text("Type a message...") },
+                placeholder = {
+                    Text(if (roomKind == ChatRoomKind.CHANNEL) "Post broadcast..." else "Type a message...")
+                },
                 singleLine = true,
                 modifier = Modifier.weight(1f)
             )
@@ -1457,8 +1513,7 @@ private fun PulseChatMainHost() {
     var roomStatusMessage by remember { mutableStateOf<String?>(null) }
     var dmStatusMessage by remember { mutableStateOf<String?>(null) }
     var discoverQuery by remember { mutableStateOf("") }
-    val discoverResults = remember { mutableStateListOf<String>() }
-    var discoverStatus by remember { mutableStateOf<String?>(null) }
+    var selectedRoomKind by remember { mutableStateOf(ChatRoomKind.GROUP) }
     var userCoins by remember { mutableIntStateOf(100) }
     var activeScreen by remember { mutableStateOf("rooms") }
     var inspectedPeerProfile by remember { mutableStateOf<TelegramProfileInfo?>(null) }
@@ -1469,7 +1524,6 @@ private fun PulseChatMainHost() {
     var composerText by remember { mutableStateOf("") }
     var isLowDataMode by remember { mutableStateOf(false) }
 
-    // 1. Passcode Lock state
     var passcodeEnabled by remember {
         mutableStateOf(prefs.getBoolean("passcode_enabled", false))
     }
@@ -1482,7 +1536,6 @@ private fun PulseChatMainHost() {
     var passcodeInput by remember { mutableStateOf("") }
     var passcodeError by remember { mutableStateOf<String?>(null) }
 
-    // 2. Blocked Users state
     val blockedUsers = remember {
         mutableStateListOf<String>().apply {
             val savedBlocked = prefs.getString("blocked_users", "") ?: ""
@@ -1492,12 +1545,10 @@ private fun PulseChatMainHost() {
     var blockInput by remember { mutableStateOf("") }
     var privacyNotice by remember { mutableStateOf<String?>(null) }
 
-    // 3. Auto-Delete Messages state ("OFF", "24H", "7D", "30D")
     var autoDeleteMode by remember {
         mutableStateOf(prefs.getString("auto_delete_mode", "OFF") ?: "OFF")
     }
 
-    // 4 & 5. Phone Number & Last Seen privacy
     var showPhoneToOthers by remember {
         mutableStateOf(prefs.getBoolean("show_phone_to_others", true))
     }
@@ -1688,6 +1739,15 @@ private fun PulseChatMainHost() {
                         roomMetaMap[rId] = prev.copy(peerLabel = label)
                     }
             }
+            db.collection("rooms").document(rId).get()
+                .addOnSuccessListener { rDoc ->
+                    if (rDoc.exists()) {
+                        val kind = ChatRoomKind.fromWire(rDoc.getString("type"))
+                        val owner = rDoc.getString("ownerUid").orEmpty()
+                        val prev = roomMetaMap[rId] ?: RoomSummaryMeta()
+                        roomMetaMap[rId] = prev.copy(roomKind = kind, ownerUid = owner)
+                    }
+                }
             db.collection("rooms").document(rId)
                 .collection("messages")
                 .orderBy("createdAt", Query.Direction.DESCENDING)
@@ -1719,9 +1779,15 @@ private fun PulseChatMainHost() {
                     var changed = false
                     snap.documents.forEach { doc ->
                         val roomId = (doc.getString("roomId") ?: doc.id).trim()
-                        if (roomId.isNotBlank() && !rooms.contains(roomId)) {
-                            rooms.add(roomId)
-                            changed = true
+                        if (roomId.isNotBlank()) {
+                            val kind = ChatRoomKind.fromWire(doc.getString("type"))
+                            val owner = doc.getString("ownerUid").orEmpty()
+                            val prev = roomMetaMap[roomId] ?: RoomSummaryMeta()
+                            roomMetaMap[roomId] = prev.copy(roomKind = kind, ownerUid = owner)
+                            if (!rooms.contains(roomId)) {
+                                rooms.add(roomId)
+                                changed = true
+                            }
                         }
                     }
                     if (changed) {
@@ -1775,18 +1841,27 @@ private fun PulseChatMainHost() {
         )
     }
 
-    fun createOrOpenRoomAction(rawRoomName: String) {
-        val roomName = rawRoomName.trim().ifBlank { "PulseChat" }
-        val welcome = "Start the conversation in this room"
-        createUniqueRoom(
+    fun createOrOpenTypedRoomAction(rawRoomName: String, kind: ChatRoomKind) {
+        val roomName = rawRoomName.trim().ifBlank {
+            if (kind == ChatRoomKind.CHANNEL) "PulseChannel" else "PulseGroup"
+        }
+        val welcome = if (kind == ChatRoomKind.CHANNEL) {
+            "Welcome to channel $roomName"
+        } else {
+            "Start the conversation in this group"
+        }
+        createUniqueTypedRoom(
             db = db,
             uid = currentUserId,
             senderName = activeSenderName,
             rawRoomName = roomName,
+            kind = kind,
             welcomeMessage = welcome
         ) { ok, createdId, msg ->
             if (ok && createdId.isNotBlank()) {
                 roomStatusMessage = null
+                val prev = roomMetaMap[createdId] ?: RoomSummaryMeta()
+                roomMetaMap[createdId] = prev.copy(roomKind = kind, ownerUid = currentUserId)
                 if (!rooms.contains(createdId)) {
                     rooms.add(createdId)
                     persistRoomsList()
@@ -1833,8 +1908,12 @@ private fun PulseChatMainHost() {
             val roomListener = db.collection("rooms")
                 .document(currentRoomKey)
                 .addSnapshotListener { roomSnap, _ ->
+                    val kind = ChatRoomKind.fromWire(roomSnap?.getString("type"))
+                    val owner = roomSnap?.getString("ownerUid").orEmpty()
                     @Suppress("UNCHECKED_CAST")
                     val typers = (roomSnap?.get("typingUsers") as? List<String>).orEmpty()
+                    val prev = roomMetaMap[currentRoomKey] ?: RoomSummaryMeta()
+                    roomMetaMap[currentRoomKey] = prev.copy(roomKind = kind, ownerUid = owner)
                     typingByRoom[currentRoomKey] = typers
                 }
 
@@ -1993,24 +2072,46 @@ private fun PulseChatMainHost() {
     if (showCreateRoomDialog) {
         AlertDialog(
             onDismissRequest = { showCreateRoomDialog = false },
-            title = { Text("Create New Room") },
+            title = { Text("Create Group or Channel") },
             text = {
-                OutlinedTextField(
-                    value = searchQuery,
-                    onValueChange = {
-                        searchQuery = it
-                        roomStatusMessage = null
-                    },
-                    label = { Text("Room name or code") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ChatRoomKind.entries.forEach { kind ->
+                            val selected = selectedRoomKind == kind
+                            if (selected) {
+                                Button(
+                                    onClick = { selectedRoomKind = kind },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("${kind.badgeSymbol} ${kind.label}")
+                                }
+                            } else {
+                                OutlinedButton(
+                                    onClick = { selectedRoomKind = kind },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("${kind.badgeSymbol} ${kind.label}")
+                                }
+                            }
+                        }
+                    }
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = {
+                            searchQuery = it
+                            roomStatusMessage = null
+                        },
+                        label = { Text("${selectedRoomKind.label} name or code") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
             },
             confirmButton = {
                 Button(
                     onClick = {
                         showCreateRoomDialog = false
-                        createOrOpenRoomAction(searchQuery)
+                        createOrOpenTypedRoomAction(searchQuery, selectedRoomKind)
                     }
                 ) {
                     Text("Create")
@@ -2027,15 +2128,12 @@ private fun PulseChatMainHost() {
     if (showJoinCodeDialog) {
         AlertDialog(
             onDismissRequest = { showJoinCodeDialog = false },
-            title = { Text("Join Room by Code") },
+            title = { Text("Join Group or Channel by Code") },
             text = {
                 OutlinedTextField(
                     value = discoverQuery,
-                    onValueChange = {
-                        discoverQuery = it
-                        discoverStatus = null
-                    },
-                    label = { Text("Room code or name") },
+                    onValueChange = { discoverQuery = it },
+                    label = { Text("Room/Channel code or name") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -2232,7 +2330,7 @@ private fun PulseChatMainHost() {
                 }
                 HorizontalDivider()
                 NavigationDrawerItem(
-                    label = { Text("Channels & Rooms") },
+                    label = { Text("Channels & Groups") },
                     selected = activeScreen == "rooms" && targetRoomId.isBlank(),
                     onClick = {
                         navigateBackToRooms()
@@ -2412,14 +2510,24 @@ private fun PulseChatMainHost() {
             ) {
                 when {
                     targetRoomId.isNotBlank() -> {
+                        val meta = roomMetaMap[currentRoomKey]
+                        val kind = meta?.roomKind ?: ChatRoomKind.GROUP
+                        val isDmRoom = currentRoomKey.startsWith("dm_")
+                        val canSendInRoom = if (isDmRoom || kind == ChatRoomKind.GROUP) {
+                            true
+                        } else {
+                            meta?.ownerUid.isNullOrBlank() || meta?.ownerUid == currentUserId
+                        }
                         val activeRoomTitle = formatRoomDisplayLabel(
                             roomId = currentRoomKey,
                             myUid = currentUserId,
-                            resolvedPeerLabel = roomMetaMap[currentRoomKey]?.peerLabel
+                            resolvedPeerLabel = meta?.peerLabel
                         )
                         EnhancedRoomMessagesView(
                             roomId = currentRoomKey,
                             roomDisplayTitle = activeRoomTitle,
+                            roomKind = kind,
+                            canSendInRoom = canSendInRoom,
                             currentUserId = currentUserId,
                             availableTargetRooms = rooms.distinct(),
                             roomMetaMap = roomMetaMap,
@@ -2433,7 +2541,7 @@ private fun PulseChatMainHost() {
                             onBackClick = { navigateBackToRooms() },
                             onComposerTextChanged = { updated -> composerText = updated },
                             onSendMessage = { cleanText, replyTarget ->
-                                if (currentRoomKey.isNotBlank()) {
+                                if (currentRoomKey.isNotBlank() && canSendInRoom) {
                                     sendPulseMessage(
                                         db = db,
                                         roomId = currentRoomKey,
@@ -2472,7 +2580,7 @@ private fun PulseChatMainHost() {
                                 }
                             },
                             onEditMessage = { messageId, newText ->
-                                if (currentRoomKey.isNotBlank() && messageId.isNotBlank()) {
+                                if (currentRoomKey.isNotBlank() && messageId.isNotBlank() && canSendInRoom) {
                                     db.collection("rooms")
                                         .document(currentRoomKey)
                                         .collection("messages")
@@ -2486,7 +2594,7 @@ private fun PulseChatMainHost() {
                                 }
                             },
                             onDeleteMessage = { messageId ->
-                                if (currentRoomKey.isNotBlank() && messageId.isNotBlank()) {
+                                if (currentRoomKey.isNotBlank() && messageId.isNotBlank() && canSendInRoom) {
                                     db.collection("rooms")
                                         .document(currentRoomKey)
                                         .collection("messages")
@@ -2630,7 +2738,6 @@ private fun PulseChatMainHost() {
                                 .padding(14.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            // Security Section (Telegram-style card)
                             Text(
                                 text = "Security",
                                 style = MaterialTheme.typography.titleSmall,
@@ -2648,7 +2755,6 @@ private fun PulseChatMainHost() {
                                         .padding(14.dp),
                                     verticalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    // 1. Passcode Lock
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -2720,7 +2826,6 @@ private fun PulseChatMainHost() {
 
                                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
 
-                                    // 2. Auto-Delete Messages
                                     Text("Auto-Delete Messages", fontWeight = FontWeight.SemiBold)
                                     Text(
                                         text = "Current: $autoDeleteMode",
@@ -2758,7 +2863,6 @@ private fun PulseChatMainHost() {
 
                                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
 
-                                    // 3. Blocked Users
                                     Text(
                                         text = "Blocked Users (${blockedUsers.size})",
                                         fontWeight = FontWeight.SemiBold
@@ -2813,7 +2917,6 @@ private fun PulseChatMainHost() {
                                 }
                             }
 
-                            // Privacy Section (Telegram-style card)
                             Text(
                                 text = "Privacy",
                                 style = MaterialTheme.typography.titleSmall,
@@ -2831,7 +2934,6 @@ private fun PulseChatMainHost() {
                                         .padding(14.dp),
                                     verticalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    // 4. Phone Number Visibility
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -2861,7 +2963,6 @@ private fun PulseChatMainHost() {
 
                                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
 
-                                    // 5. Last Seen & Online Visibility
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -2937,12 +3038,15 @@ private fun PulseChatMainHost() {
                         val filteredRooms = rooms.distinct().filter { rId ->
                             if (filterLower.isBlank()) true
                             else {
+                                val kindLabel = (roomMetaMap[rId]?.roomKind ?: ChatRoomKind.GROUP).label.lowercase()
                                 val label = formatRoomDisplayLabel(
                                     roomId = rId,
                                     myUid = currentUserId,
                                     resolvedPeerLabel = roomMetaMap[rId]?.peerLabel
                                 ).lowercase()
-                                rId.lowercase().contains(filterLower) || label.contains(filterLower)
+                                rId.lowercase().contains(filterLower) ||
+                                    label.contains(filterLower) ||
+                                    kindLabel.contains(filterLower)
                             }
                         }
                         val filteredUsers = directoryProfiles.filter { p ->
@@ -2967,7 +3071,7 @@ private fun PulseChatMainHost() {
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = "Channels",
+                                    text = "Channels & Groups",
                                     style = MaterialTheme.typography.headlineSmall,
                                     fontWeight = FontWeight.Bold
                                 )
@@ -3028,7 +3132,7 @@ private fun PulseChatMainHost() {
                             OutlinedTextField(
                                 value = discoverQuery,
                                 onValueChange = { discoverQuery = it },
-                                placeholder = { Text("🔍  Filter by name or code..") },
+                                placeholder = { Text("🔍  Filter by name, channel, group or code..") },
                                 shape = RoundedCornerShape(16.dp),
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth()
@@ -3045,11 +3149,18 @@ private fun PulseChatMainHost() {
                             if (filteredRooms.isNotEmpty()) {
                                 filteredRooms.forEach { roomItem ->
                                     val meta = roomMetaMap[roomItem]
+                                    val kind = meta?.roomKind ?: ChatRoomKind.GROUP
+                                    val isDmRoom = roomItem.startsWith("dm_")
                                     val displayLabel = formatRoomDisplayLabel(
                                         roomId = roomItem,
                                         myUid = currentUserId,
                                         resolvedPeerLabel = meta?.peerLabel
                                     )
+                                    val leadingGlyph = when {
+                                        isDmRoom -> "#"
+                                        kind == ChatRoomKind.CHANNEL -> "📢"
+                                        else -> "👥"
+                                    }
                                     Card(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -3076,8 +3187,8 @@ private fun PulseChatMainHost() {
                                                 contentAlignment = Alignment.Center
                                             ) {
                                                 Text(
-                                                    text = "#",
-                                                    style = MaterialTheme.typography.titleLarge,
+                                                    text = leadingGlyph,
+                                                    style = MaterialTheme.typography.titleMedium,
                                                     fontWeight = FontWeight.Bold,
                                                     color = MaterialTheme.colorScheme.primary
                                                 )
@@ -3105,10 +3216,12 @@ private fun PulseChatMainHost() {
                                                     }
                                                 }
                                                 Spacer(modifier = Modifier.height(3.dp))
+                                                val subtitleKind = if (isDmRoom) "Direct" else kind.label
+                                                val lastPreview = meta?.lastText.orEmpty().ifBlank {
+                                                    "Tap to open conversation"
+                                                }
                                                 Text(
-                                                    text = meta?.lastText.orEmpty().ifBlank {
-                                                        "Tap to open conversation"
-                                                    },
+                                                    text = "$subtitleKind • $lastPreview",
                                                     style = MaterialTheme.typography.bodySmall,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                     maxLines = 1
@@ -3137,9 +3250,9 @@ private fun PulseChatMainHost() {
                                 ) {
                                     Text(
                                         text = if (filterLower.isNotBlank()) {
-                                            "No channels match \"$discoverQuery\"."
+                                            "No channels or groups match \"$discoverQuery\"."
                                         } else {
-                                            "No channels yet. Tap + New Room or select a person below."
+                                            "No channels or groups yet. Tap + New Room to create a Group or Channel."
                                         },
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
