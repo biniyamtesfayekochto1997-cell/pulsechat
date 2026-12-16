@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -912,6 +913,7 @@ private fun RoomManagementDialog(
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun EnhancedRoomMessagesView(
     roomId: String,
@@ -948,6 +950,7 @@ private fun EnhancedRoomMessagesView(
     var replyingTo by remember { mutableStateOf<RoomMessage?>(null) }
     var editingMessage by remember { mutableStateOf<RoomMessage?>(null) }
     var forwardingMessage by remember { mutableStateOf<RoomMessage?>(null) }
+    var selectedMessageId by remember { mutableStateOf<String?>(null) }
     var copiedNotice by remember { mutableStateOf<String?>(null) }
     var chatSearchQuery by remember { mutableStateOf("") }
     var showSearchBar by remember { mutableStateOf(false) }
@@ -1015,7 +1018,7 @@ private fun EnhancedRoomMessagesView(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(12.dp)
+            .padding(horizontal = 10.dp, vertical = 8.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1100,7 +1103,7 @@ private fun EnhancedRoomMessagesView(
                 color = MaterialTheme.colorScheme.surface,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 6.dp)
+                    .padding(top = 4.dp)
                     .clickable { onOpenManageDialog() }
             ) {
                 Text(
@@ -1108,7 +1111,7 @@ private fun EnhancedRoomMessagesView(
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 2,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                 )
             }
         }
@@ -1119,12 +1122,12 @@ private fun EnhancedRoomMessagesView(
                 color = MaterialTheme.colorScheme.surfaceVariant,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 6.dp)
+                    .padding(top = 4.dp)
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -1161,7 +1164,7 @@ private fun EnhancedRoomMessagesView(
                 singleLine = true,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 6.dp)
+                    .padding(top = 4.dp)
             )
         }
 
@@ -1174,14 +1177,14 @@ private fun EnhancedRoomMessagesView(
             )
         }
 
-        HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
+        HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
 
         Column(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             if (filteredMessages.isEmpty()) {
                 Text(
@@ -1201,138 +1204,189 @@ private fun EnhancedRoomMessagesView(
             filteredMessages.forEach { msg ->
                 val isMine = msg.senderId == currentUserId
                 val msgSeenBy = seenByMap[msg.id].orEmpty()
+                val isSeenByOther = msgSeenBy.any { it != currentUserId }
                 val msgReactions = reactionsMap[msg.id].orEmpty()
                 val isEdited = editedIds.contains(msg.id)
                 val replyPair = replyMap[msg.id]
+                val isExpandedActions = selectedMessageId == msg.id
+                val timeStr = formatTimestampTime(msg.createdAt)
 
-                Card(
+                Row(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = CardDefaults.cardColors(
-                        containerColor = if (isMine) {
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                    horizontalArrangement = if (isMine) Arrangement.End else Arrangement.Start
+                ) {
+                    Surface(
+                        modifier = Modifier
+                            .widthIn(min = 96.dp, max = 296.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable {
+                                selectedMessageId = if (isExpandedActions) null else msg.id
+                            },
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (isMine) {
+                            Color(0xFF1A3B2E)
                         } else {
                             MaterialTheme.colorScheme.surface
                         }
-                    )
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(10.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
+                        Column(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
                         ) {
-                            Text(
-                                text = if (isMine) "You" else msg.senderName,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = if (isMine) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurface
-                                }
-                            )
-                            val timeStr = formatTimestampTime(msg.createdAt)
-                            val seenLabel = if (isMine && msgSeenBy.any { it != currentUserId }) {
-                                " • Seen"
-                            } else if (isMine) {
-                                " • Sent"
-                            } else {
-                                ""
-                            }
-                            Text(
-                                text = "$timeStr$seenLabel${if (isEdited) " • edited" else ""}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-
-                        if (replyPair != null && replyPair.second.isNotBlank()) {
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
+                            if (!isMine) {
                                 Text(
-                                    text = "Reply to ${replyPair.first}: ${replyPair.second}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 2,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    text = msg.senderName,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1
                                 )
+                                Spacer(modifier = Modifier.height(2.dp))
                             }
-                        }
 
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = msg.text,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-
-                        MessageReactionsRow(
-                            messageId = msg.id,
-                            reactions = msgReactions,
-                            currentUserId = currentUserId,
-                            onToggleReaction = onToggleReaction
-                        )
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.End
-                        ) {
-                            if (canSendInRoom) {
-                                TextButton(
-                                    onClick = { onPinMessage(msg) }
-                                ) {
-                                    Text("Pin", style = MaterialTheme.typography.labelSmall)
-                                }
-                            }
-                            TextButton(
-                                onClick = {
-                                    clipboardManager.setText(AnnotatedString(msg.text))
-                                    copiedNotice = "Copied to clipboard"
-                                }
-                            ) {
-                                Text("Copy", style = MaterialTheme.typography.labelSmall)
-                            }
-                            TextButton(
-                                onClick = { forwardingMessage = msg }
-                            ) {
-                                Text("Forward", style = MaterialTheme.typography.labelSmall)
-                            }
-                            if (canSendInRoom) {
-                                TextButton(
-                                    onClick = {
-                                        editingMessage = null
-                                        replyingTo = msg
-                                    }
-                                ) {
-                                    Text("Reply", style = MaterialTheme.typography.labelSmall)
-                                }
-                            }
-                            if (isMine && canSendInRoom) {
-                                TextButton(
-                                    onClick = {
-                                        replyingTo = null
-                                        editingMessage = msg
-                                        onComposerTextChanged(msg.text)
-                                    }
-                                ) {
-                                    Text("Edit", style = MaterialTheme.typography.labelSmall)
-                                }
-                                TextButton(
-                                    onClick = { onDeleteMessage(msg.id) }
+                            if (replyPair != null && replyPair.second.isNotBlank()) {
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(bottom = 4.dp)
                                 ) {
                                     Text(
-                                        "Delete",
+                                        text = "${replyPair.first}: ${replyPair.second}",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.error
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 2,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
                                     )
+                                }
+                            }
+
+                            Text(
+                                text = msg.text,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+
+                            MessageReactionsRow(
+                                messageId = msg.id,
+                                reactions = msgReactions,
+                                currentUserId = currentUserId,
+                                onToggleReaction = onToggleReaction
+                            )
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 2.dp),
+                                horizontalArrangement = Arrangement.End,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (isEdited) {
+                                    Text(
+                                        text = "edited ",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                if (timeStr.isNotBlank()) {
+                                    Text(
+                                        text = timeStr,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                if (isMine) {
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = if (isSeenByOther) "✓✓" else "✓",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isSeenByOther) {
+                                            Color(0xFF38BDF8)
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        }
+                                    )
+                                }
+                            }
+
+                            if (isExpandedActions) {
+                                HorizontalDivider(
+                                    modifier = Modifier.padding(vertical = 4.dp),
+                                    color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)
+                                )
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    if (canSendInRoom) {
+                                        TextButton(
+                                            onClick = {
+                                                onPinMessage(msg)
+                                                selectedMessageId = null
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                                        ) {
+                                            Text("Pin", style = MaterialTheme.typography.labelSmall)
+                                        }
+                                    }
+                                    TextButton(
+                                        onClick = {
+                                            clipboardManager.setText(AnnotatedString(msg.text))
+                                            copiedNotice = "Copied to clipboard"
+                                            selectedMessageId = null
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                                    ) {
+                                        Text("Copy", style = MaterialTheme.typography.labelSmall)
+                                    }
+                                    TextButton(
+                                        onClick = {
+                                            forwardingMessage = msg
+                                            selectedMessageId = null
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                                    ) {
+                                        Text("Forward", style = MaterialTheme.typography.labelSmall)
+                                    }
+                                    if (canSendInRoom) {
+                                        TextButton(
+                                            onClick = {
+                                                editingMessage = null
+                                                replyingTo = msg
+                                                selectedMessageId = null
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                                        ) {
+                                            Text("Reply", style = MaterialTheme.typography.labelSmall)
+                                        }
+                                    }
+                                    if (isMine && canSendInRoom) {
+                                        TextButton(
+                                            onClick = {
+                                                replyingTo = null
+                                                editingMessage = msg
+                                                onComposerTextChanged(msg.text)
+                                                selectedMessageId = null
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                                        ) {
+                                            Text("Edit", style = MaterialTheme.typography.labelSmall)
+                                        }
+                                        TextButton(
+                                            onClick = {
+                                                onDeleteMessage(msg.id)
+                                                selectedMessageId = null
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                                        ) {
+                                            Text(
+                                                "Delete",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.error
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1408,7 +1462,7 @@ private fun EnhancedRoomMessagesView(
                 value = composerText,
                 onValueChange = onComposerTextChanged,
                 placeholder = {
-                    Text(if (roomKind == ChatRoomKind.CHANNEL) "Post broadcast..." else "Type a message...")
+                    Text(if (roomKind == ChatRoomKind.CHANNEL) "Post broadcast..." else "Message...")
                 },
                 singleLine = true,
                 modifier = Modifier.weight(1f)
