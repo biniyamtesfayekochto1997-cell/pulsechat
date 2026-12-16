@@ -22,6 +22,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -32,21 +33,36 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
+
+private val PulseChatDarkColors = darkColorScheme(
+    primary = Color(0xFF22C55E),
+    onPrimary = Color(0xFF052E16),
+    background = Color(0xFF071015),
+    onBackground = Color(0xFFE5EEF5),
+    surface = Color(0xFF0E1A21),
+    onSurface = Color(0xFFE5EEF5),
+    surfaceVariant = Color(0xFF16252F),
+    onSurfaceVariant = Color(0xFF9FB2C0),
+    outline = Color(0xFF2A3E4C)
+)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
-            Surface(
-                modifier = Modifier.fillMaxSize(),
-                color = MaterialTheme.colorScheme.background
-            ) {
-                PulseChatMainHost()
+            MaterialTheme(colorScheme = PulseChatDarkColors) {
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = MaterialTheme.colorScheme.background
+                ) {
+                    PulseChatMainHost()
+                }
             }
         }
     }
@@ -260,7 +276,7 @@ private fun PulseChatMainHost() {
     var composerText by remember { mutableStateOf("") }
     var actionError by remember { mutableStateOf<String?>(null) }
     var isLowDataMode by remember { mutableStateOf(false) }
-    var isDarkTheme by remember { mutableStateOf(false) }
+    var isDarkTheme by remember { mutableStateOf(true) }
 
     var isSignedIn by remember { mutableStateOf(false) }
     var phoneNumber by remember { mutableStateOf("90961446") }
