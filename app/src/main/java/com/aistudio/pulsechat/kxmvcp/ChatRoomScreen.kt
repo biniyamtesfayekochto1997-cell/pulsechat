@@ -15,11 +15,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.statusBarsPadding
-import com.aistudio.pulsechat.kxmvcp.R
-
-
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -69,7 +66,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -119,7 +115,7 @@ fun ChatRoomScreen(
     var recipientInput by remember { mutableStateOf("") }
     var statusNotice by remember { mutableStateOf<String?>(null) }
 
-    val fallbackRoomName = stringResource(R.string.app_name)
+    val fallbackRoomName = "PulseChat"
     val roomCode = remember(roomState, fallbackRoomName) {
         roomState?.toString()?.takeIf { it.isNotBlank() } ?: fallbackRoomName
     }
@@ -141,13 +137,13 @@ fun ChatRoomScreen(
                 title = {
                     Column {
                         Text(
-                            text = stringResource(R.string.app_name),
+                            text = "PulseChat",
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
-                            text = stringResource(R.string.coins_balance_format, userCoins),
+                            text = "Coins: $userCoins",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -157,7 +153,7 @@ fun ChatRoomScreen(
                     IconButton(onClick = onBackClick) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = stringResource(R.string.action_close)
+                            contentDescription = "Close"
                         )
                     }
                 },
@@ -165,35 +161,34 @@ fun ChatRoomScreen(
                     IconButton(
                         onClick = {
                             clipboardManager.setText(AnnotatedString(roomCode))
-                            statusNotice = context.getString(R.string.code_copied_notice)
+                            statusNotice = "Room code copied"
                         }
                     ) {
                         Icon(
                             imageVector = Icons.Default.ContentCopy,
-                            contentDescription = stringResource(R.string.cd_share_code)
+                            contentDescription = "Share room code"
                         )
                     }
                     IconButton(
                         onClick = {
+                            val shareSubject = "Join PulseChat Room"
+                            val shareBody = "Join my PulseChat room with code: $roomCode"
                             val shareIntent = Intent(Intent.ACTION_SEND).apply {
                                 type = "text/plain"
-                                putExtra(Intent.EXTRA_SUBJECT, context.getString(R.string.share_room_subject))
-                                putExtra(
-                                    Intent.EXTRA_TEXT,
-                                    context.getString(R.string.share_room_body, roomCode)
-                                )
+                                putExtra(Intent.EXTRA_SUBJECT, shareSubject)
+                                putExtra(Intent.EXTRA_TEXT, shareBody)
                             }
                             context.startActivity(
                                 Intent.createChooser(
                                     shareIntent,
-                                    context.getString(R.string.share_room_subject)
+                                    shareSubject
                                 )
                             )
                         }
                     ) {
                         Icon(
                             imageVector = Icons.Default.Share,
-                            contentDescription = stringResource(R.string.cd_share_code)
+                            contentDescription = "Share room code"
                         )
                     }
                     IconButton(
@@ -204,7 +199,7 @@ fun ChatRoomScreen(
                     ) {
                         Icon(
                             imageVector = Icons.Default.Edit,
-                            contentDescription = stringResource(R.string.dialog_rename_room_title)
+                            contentDescription = "Rename Room"
                         )
                     }
                     IconButton(
@@ -215,13 +210,13 @@ fun ChatRoomScreen(
                     ) {
                         Icon(
                             imageVector = Icons.Default.PersonAdd,
-                            contentDescription = stringResource(R.string.dialog_add_member_title)
+                            contentDescription = "Add Member"
                         )
                     }
                     IconButton(onClick = onLeaveRoom) {
                         Icon(
                             imageVector = Icons.Default.ExitToApp,
-                            contentDescription = stringResource(R.string.action_close)
+                            contentDescription = "Close"
                         )
                     }
                 }
@@ -263,7 +258,7 @@ fun ChatRoomScreen(
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Close,
-                                    contentDescription = stringResource(R.string.action_close)
+                                    contentDescription = "Close"
                                 )
                             }
                         }
@@ -279,14 +274,14 @@ fun ChatRoomScreen(
                     IconButton(onClick = { showGiftSheet = true }) {
                         Icon(
                             imageVector = Icons.Default.CardGiftcard,
-                            contentDescription = stringResource(R.string.cd_send_gift)
+                            contentDescription = "Send gift"
                         )
                     }
                     OutlinedTextField(
                         value = composerText,
                         onValueChange = onComposerTextChanged,
                         placeholder = {
-                            Text(text = stringResource(R.string.composer_placeholder))
+                            Text(text = "Type a message...")
                         },
                         modifier = Modifier.weight(1f),
                         maxLines = 4
@@ -297,7 +292,7 @@ fun ChatRoomScreen(
                             val trimmed = composerText.trim()
                             if (trimmed.isNotEmpty()) {
                                 if (userCoins < 0) {
-                                    statusNotice = context.getString(R.string.error_insufficient_coins)
+                                    statusNotice = "Not enough coins"
                                 } else {
                                     onSendMessage(trimmed)
                                     onComposerTextChanged("")
@@ -307,10 +302,10 @@ fun ChatRoomScreen(
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.Send,
-                            contentDescription = stringResource(R.string.cd_send_message)
+                            contentDescription = "Send message"
                         )
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text(text = stringResource(R.string.action_send))
+                        Text(text = "Send")
                     }
                 }
             }
@@ -326,13 +321,13 @@ fun ChatRoomScreen(
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text(
-                    text = stringResource(R.string.empty_feed_title),
+                    text = "No messages yet",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = stringResource(R.string.empty_feed_subtitle),
+                    text = "Start the conversation in this room",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -340,7 +335,7 @@ fun ChatRoomScreen(
                 OutlinedButton(onClick = onClaimBonusCoins) {
                     Icon(imageVector = Icons.Default.Refresh, contentDescription = null)
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text(text = stringResource(R.string.coins_balance_format, userCoins))
+                    Text(text = "Coins: $userCoins")
                 }
             }
         } else {
@@ -399,12 +394,12 @@ fun ChatRoomScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = stringResource(R.string.gift_tray_title),
+                        text = "Send a Gift",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = stringResource(R.string.coins_balance_format, userCoins),
+                        text = "Coins: $userCoins",
                         style = MaterialTheme.typography.labelLarge
                     )
                 }
@@ -418,7 +413,7 @@ fun ChatRoomScreen(
                         Button(
                             onClick = {
                                 if (userCoins < giftCost) {
-                                    statusNotice = context.getString(R.string.error_insufficient_coins)
+                                    statusNotice = "Not enough coins"
                                 } else {
                                     onSendGift(emoji, giftCost, currentUserName)
                                 }
@@ -427,7 +422,7 @@ fun ChatRoomScreen(
                             modifier = Modifier.weight(1f)
                         ) {
                             Text(
-                                text = "$emoji • ${stringResource(R.string.gift_cost_badge, giftCost)}"
+                                text = "$emoji • $giftCost coins"
                             )
                         }
                     }
@@ -440,7 +435,7 @@ fun ChatRoomScreen(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(imageVector = Icons.Default.NetworkCheck, contentDescription = null)
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text(text = stringResource(R.string.gift_badge_label))
+                        Text(text = "Gift")
                     }
                     Switch(
                         checked = isLowDataMode,
@@ -466,12 +461,12 @@ fun ChatRoomScreen(
     if (showRenameDialog) {
         AlertDialog(
             onDismissRequest = { showRenameDialog = false },
-            title = { Text(text = stringResource(R.string.dialog_rename_room_title)) },
+            title = { Text(text = "Rename Room") },
             text = {
                 OutlinedTextField(
                     value = renameInput,
                     onValueChange = { renameInput = it },
-                    label = { Text(text = stringResource(R.string.dialog_room_name_label)) },
+                    label = { Text(text = "Room name") },
                     singleLine = true
                 )
             },
@@ -484,12 +479,12 @@ fun ChatRoomScreen(
                         showRenameDialog = false
                     }
                 ) {
-                    Text(text = stringResource(R.string.action_save))
+                    Text(text = "Save")
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showRenameDialog = false }) {
-                    Text(text = stringResource(R.string.action_cancel))
+                    Text(text = "Cancel")
                 }
             }
         )
@@ -498,14 +493,14 @@ fun ChatRoomScreen(
     if (showAddMemberDialog) {
         AlertDialog(
             onDismissRequest = { showAddMemberDialog = false },
-            title = { Text(text = stringResource(R.string.dialog_add_member_title)) },
+            title = { Text(text = "Add Member") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(text = stringResource(R.string.dialog_recipient_label))
+                    Text(text = "Username or phone")
                     OutlinedTextField(
                         value = recipientInput,
                         onValueChange = { recipientInput = it },
-                        placeholder = { Text(text = stringResource(R.string.dialog_recipient_placeholder)) },
+                        placeholder = { Text(text = "Enter username or phone number") },
                         singleLine = true
                     )
                 }
@@ -519,12 +514,12 @@ fun ChatRoomScreen(
                         showAddMemberDialog = false
                     }
                 ) {
-                    Text(text = stringResource(R.string.action_add_member))
+                    Text(text = "Add")
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showAddMemberDialog = false }) {
-                    Text(text = stringResource(R.string.action_cancel))
+                    Text(text = "Cancel")
                 }
             }
         )
@@ -602,7 +597,7 @@ private fun MessageBubble(
                     IconButton(onClick = onDeleteMessage) {
                         Icon(
                             imageVector = Icons.Default.Delete,
-                            contentDescription = stringResource(R.string.action_delete_message)
+                            contentDescription = "Delete message"
                         )
                     }
                 }
@@ -625,9 +620,9 @@ private fun MessageBubble(
         ) {
             Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
                 val senderLabel = when {
-                    isSystem -> stringResource(R.string.sender_system)
-                    isMe -> stringResource(R.string.sender_you)
-                    else -> message.senderName.ifBlank { stringResource(R.string.sender_system) }
+                    isSystem -> "System"
+                    isMe -> "You"
+                    else -> message.senderName.ifBlank { "System" }
                 }
                 Text(
                     text = senderLabel,
@@ -638,7 +633,7 @@ private fun MessageBubble(
                 Spacer(modifier = Modifier.height(2.dp))
                 if (isGift) {
                     Text(
-                        text = stringResource(R.string.gift_sent_caption),
+                        text = "Sent a gift",
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
                         color = textColor
