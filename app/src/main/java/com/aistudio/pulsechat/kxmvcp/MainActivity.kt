@@ -5,6 +5,7 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,7 +15,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -44,12 +50,16 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
 
 private val PulseChatDarkColors = darkColorScheme(
     primary = Color(0xFF22C55E),
@@ -61,6 +71,15 @@ private val PulseChatDarkColors = darkColorScheme(
     surfaceVariant = Color(0xFF16252F),
     onSurfaceVariant = Color(0xFF9FB2C0),
     outline = Color(0xFF2A3E4C)
+)
+
+private data class TelegramProfileInfo(
+    val displayName: String,
+    val username: String,
+    val phoneNumber: String,
+    val bio: String,
+    val coins: Int? = null,
+    val isCurrentUser: Boolean = false
 )
 
 class MainActivity : ComponentActivity() {
@@ -75,6 +94,237 @@ class MainActivity : ComponentActivity() {
                 ) {
                     PulseChatMainHost()
                 }
+            }
+        }
+    }
+}
+
+private fun encodeMessagesJson(messages: List<RoomMessage>): String {
+    val array = JSONArray()
+    for (msg in messages) {
+        val obj = JSONObject()
+        obj.put("id", msg.id)
+        obj.put("senderId", msg.senderId)
+        obj.put("senderName", msg.senderName)
+        obj.put("text", msg.text)
+        array.put(obj)
+    }
+    return array.toString()
+}
+
+private fun decodeMessagesJson(raw: String): MutableList<RoomMessage> {
+    val result = mutableStateListOf<RoomMessage>()
+    if (raw.isBlank()) return result
+    return try {
+        val array = JSONArray(raw)
+        for (i in 0 until array.length()) {
+            val obj = array.optJSONObject(i) ?: continue
+            result.add(
+                RoomMessage(
+                    id = obj.optString("id", "msg_$i"),
+                    senderId = obj.optString("senderId", "user_local"),
+                    senderName = obj.optString("senderName", "PulseChat"),
+                    text = obj.optString("text", "")
+                )
+            )
+        }
+        result
+    } catch (_: Exception) {
+        result
+    }
+}
+
+@Composable
+private fun TelegramProfileRow(
+    label: String,
+    value: String,
+    subtitle: String? = null
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 12.dp)
+    ) {
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodyLarge,
+            fontWeight = FontWeight.Medium,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+        Spacer(modifier = Modifier.height(2.dp))
+        Text(
+            text = subtitle?.let { "$label • $it" } ?: label,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+@Composable
+private fun TelegramStyleProfileScreen(
+    profile: TelegramProfileInfo,
+    editableDisplayName: String,
+    editableUsername: String,
+    editableBio: String,
+    onDisplayNameChange: (String) -> Unit,
+    onUsernameChange: (String) -> Unit,
+    onBioChange: (String) -> Unit,
+    onSaveSelfProfile: () -> Unit,
+    onStartChatWithUser: (String) -> Unit
+) {
+    val avatarLetter = profile.displayName
+        .trim()
+        .removePrefix("@")
+        .firstOrNull()
+        ?.uppercaseChar()
+        ?.toString()
+        ?: "P"
+
+    val normalizedUsername = if (profile.username.startsWith("@")) {
+        profile.username
+    } else {
+        "@${profile.username.ifBlank { "pulse_user" }}"
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(bottom = 24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(MaterialTheme.colorScheme.surface)
+                .padding(top = 20.dp, bottom = 20.dp, start = 16.dp, end = 16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(76.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = avatarLetter,
+                    style = MaterialTheme.typography.headlineMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+            Spacer(modifier = Modifier.height(12.dp))
+            Text(
+                text = profile.displayName.ifBlank { "PulseChat" },
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.SemiBold
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = if (profile.isCurrentUser) "online" else "PulseChat member",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary
+            )
+        }
+
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 12.dp),
+            shape = RoundedCornerShape(14.dp),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surface
+            )
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                if (profile.phoneNumber.isNotBlank()) {
+                    TelegramProfileRow(
+                        label = "Phone",
+                        value = profile.phoneNumber,
+                        subtitle = "Mobile"
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+                }
+                TelegramProfileRow(
+                    label = "Username",
+                    value = normalizedUsername
+                )
+                if (profile.bio.isNotBlank()) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+                    TelegramProfileRow(
+                        label = "Bio",
+                        value = profile.bio
+                    )
+                }
+                if (profile.coins != null) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+                    TelegramProfileRow(
+                        label = "Wallet Balance",
+                        value = "${profile.coins} Coins"
+                    )
+                }
+            }
+        }
+
+        if (profile.isCurrentUser) {
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp),
+                shape = RoundedCornerShape(14.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surface
+                )
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "Edit Profile",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    OutlinedTextField(
+                        value = editableDisplayName,
+                        onValueChange = onDisplayNameChange,
+                        label = { Text("Display name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = editableUsername,
+                        onValueChange = onUsernameChange,
+                        label = { Text("Username") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = editableBio,
+                        onValueChange = onBioChange,
+                        label = { Text("Bio") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Button(
+                        onClick = onSaveSelfProfile,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Save Profile")
+                    }
+                }
+            }
+        } else {
+            Button(
+                onClick = { onStartChatWithUser(profile.username.removePrefix("@")) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp)
+            ) {
+                Text("Send Message")
             }
         }
     }
@@ -227,8 +477,12 @@ private fun PulseChatMainHost() {
     var username by remember {
         mutableStateOf(prefs.getString("username", "@pulse_user") ?: "@pulse_user")
     }
+    var bio by remember {
+        mutableStateOf(prefs.getString("bio", "Building PulseChat") ?: "Building PulseChat")
+    }
     var userCoins by remember { mutableIntStateOf(100) }
     var activeScreen by remember { mutableStateOf("rooms") }
+    var inspectedPeerProfile by remember { mutableStateOf<TelegramProfileInfo?>(null) }
     var targetRoomId by remember { mutableStateOf("") }
     var activeRoomId by remember { mutableStateOf("") }
     var searchQuery by remember { mutableStateOf("") }
@@ -248,9 +502,30 @@ private fun PulseChatMainHost() {
     var verificationCode by remember { mutableStateOf("123456") }
     var authError by remember { mutableStateOf<String?>(null) }
 
-    val rooms = remember { mutableStateListOf<String>() }
+    val rooms = remember {
+        mutableStateListOf<String>().apply {
+            val saved = prefs.getString("saved_rooms", "") ?: ""
+            if (saved.isNotBlank()) {
+                saved.split(",")
+                    .map { it.trim() }
+                    .filter { it.isNotBlank() }
+                    .forEach { if (!contains(it)) add(it) }
+            }
+        }
+    }
+
+    fun persistRoomsList() {
+        prefs.edit().putString("saved_rooms", rooms.joinToString(",")).apply()
+    }
+
     val messagesByRoom = remember { mutableStateMapOf<String, MutableList<RoomMessage>>() }
     val currentRoomKey = activeRoomId.ifBlank { targetRoomId }
+
+    if (currentRoomKey.isNotBlank() && !messagesByRoom.containsKey(currentRoomKey)) {
+        val loaded = decodeMessagesJson(prefs.getString("msgs_$currentRoomKey", "") ?: "")
+        messagesByRoom[currentRoomKey] = loaded
+    }
+
     val currentRoomMessages = messagesByRoom[currentRoomKey].orEmpty()
 
     if (!isSignedIn) {
@@ -378,15 +653,17 @@ private fun PulseChatMainHost() {
                     selected = activeScreen == "rooms" && targetRoomId.isBlank(),
                     onClick = {
                         targetRoomId = ""
+                        inspectedPeerProfile = null
                         activeScreen = "rooms"
                         scope.launch { drawerState.close() }
                     }
                 )
                 NavigationDrawerItem(
                     label = { Text("Profile") },
-                    selected = activeScreen == "profile",
+                    selected = activeScreen == "profile" && inspectedPeerProfile == null,
                     onClick = {
                         targetRoomId = ""
+                        inspectedPeerProfile = null
                         activeScreen = "profile"
                         scope.launch { drawerState.close() }
                     }
@@ -396,6 +673,7 @@ private fun PulseChatMainHost() {
                     selected = activeScreen == "contacts",
                     onClick = {
                         targetRoomId = ""
+                        inspectedPeerProfile = null
                         activeScreen = "contacts"
                         scope.launch { drawerState.close() }
                     }
@@ -405,6 +683,7 @@ private fun PulseChatMainHost() {
                     selected = activeScreen == "settings",
                     onClick = {
                         targetRoomId = ""
+                        inspectedPeerProfile = null
                         activeScreen = "settings"
                         scope.launch { drawerState.close() }
                     }
@@ -423,6 +702,7 @@ private fun PulseChatMainHost() {
                         scope.launch { drawerState.close() }
                         prefs.edit().putBoolean("signed_in", false).apply()
                         targetRoomId = ""
+                        inspectedPeerProfile = null
                         isSignedIn = false
                         codeSent = false
                     }
@@ -447,11 +727,16 @@ private fun PulseChatMainHost() {
                         }
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(
-                            text = displayName,
+                            text = if (activeScreen == "profile") "User Info" else displayName,
                             style = MaterialTheme.typography.titleMedium
                         )
                     }
-                    TextButton(onClick = { activeScreen = "profile" }) {
+                    TextButton(
+                        onClick = {
+                            inspectedPeerProfile = null
+                            activeScreen = "profile"
+                        }
+                    ) {
                         Text("Profile ($userCoins)")
                     }
                 }
@@ -485,7 +770,7 @@ private fun PulseChatMainHost() {
                                 val cleanText = text.trim()
                                 if (cleanText.isNotEmpty() && currentRoomKey.isNotBlank()) {
                                     val roomList = messagesByRoom.getOrPut(currentRoomKey) {
-                                        mutableStateListOf()
+                                        decodeMessagesJson(prefs.getString("msgs_$currentRoomKey", "") ?: "")
                                     }
                                     roomList.add(
                                         RoomMessage(
@@ -495,6 +780,9 @@ private fun PulseChatMainHost() {
                                             text = cleanText
                                         )
                                     )
+                                    prefs.edit()
+                                        .putString("msgs_$currentRoomKey", encodeMessagesJson(roomList))
+                                        .apply()
                                     composerText = ""
                                 }
                             },
@@ -537,6 +825,7 @@ private fun PulseChatMainHost() {
                             onSignOut = {
                                 prefs.edit().putBoolean("signed_in", false).apply()
                                 targetRoomId = ""
+                                inspectedPeerProfile = null
                                 isSignedIn = false
                                 codeSent = false
                             }
@@ -544,57 +833,57 @@ private fun PulseChatMainHost() {
                     }
 
                     activeScreen == "profile" -> {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Text(
-                                text = "My Profile",
-                                style = MaterialTheme.typography.headlineSmall
-                            )
-                            Card(
-                                colors = CardDefaults.cardColors(
-                                    containerColor = MaterialTheme.colorScheme.surface
-                                )
-                            ) {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(16.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Text("Phone: +251${phoneNumber.trim()}")
-                                    Text("Coins: $userCoins")
+                        val activeProfile = inspectedPeerProfile ?: TelegramProfileInfo(
+                            displayName = displayName,
+                            username = username,
+                            phoneNumber = "+251${phoneNumber.trim()}",
+                            bio = bio,
+                            coins = userCoins,
+                            isCurrentUser = true
+                        )
+                        TelegramStyleProfileScreen(
+                            profile = activeProfile,
+                            editableDisplayName = displayName,
+                            editableUsername = username,
+                            editableBio = bio,
+                            onDisplayNameChange = { displayName = it },
+                            onUsernameChange = { username = it },
+                            onBioChange = { bio = it },
+                            onSaveSelfProfile = {
+                                val cleanName = displayName.trim().ifBlank { "PulseChat" }
+                                val rawUser = username.trim().removePrefix("@").ifBlank { "pulse_user" }
+                                val cleanUser = "@$rawUser"
+                                val cleanBio = bio.trim().ifBlank { "Building PulseChat" }
+                                displayName = cleanName
+                                username = cleanUser
+                                bio = cleanBio
+                                prefs.edit()
+                                    .putString("display_name", cleanName)
+                                    .putString("username", cleanUser)
+                                    .putString("bio", cleanBio)
+                                    .apply()
+                                activeScreen = "rooms"
+                            },
+                            onStartChatWithUser = { peerId ->
+                                scope.launch {
+                                    val cleanTarget = peerId.trim().ifBlank { "friend_1" }
+                                    repository.openOrCreateDirectRoom(
+                                        uid = currentUserId,
+                                        senderName = displayName,
+                                        recipientUid = cleanTarget,
+                                        recipientName = cleanTarget
+                                    ).getOrNull()?.let { dmRoomId ->
+                                        if (!rooms.contains(dmRoomId)) {
+                                            rooms.add(dmRoomId)
+                                            persistRoomsList()
+                                        }
+                                        inspectedPeerProfile = null
+                                        activeRoomId = dmRoomId
+                                        targetRoomId = dmRoomId
+                                    }
                                 }
                             }
-                            OutlinedTextField(
-                                value = displayName,
-                                onValueChange = { displayName = it },
-                                label = { Text("Display name") },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            OutlinedTextField(
-                                value = username,
-                                onValueChange = { username = it },
-                                label = { Text("Username") },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            Button(
-                                onClick = {
-                                    prefs.edit()
-                                        .putString("display_name", displayName.trim().ifBlank { "PulseChat" })
-                                        .putString("username", username.trim().ifBlank { "@pulse_user" })
-                                        .apply()
-                                    activeScreen = "rooms"
-                                }
-                            ) {
-                                Text("Save Profile")
-                            }
-                        }
+                        )
                     }
 
                     activeScreen == "contacts" -> {
@@ -615,26 +904,45 @@ private fun PulseChatMainHost() {
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth()
                             )
-                            Button(
-                                onClick = {
-                                    scope.launch {
-                                        val cleanTarget = recipientQuery.trim().ifBlank { "friend_1" }
-                                        repository.openOrCreateDirectRoom(
-                                            uid = currentUserId,
-                                            senderName = displayName,
-                                            recipientUid = cleanTarget,
-                                            recipientName = cleanTarget
-                                        ).getOrNull()?.let { dmRoomId ->
-                                            if (!rooms.contains(dmRoomId)) {
-                                                rooms.add(dmRoomId)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    onClick = {
+                                        scope.launch {
+                                            val cleanTarget = recipientQuery.trim().ifBlank { "friend_1" }
+                                            repository.openOrCreateDirectRoom(
+                                                uid = currentUserId,
+                                                senderName = displayName,
+                                                recipientUid = cleanTarget,
+                                                recipientName = cleanTarget
+                                            ).getOrNull()?.let { dmRoomId ->
+                                                if (!rooms.contains(dmRoomId)) {
+                                                    rooms.add(dmRoomId)
+                                                    persistRoomsList()
+                                                }
+                                                activeRoomId = dmRoomId
+                                                targetRoomId = dmRoomId
                                             }
-                                            activeRoomId = dmRoomId
-                                            targetRoomId = dmRoomId
                                         }
                                     }
+                                ) {
+                                    Text("Start Private Chat")
                                 }
-                            ) {
-                                Text("Start Private Chat")
+                                OutlinedButton(
+                                    onClick = {
+                                        val cleanTarget = recipientQuery.trim().ifBlank { "friend_1" }
+                                        inspectedPeerProfile = TelegramProfileInfo(
+                                            displayName = cleanTarget,
+                                            username = "@${cleanTarget.lowercase()}",
+                                            phoneNumber = "",
+                                            bio = "PulseChat Contact",
+                                            coins = null,
+                                            isCurrentUser = false
+                                        )
+                                        activeScreen = "profile"
+                                    }
+                                ) {
+                                    Text("View Profile")
+                                }
                             }
                         }
                     }
@@ -681,10 +989,33 @@ private fun PulseChatMainHost() {
                             verticalArrangement = Arrangement.Center,
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
-                            Text(
-                                text = "No messages yet"
-                            )
-                            Spacer(modifier = Modifier.height(8.dp))
+                            if (rooms.isNotEmpty()) {
+                                Text(
+                                    text = "Saved Rooms & Chats",
+                                    style = MaterialTheme.typography.titleMedium
+                                )
+                                Spacer(modifier = Modifier.height(8.dp))
+                                rooms.forEach { roomItem ->
+                                    OutlinedButton(
+                                        onClick = {
+                                            activeRoomId = roomItem
+                                            targetRoomId = roomItem
+                                        },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 3.dp)
+                                    ) {
+                                        Text(roomItem)
+                                    }
+                                }
+                                Spacer(modifier = Modifier.height(16.dp))
+                            } else {
+                                Text(
+                                    text = "No messages yet"
+                                )
+                                Spacer(modifier = Modifier.height(8.dp))
+                            }
+
                             OutlinedTextField(
                                 value = searchQuery,
                                 onValueChange = { searchQuery = it },
@@ -708,6 +1039,7 @@ private fun PulseChatMainHost() {
                                             if (createdId.isNotBlank()) {
                                                 if (!rooms.contains(createdId)) {
                                                     rooms.add(createdId)
+                                                    persistRoomsList()
                                                 }
                                                 activeRoomId = createdId
                                                 targetRoomId = createdId
@@ -739,6 +1071,7 @@ private fun PulseChatMainHost() {
                                         ).getOrNull()?.let { dmRoomId ->
                                             if (!rooms.contains(dmRoomId)) {
                                                 rooms.add(dmRoomId)
+                                                persistRoomsList()
                                             }
                                             activeRoomId = dmRoomId
                                             targetRoomId = dmRoomId
