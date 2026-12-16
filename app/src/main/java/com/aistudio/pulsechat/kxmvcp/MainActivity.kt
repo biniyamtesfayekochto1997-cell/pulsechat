@@ -105,6 +105,12 @@ private data class TelegramProfileInfo(
     val isCurrentUser: Boolean = false
 )
 
+private data class RoomSummaryMeta(
+    val lastText: String = "",
+    val lastTime: String = "",
+    val peerLabel: String? = null
+)
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -127,11 +133,21 @@ private fun formatTimestampTime(ts: Timestamp?): String {
     return SimpleDateFormat("HH:mm", Locale.getDefault()).format(ts.toDate())
 }
 
-private fun formatRoomDisplayLabel(roomId: String, myUid: String): String {
-    if (!roomId.startsWith("dm_")) return roomId
+private fun extractDmPartnerUid(roomId: String, myUid: String): String? {
+    if (!roomId.startsWith("dm_")) return null
     val parts = roomId.removePrefix("dm_").split("_")
-    val otherId = parts.firstOrNull { it.isNotBlank() && it != myUid }
-    return if (!otherId.isNullOrBlank()) "Private Chat ($otherId)" else "Private Chat"
+    return parts.firstOrNull { it.isNotBlank() && it != myUid }
+}
+
+private fun formatRoomDisplayLabel(
+    roomId: String,
+    myUid: String,
+    resolvedPeerLabel: String? = null
+): String {
+    if (!roomId.startsWith("dm_")) return roomId
+    if (!resolvedPeerLabel.isNullOrBlank()) return resolvedPeerLabel
+    val otherId = extractDmPartnerUid(roomId, myUid)
+    return if (!otherId.isNullOrBlank()) "Chat ($otherId)" else "Private Chat"
 }
 
 private fun sendPulseMessage(
@@ -163,6 +179,16 @@ private fun sendPulseMessage(
         .document(roomId)
         .collection("messages")
         .add(payload)
+    db.collection("rooms")
+        .document(roomId)
+        .set(
+            mapOf(
+                "lastMessage" to text,
+                "lastSenderName" to senderName,
+                "updatedAt" to FieldValue.serverTimestamp()
+            ),
+            SetOptions.merge()
+        )
 }
 
 private fun saveUniqueUsername(
@@ -216,7 +242,8 @@ private fun saveUniqueUsername(
                 "displayName" to cleanName,
                 "username" to "@$cleanUsername",
                 "bio" to bio.trim(),
-                "avatarColorHex" to avatarColorHex
+                "avatarColorHex" to avatarColorHex,
+                "lastSeen" to FieldValue.serverTimestamp()
             ),
             SetOptions.merge()
         )
@@ -554,8 +581,10 @@ private fun MessageReactionsRow(
 @Composable
 private fun EnhancedRoomMessagesView(
     roomId: String,
+    roomDisplayTitle: String,
     currentUserId: String,
     availableTargetRooms: List<String>,
+    roomMetaMap: Map<String, RoomSummaryMeta>,
     messages: List<RoomMessage>,
     typingUsers: List<String>,
     seenByMap: Map<String, List<String>>,
@@ -576,6 +605,19 @@ private fun EnhancedRoomMessagesView(
     var editingMessage by remember { mutableStateOf<RoomMessage?>(null) }
     var forwardingMessage by remember { mutableStateOf<RoomMessage?>(null) }
     var copiedNotice by remember { mutableStateOf<String?>(null) }
+    var chatSearchQuery by remember { mutableStateOf("") }
+    var showSearchBar by remember { mutableStateOf(false) }
+
+    val filteredMessages = remember(messages, chatSearchQuery) {
+        val q = chatSearchQuery.trim().lowercase()
+        if (q.isBlank()) {
+            messages
+        } else {
+            messages.filter {
+                it.text.lowercase().contains(q) || it.senderName.lowercase().contains(q)
+            }
+        }
+    }
 
     if (forwardingMessage != null) {
         val targetMsg = forwardingMessage!!
@@ -597,15 +639,20 @@ private fun EnhancedRoomMessagesView(
                         )
                     } else {
                         destinations.forEach { destRoom ->
+                            val destLabel = formatRoomDisplayLabel(
+                                roomId = destRoom,
+                                myUid = currentUserId,
+                                resolvedPeerLabel = roomMetaMap[destRoom]?.peerLabel
+                            )
                             OutlinedButton(
                                 onClick = {
                                     onForwardMessage(destRoom, targetMsg)
                                     forwardingMessage = null
-                                    copiedNotice = "Forwarded to ${formatRoomDisplayLabel(destRoom, currentUserId)}"
+                                    copiedNotice = "Forwarded to $destLabel"
                                 },
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Text(formatRoomDisplayLabel(destRoom, currentUserId))
+                                Text(destLabel)
                             }
                         }
                     }
@@ -632,11 +679,15 @@ private fun EnhancedRoomMessagesView(
             TextButton(onClick = onBackClick) {
                 Text("← Back")
             }
-            Column(horizontalAlignment = Alignment.End) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.weight(1f)
+            ) {
                 Text(
-                    text = formatRoomDisplayLabel(roomId, currentUserId),
+                    text = roomDisplayTitle,
                     style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1
                 )
                 val activeTypers = typingUsers.filter { it != currentUserId }
                 if (activeTypers.isNotEmpty()) {
@@ -647,6 +698,26 @@ private fun EnhancedRoomMessagesView(
                     )
                 }
             }
+            TextButton(
+                onClick = {
+                    showSearchBar = !showSearchBar
+                    if (!showSearchBar) chatSearchQuery = ""
+                }
+            ) {
+                Text(if (showSearchBar) "Close" else "Search")
+            }
+        }
+
+        if (showSearchBar) {
+            OutlinedTextField(
+                value = chatSearchQuery,
+                onValueChange = { chatSearchQuery = it },
+                placeholder = { Text("Search messages in chat...") },
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 6.dp)
+            )
         }
 
         if (!copiedNotice.isNullOrBlank()) {
@@ -667,16 +738,20 @@ private fun EnhancedRoomMessagesView(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            if (messages.isEmpty()) {
+            if (filteredMessages.isEmpty()) {
                 Text(
-                    text = "No messages yet. Say hello!",
+                    text = if (chatSearchQuery.isNotBlank()) {
+                        "No matching messages found."
+                    } else {
+                        "No messages yet. Say hello!"
+                    },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(vertical = 16.dp)
                 )
             }
 
-            messages.forEach { msg ->
+            filteredMessages.forEach { msg ->
                 val isMine = msg.senderId == currentUserId
                 val msgSeenBy = seenByMap[msg.id].orEmpty()
                 val msgReactions = reactionsMap[msg.id].orEmpty()
@@ -1343,12 +1418,16 @@ private fun PulseChatMainHost() {
     var verificationCode by remember { mutableStateOf("123456") }
     var authError by remember { mutableStateOf<String?>(null) }
 
+    val roomMetaMap = remember { mutableStateMapOf<String, RoomSummaryMeta>() }
+
     val activeSenderName = displayName.trim().ifBlank {
         username.trim().removePrefix("@").ifBlank { "User" }
     }
 
     LaunchedEffect(isSignedIn, currentUserId) {
         if (isSignedIn && currentUserId != "user_local") {
+            db.collection("users").document(currentUserId)
+                .set(mapOf("lastSeen" to FieldValue.serverTimestamp()), SetOptions.merge())
             db.collection("users").document(currentUserId).get()
                 .addOnSuccessListener { doc ->
                     if (doc.exists()) {
@@ -1400,6 +1479,51 @@ private fun PulseChatMainHost() {
         prefs.edit().putString("saved_rooms", cleanUnique.joinToString(",")).apply()
     }
 
+    fun removeRoomFromList(roomIdToRemove: String) {
+        rooms.removeAll { it == roomIdToRemove }
+        persistRoomsList()
+        if (targetRoomId == roomIdToRemove) targetRoomId = ""
+        if (activeRoomId == roomIdToRemove) activeRoomId = ""
+    }
+
+    LaunchedEffect(rooms.toList(), currentUserId) {
+        rooms.distinct().forEach { rId ->
+            val partnerId = extractDmPartnerUid(rId, currentUserId)
+            if (!partnerId.isNullOrBlank()) {
+                db.collection("users").document(partnerId).get()
+                    .addOnSuccessListener { uDoc ->
+                        val pName = uDoc.getString("displayName").orEmpty()
+                        val pUser = uDoc.getString("username").orEmpty()
+                        val label = when {
+                            pName.isNotBlank() && pUser.isNotBlank() -> "$pName ($pUser)"
+                            pName.isNotBlank() -> pName
+                            pUser.isNotBlank() -> pUser
+                            else -> "Chat ($partnerId)"
+                        }
+                        val prev = roomMetaMap[rId] ?: RoomSummaryMeta()
+                        roomMetaMap[rId] = prev.copy(peerLabel = label)
+                    }
+            }
+            db.collection("rooms").document(rId)
+                .collection("messages")
+                .orderBy("createdAt", Query.Direction.DESCENDING)
+                .limit(1)
+                .get()
+                .addOnSuccessListener { snap ->
+                    val latest = snap.documents.firstOrNull()
+                    if (latest != null) {
+                        val lastMsgText = latest.getString("text").orEmpty()
+                        val lastMsgTime = formatTimestampTime(latest.getTimestamp("createdAt"))
+                        val prev = roomMetaMap[rId] ?: RoomSummaryMeta()
+                        roomMetaMap[rId] = prev.copy(
+                            lastText = lastMsgText,
+                            lastTime = lastMsgTime
+                        )
+                    }
+                }
+        }
+    }
+
     DisposableEffect(isSignedIn, currentUserId) {
         if (!isSignedIn || currentUserId == "user_local") {
             onDispose {}
@@ -1429,7 +1553,7 @@ private fun PulseChatMainHost() {
             db = db,
             currentUid = currentUserId,
             rawRecipient = rawTarget,
-            onResolved = { dmRoomId, partnerUid, _ ->
+            onResolved = { dmRoomId, partnerUid, labelName ->
                 openPrivateRoomSafely(
                     db = db,
                     roomId = dmRoomId,
@@ -1437,6 +1561,8 @@ private fun PulseChatMainHost() {
                     partnerUid = partnerUid,
                     onAllowed = { allowedRoomId ->
                         dmStatusMessage = null
+                        val prev = roomMetaMap[allowedRoomId] ?: RoomSummaryMeta()
+                        roomMetaMap[allowedRoomId] = prev.copy(peerLabel = labelName)
                         if (!rooms.contains(allowedRoomId)) {
                             rooms.add(allowedRoomId)
                             persistRoomsList()
@@ -1551,6 +1677,14 @@ private fun PulseChatMainHost() {
                     }
                     list.clear()
                     list.addAll(synced)
+                    val lastDoc = snapshot.documents.lastOrNull()
+                    if (lastDoc != null) {
+                        val prev = roomMetaMap[currentRoomKey] ?: RoomSummaryMeta()
+                        roomMetaMap[currentRoomKey] = prev.copy(
+                            lastText = lastDoc.getString("text").orEmpty(),
+                            lastTime = formatTimestampTime(lastDoc.getTimestamp("createdAt"))
+                        )
+                    }
                 }
             onDispose {
                 db.collection("rooms").document(currentRoomKey)
@@ -1803,10 +1937,17 @@ private fun PulseChatMainHost() {
             ) {
                 when {
                     targetRoomId.isNotBlank() -> {
+                        val activeRoomTitle = formatRoomDisplayLabel(
+                            roomId = currentRoomKey,
+                            myUid = currentUserId,
+                            resolvedPeerLabel = roomMetaMap[currentRoomKey]?.peerLabel
+                        )
                         EnhancedRoomMessagesView(
                             roomId = currentRoomKey,
+                            roomDisplayTitle = activeRoomTitle,
                             currentUserId = currentUserId,
                             availableTargetRooms = rooms.distinct(),
+                            roomMetaMap = roomMetaMap,
                             messages = currentRoomMessages,
                             typingUsers = currentTypingUsers,
                             seenByMap = seenByMap,
@@ -2055,16 +2196,67 @@ private fun PulseChatMainHost() {
                                 )
                                 Spacer(modifier = Modifier.height(8.dp))
                                 uniqueRooms.forEach { roomItem ->
-                                    OutlinedButton(
-                                        onClick = {
-                                            activeRoomId = roomItem
-                                            targetRoomId = roomItem
-                                        },
+                                    val meta = roomMetaMap[roomItem]
+                                    val displayLabel = formatRoomDisplayLabel(
+                                        roomId = roomItem,
+                                        myUid = currentUserId,
+                                        resolvedPeerLabel = meta?.peerLabel
+                                    )
+                                    Card(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(vertical = 3.dp)
+                                            .padding(vertical = 4.dp)
+                                            .clickable {
+                                                activeRoomId = roomItem
+                                                targetRoomId = roomItem
+                                            },
+                                        shape = RoundedCornerShape(12.dp),
+                                        colors = CardDefaults.cardColors(
+                                            containerColor = MaterialTheme.colorScheme.surface
+                                        )
                                     ) {
-                                        Text(formatRoomDisplayLabel(roomItem, currentUserId))
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = displayLabel,
+                                                    style = MaterialTheme.typography.bodyLarge,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1
+                                                )
+                                                if (!meta?.lastText.isNullOrBlank()) {
+                                                    Spacer(modifier = Modifier.height(2.dp))
+                                                    Text(
+                                                        text = meta?.lastText.orEmpty(),
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        maxLines = 1
+                                                    )
+                                                }
+                                            }
+                                            if (!meta?.lastTime.isNullOrBlank()) {
+                                                Text(
+                                                    text = meta?.lastTime.orEmpty(),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier.padding(horizontal = 6.dp)
+                                                )
+                                            }
+                                            TextButton(
+                                                onClick = { removeRoomFromList(roomItem) }
+                                            ) {
+                                                Text(
+                                                    text = "Remove",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.error
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                                 Spacer(modifier = Modifier.height(16.dp))
