@@ -99,6 +99,11 @@ private val AvatarPalette = listOf(
     0xFF8B5CF6
 )
 
+private const val GENERAL_PULSE_ROOM_ID = "general_pulse"
+private const val GENERAL_PULSE_CODE = "PULSE1"
+private const val GENERAL_PULSE_WELCOME =
+    "Welcome to PulseChat! Real-time cloud sync, Pulse Gifts, and low-data messaging are ready."
+
 private enum class ChatRoomKind(val wireValue: String, val label: String, val badgeSymbol: String) {
     GROUP("group", "Group", "👥"),
     CHANNEL("channel", "Channel", "📢");
@@ -290,6 +295,49 @@ private fun sendPulseMessage(
             ),
             SetOptions.merge()
         )
+}
+
+private fun ensureGeneralPulseRoom(
+    db: FirebaseFirestore,
+    currentUid: String,
+    onReady: () -> Unit = {}
+) {
+    if (currentUid.isBlank() || currentUid == "user_local") {
+        onReady()
+        return
+    }
+    val roomRef = db.collection("rooms").document(GENERAL_PULSE_ROOM_ID)
+    roomRef.set(
+        mapOf(
+            "roomId" to GENERAL_PULSE_ROOM_ID,
+            "name" to "General Pulse",
+            "inviteCode" to GENERAL_PULSE_CODE,
+            "type" to ChatRoomKind.GROUP.wireValue,
+            "isPrivate" to false,
+            "members" to FieldValue.arrayUnion(currentUid),
+            "lastMessage" to GENERAL_PULSE_WELCOME,
+            "updatedAt" to FieldValue.serverTimestamp()
+        ),
+        SetOptions.merge()
+    ).addOnSuccessListener {
+        val msgCol = roomRef.collection("messages")
+        msgCol.limit(1).get().addOnSuccessListener { snap ->
+            if (snap.isEmpty) {
+                msgCol.add(
+                    mapOf(
+                        "senderId" to "pulsechat_core",
+                        "senderName" to "PulseChat Core",
+                        "text" to GENERAL_PULSE_WELCOME,
+                        "seenBy" to emptyList<String>(),
+                        "reactions" to emptyMap<String, List<String>>(),
+                        "edited" to false,
+                        "createdAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+            onReady()
+        }
+    }
 }
 
 private fun saveUniqueUsername(
@@ -2013,6 +2061,33 @@ private fun PulseChatMainHost() {
         username.trim().removePrefix("@").ifBlank { "User" }
     }
 
+    val rooms = remember {
+        mutableStateListOf<String>().apply {
+            val saved = prefs.getString("saved_rooms", "") ?: ""
+            if (saved.isNotBlank()) {
+                saved.split(",")
+                    .map { it.trim() }
+                    .filter { it.isNotBlank() }
+                    .distinct()
+                    .forEach { if (!contains(it)) add(it) }
+            }
+        }
+    }
+
+    fun persistRoomsList() {
+        val cleanUnique = rooms.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+        rooms.clear()
+        rooms.addAll(cleanUnique)
+        prefs.edit().putString("saved_rooms", cleanUnique.joinToString(",")).apply()
+    }
+
+    fun removeRoomFromList(roomIdToRemove: String) {
+        rooms.removeAll { it == roomIdToRemove }
+        persistRoomsList()
+        if (targetRoomId == roomIdToRemove) targetRoomId = ""
+        if (activeRoomId == roomIdToRemove) activeRoomId = ""
+    }
+
     fun persistBlockedUsers() {
         val clean = blockedUsers.map { normalizeUserKey(it) }.filter { it.isNotBlank() }.distinct()
         blockedUsers.clear()
@@ -2048,6 +2123,18 @@ private fun PulseChatMainHost() {
 
     LaunchedEffect(isSignedIn, currentUserId) {
         if (isSignedIn && currentUserId != "user_local") {
+            if (!rooms.contains(GENERAL_PULSE_ROOM_ID)) {
+                rooms.add(0, GENERAL_PULSE_ROOM_ID)
+                persistRoomsList()
+            }
+            ensureGeneralPulseRoom(db, currentUserId) {
+                val prev = roomMetaMap[GENERAL_PULSE_ROOM_ID] ?: RoomSummaryMeta()
+                roomMetaMap[GENERAL_PULSE_ROOM_ID] = prev.copy(
+                    roomTitle = "General Pulse",
+                    roomKind = ChatRoomKind.GROUP,
+                    lastText = prev.lastText.ifBlank { GENERAL_PULSE_WELCOME }
+                )
+            }
             db.collection("users").document(currentUserId)
                 .set(
                     mapOf(
@@ -2137,33 +2224,6 @@ private fun PulseChatMainHost() {
                 }
             onDispose { reg.remove() }
         }
-    }
-
-    val rooms = remember {
-        mutableStateListOf<String>().apply {
-            val saved = prefs.getString("saved_rooms", "") ?: ""
-            if (saved.isNotBlank()) {
-                saved.split(",")
-                    .map { it.trim() }
-                    .filter { it.isNotBlank() }
-                    .distinct()
-                    .forEach { if (!contains(it)) add(it) }
-            }
-        }
-    }
-
-    fun persistRoomsList() {
-        val cleanUnique = rooms.map { it.trim() }.filter { it.isNotBlank() }.distinct()
-        rooms.clear()
-        rooms.addAll(cleanUnique)
-        prefs.edit().putString("saved_rooms", cleanUnique.joinToString(",")).apply()
-    }
-
-    fun removeRoomFromList(roomIdToRemove: String) {
-        rooms.removeAll { it == roomIdToRemove }
-        persistRoomsList()
-        if (targetRoomId == roomIdToRemove) targetRoomId = ""
-        if (activeRoomId == roomIdToRemove) activeRoomId = ""
     }
 
     LaunchedEffect(rooms.toList(), currentUserId) {
@@ -2756,9 +2816,12 @@ private fun PulseChatMainHost() {
             confirmButton = {
                 Button(
                     onClick = {
-                        val cleanCode = discoverQuery.trim().lowercase()
-                            .replace(Regex("[^a-z0-9_]+"), "_")
-                            .trim('_')
+                        val rawLower = discoverQuery.trim().lowercase()
+                        val cleanCode = if (rawLower == GENERAL_PULSE_CODE.lowercase() || rawLower == "general pulse") {
+                            GENERAL_PULSE_ROOM_ID
+                        } else {
+                            rawLower.replace(Regex("[^a-z0-9_]+"), "_").trim('_')
+                        }
                         showJoinCodeDialog = false
                         if (cleanCode.isNotBlank()) {
                             db.collection("rooms").document(cleanCode)
@@ -3693,9 +3756,11 @@ private fun PulseChatMainHost() {
                                     resolvedPeerLabel = rMeta?.peerLabel,
                                     customTitle = rMeta?.roomTitle.orEmpty()
                                 ).lowercase()
+                                val codeMatch = rId == GENERAL_PULSE_ROOM_ID && GENERAL_PULSE_CODE.lowercase().contains(filterLower)
                                 rId.lowercase().contains(filterLower) ||
                                     label.contains(filterLower) ||
-                                    kindLabel.contains(filterLower)
+                                    kindLabel.contains(filterLower) ||
+                                    codeMatch
                             }
                         }
                         val filteredUsers = directoryProfiles.filter { p ->
@@ -3801,6 +3866,7 @@ private fun PulseChatMainHost() {
                                     val kind = meta?.roomKind ?: ChatRoomKind.GROUP
                                     val isDmRoom = roomItem.startsWith("dm_")
                                     val isRoomMuted = mutedRooms.contains(roomItem)
+                                    val isGeneralPulse = roomItem == GENERAL_PULSE_ROOM_ID
                                     val countText = if (kind == ChatRoomKind.CHANNEL) {
                                         "${meta?.memberCount ?: 1} subs"
                                     } else {
@@ -3810,10 +3876,15 @@ private fun PulseChatMainHost() {
                                         roomId = roomItem,
                                         myUid = currentUserId,
                                         resolvedPeerLabel = meta?.peerLabel,
-                                        customTitle = meta?.roomTitle.orEmpty()
+                                        customTitle = if (isGeneralPulse) {
+                                            meta?.roomTitle.orEmpty().ifBlank { "General Pulse" }
+                                        } else {
+                                            meta?.roomTitle.orEmpty()
+                                        }
                                     )
                                     val leadingGlyph = when {
                                         isDmRoom -> "#"
+                                        isGeneralPulse -> "#"
                                         kind == ChatRoomKind.CHANNEL -> "📢"
                                         else -> "👥"
                                     }
@@ -3872,26 +3943,51 @@ private fun PulseChatMainHost() {
                                                     }
                                                 }
                                                 Spacer(modifier = Modifier.height(3.dp))
-                                                val subtitleKind = if (isDmRoom) "Direct" else "${kind.label} • $countText"
                                                 val lastPreview = meta?.lastText.orEmpty().ifBlank {
-                                                    "Tap to open conversation"
+                                                    if (isGeneralPulse) GENERAL_PULSE_WELCOME else "Tap to open conversation"
                                                 }
                                                 Text(
-                                                    text = "$subtitleKind • $lastPreview",
+                                                    text = lastPreview,
                                                     style = MaterialTheme.typography.bodySmall,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                     maxLines = 1
                                                 )
+                                                Spacer(modifier = Modifier.height(4.dp))
+                                                Row(
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    if (isGeneralPulse) {
+                                                        Surface(
+                                                            shape = RoundedCornerShape(6.dp),
+                                                            color = MaterialTheme.colorScheme.surfaceVariant
+                                                        ) {
+                                                            Text(
+                                                                text = "Code: $GENERAL_PULSE_CODE",
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = MaterialTheme.colorScheme.primary,
+                                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                            )
+                                                        }
+                                                    }
+                                                    Text(
+                                                        text = if (isDmRoom) "Direct" else "${kind.label} • $countText",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
                                             }
-                                            TextButton(
-                                                onClick = { removeRoomFromList(roomItem) },
-                                                contentPadding = PaddingValues(horizontal = 6.dp)
-                                            ) {
-                                                Text(
-                                                    text = "Remove",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.error
-                                                )
+                                            if (!isGeneralPulse) {
+                                                TextButton(
+                                                    onClick = { removeRoomFromList(roomItem) },
+                                                    contentPadding = PaddingValues(horizontal = 6.dp)
+                                                ) {
+                                                    Text(
+                                                        text = "Remove",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.error
+                                                    )
+                                                }
                                             }
                                         }
                                     }
