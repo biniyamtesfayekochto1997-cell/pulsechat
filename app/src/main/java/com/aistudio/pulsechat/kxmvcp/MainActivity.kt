@@ -1,13 +1,22 @@
 package com.aistudio.pulsechat.kxmvcp
 
+import android.Manifest
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.util.Patterns
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -74,6 +83,9 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
 import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
@@ -84,6 +96,8 @@ import com.google.firebase.firestore.SetOptions
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.random.Random
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
@@ -314,6 +328,7 @@ private const val GENERAL_PULSE_ROOM_ID = "general_pulse"
 private const val GENERAL_PULSE_CODE = "PULSE1"
 private const val GENERAL_PULSE_WELCOME =
     "Welcome to PulseChat! Real-time cloud sync, Pulse Gifts, and low-data messaging are ready."
+private const val PULSE_NOTIFICATION_CHANNEL_ID = "pulsechat_messages_channel"
 
 private val DEFAULT_GROUP_RULES = listOf(
     "1. Respect every member.",
@@ -396,6 +411,7 @@ private data class RoomSummaryMeta(
     val onlineCount: Int = 1,
     val lastText: String = "",
     val lastTime: String = "",
+    val lastActivityMillis: Long = 0L,
     val peerLabel: String? = null,
     val roomKind: ChatRoomKind = ChatRoomKind.GROUP,
     val ownerUid: String = "",
@@ -435,10 +451,77 @@ private data class RoomSummaryMeta(
     }
 }
 
+private data class InAppNotificationBanner(
+    val id: String,
+    val roomId: String,
+    val title: String,
+    val body: String
+)
+
+private fun ensurePulseNotificationChannel(context: Context) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        val existing = manager.getNotificationChannel(PULSE_NOTIFICATION_CHANNEL_ID)
+        if (existing == null) {
+            val channel = NotificationChannel(
+                PULSE_NOTIFICATION_CHANNEL_ID,
+                "PulseChat Messages",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Notifications for new chats, groups, and channels"
+                enableVibration(true)
+            }
+            manager.createNotificationChannel(channel)
+        }
+    }
+}
+
+private fun postSystemMessageNotification(
+    context: Context,
+    roomId: String,
+    senderOrTitle: String,
+    messageText: String,
+    notifIdSeed: Int
+) {
+    ensurePulseNotificationChannel(context)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        val granted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.POST_NOTIFICATIONS
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!granted) return
+    }
+    val launchIntent = Intent(context, MainActivity::class.java).apply {
+        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        putExtra("target_room_id", roomId)
+    }
+    val pendingIntent = PendingIntent.getActivity(
+        context,
+        notifIdSeed,
+        launchIntent,
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+    )
+    val builder = NotificationCompat.Builder(context, PULSE_NOTIFICATION_CHANNEL_ID)
+        .setSmallIcon(android.R.drawable.ic_dialog_email)
+        .setContentTitle(senderOrTitle.ifBlank { "PulseChat" })
+        .setContentText(messageText.ifBlank { "New message" })
+        .setStyle(NotificationCompat.BigTextStyle().bigText(messageText))
+        .setPriority(NotificationCompat.PRIORITY_HIGH)
+        .setAutoCancel(true)
+        .setContentIntent(pendingIntent)
+
+    try {
+        NotificationManagerCompat.from(context).notify(notifIdSeed, builder.build())
+    } catch (_: SecurityException) {
+    }
+}
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        ensurePulseNotificationChannel(this)
+        val initialIntentRoom = intent?.getStringExtra("target_room_id").orEmpty()
         val appPrefs = getSharedPreferences("pulsechat_prefs", Context.MODE_PRIVATE)
         setContent {
             var isDarkMode by remember {
@@ -456,7 +539,8 @@ class MainActivity : ComponentActivity() {
                         onToggleDarkMode = { enabled ->
                             isDarkMode = enabled
                             appPrefs.edit().putBoolean("dark_mode_enabled", enabled).apply()
-                        }
+                        },
+                        initialRoomFromIntent = initialIntentRoom
                     )
                 }
             }
@@ -735,23 +819,64 @@ private fun normalizeE164Phone(rawInput: String): String {
     }
 }
 
-private fun generateSuggestedUsername(rawName: String, fallbackUid: String = ""): String {
+private fun generateSuggestedUsername(rawName: String, fallbackUid: String = "", randomTag: String? = null): String {
     val base = rawName.trim()
         .lowercase()
-        .replace(Regex("[^a-z0-9_]+"), "_")
+        .replace(Regex("[^a-z0-9]+"), "_")
         .trim('_')
-    val cleanBase = when {
-        base.length >= 3 -> base.take(18)
-        base.isNotEmpty() -> {
-            val suffix = normalizeUserKey(fallbackUid).takeLast(4).ifBlank { "user" }
-            "${base}_$suffix".take(18)
-        }
-        else -> {
-            val suffix = normalizeUserKey(fallbackUid).takeLast(6).ifBlank { "member" }
-            "pulse_$suffix".take(18)
-        }
+        .take(12)
+    val cleanBase = if (base.length >= 2) base else "pulse"
+    val tag = randomTag?.filter { it.isLetterOrDigit() }?.take(5).orEmpty().ifBlank {
+        val uidPart = normalizeUserKey(fallbackUid).takeLast(2)
+        val randNum = Random.nextInt(100, 9999)
+        "$uidPart$randNum".take(5)
     }
-    return "@$cleanBase"
+    return "@${cleanBase}_$tag".take(20)
+}
+
+private fun ensureUniqueUsernameSuggestion(
+    db: FirebaseFirestore,
+    rawName: String,
+    currentUid: String,
+    currentUsername: String,
+    onSuggested: (String) -> Unit
+) {
+    val cleanCurrentKey = normalizeUserKey(currentUsername)
+    val base = rawName.trim()
+        .lowercase()
+        .replace(Regex("[^a-z0-9]+"), "_")
+        .trim('_')
+        .take(11)
+        .ifBlank { "pulse" }
+
+    fun checkCandidate(attempt: Int) {
+        val suffix = if (attempt == 0 && cleanCurrentKey.isBlank()) {
+            Random.nextInt(1000, 9999).toString()
+        } else {
+            Random.nextInt(10000, 99999).toString()
+        }
+        val candidateKey = "${base}_$suffix".take(19)
+        if (cleanCurrentKey.isNotBlank() && candidateKey == cleanCurrentKey) {
+            onSuggested("@$cleanCurrentKey")
+            return
+        }
+        db.collection("usernames").document(candidateKey).get()
+            .addOnSuccessListener { doc ->
+                val owner = doc.getString("uid").orEmpty()
+                if (!doc.exists() || owner == currentUid) {
+                    onSuggested("@$candidateKey")
+                } else if (attempt < 5) {
+                    checkCandidate(attempt + 1)
+                } else {
+                    onSuggested("@${candidateKey}_${Random.nextInt(10, 99)}")
+                }
+            }
+            .addOnFailureListener {
+                onSuggested("@$candidateKey")
+            }
+    }
+
+    checkCandidate(0)
 }
 
 private fun formatPhoneForDisplay(rawPhone: String): String {
@@ -849,6 +974,7 @@ private fun sendPulseMessage(
         .set(
             mapOf(
                 "lastMessage" to text,
+                "lastSenderId" to senderId,
                 "lastSenderName" to senderName,
                 "updatedAt" to FieldValue.serverTimestamp()
             ),
@@ -1142,6 +1268,8 @@ private fun createUniqueTypedRoom(
                 "subscribers" to listOf(uid),
                 "rules" to cleanRules,
                 "isPrivate" to false,
+                "lastMessage" to welcomeMessage,
+                "updatedAt" to FieldValue.serverTimestamp(),
                 "createdAt" to FieldValue.serverTimestamp()
             ),
             SetOptions.merge()
@@ -1191,6 +1319,7 @@ private fun openPrivateRoomSafely(
                         "isPrivate" to true,
                         "isSecret" to isSecretRoomId(cleanRoomId),
                         "members" to allowedMembers,
+                        "updatedAt" to FieldValue.serverTimestamp(),
                         "createdAt" to FieldValue.serverTimestamp()
                     ),
                     SetOptions.merge()
@@ -2355,6 +2484,7 @@ private fun TelegramStyleProfileScreen(
     statusMessage: String?,
     onDisplayNameChange: (String) -> Unit,
     onUsernameChange: (String) -> Unit,
+    onGenerateNewUsername: () -> Unit,
     onBioChange: (String) -> Unit,
     onAvatarColorChange: (Long) -> Unit,
     onSaveSelfProfile: () -> Unit,
@@ -2542,14 +2672,26 @@ private fun TelegramStyleProfileScreen(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    OutlinedTextField(
-                        value = editableUsername,
-                        onValueChange = onUsernameChange,
-                        label = { Text("Your @username (auto-suggested, editable)") },
-                        placeholder = { Text("e.g. @yourname") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedTextField(
+                            value = editableUsername,
+                            onValueChange = onUsernameChange,
+                            label = { Text("Auto @username (available)") },
+                            placeholder = { Text("e.g. @yourname_4821") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedButton(
+                            onClick = onGenerateNewUsername,
+                            contentPadding = PaddingValues(horizontal = 10.dp)
+                        ) {
+                            Text("New @", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
                     OutlinedTextField(
                         value = editableBio,
                         onValueChange = onBioChange,
@@ -2617,7 +2759,8 @@ private fun TelegramStyleProfileScreen(
 @Composable
 private fun PulseChatMainHost(
     isDarkMode: Boolean,
-    onToggleDarkMode: (Boolean) -> Unit
+    onToggleDarkMode: (Boolean) -> Unit,
+    initialRoomFromIntent: String = ""
 ) {
     val context = LocalContext.current
     val activity = context as? ComponentActivity
@@ -2628,6 +2771,22 @@ private fun PulseChatMainHost(
     val db = remember { FirebaseFirestore.getInstance() }
     val scope = rememberCoroutineScope()
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { }
+
+    LaunchedEffect(Unit) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val hasPerm = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!hasPerm) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
 
     val repository = remember {
         object : ChatRepository {
@@ -2791,9 +2950,6 @@ private fun PulseChatMainHost(
     var username by remember {
         mutableStateOf(prefs.getString("username", "") ?: "")
     }
-    var usernameManuallyEdited by remember {
-        mutableStateOf(!(prefs.getString("username", "").isNullOrBlank()))
-    }
     var bio by remember {
         mutableStateOf(prefs.getString("bio", "") ?: "")
     }
@@ -2811,13 +2967,25 @@ private fun PulseChatMainHost(
     var userCoins by remember { mutableIntStateOf(100) }
     var activeScreen by remember { mutableStateOf("rooms") }
     var inspectedPeerProfile by remember { mutableStateOf<TelegramProfileInfo?>(null) }
-    var targetRoomId by remember { mutableStateOf("") }
-    var activeRoomId by remember { mutableStateOf("") }
+    var targetRoomId by remember { mutableStateOf(initialRoomFromIntent) }
+    var activeRoomId by remember { mutableStateOf(initialRoomFromIntent) }
     var searchQuery by remember { mutableStateOf("") }
     var recipientQuery by remember { mutableStateOf("") }
     var createSecretChatFlag by remember { mutableStateOf(false) }
     var composerText by remember { mutableStateOf("") }
     var isLowDataMode by remember { mutableStateOf(false) }
+    var notificationsEnabled by remember {
+        mutableStateOf(prefs.getBoolean("notifications_enabled", true))
+    }
+    var inAppBanner by remember { mutableStateOf<InAppNotificationBanner?>(null) }
+    val seenNotifiedSignatures = remember { mutableStateListOf<String>() }
+
+    LaunchedEffect(inAppBanner?.id) {
+        if (inAppBanner != null) {
+            delay(4000L)
+            inAppBanner = null
+        }
+    }
 
     val mutedRooms = remember {
         mutableStateListOf<String>().apply {
@@ -3130,8 +3298,14 @@ private fun PulseChatMainHost(
                         }
                         if (remoteUser.isNotBlank()) {
                             username = remoteUser
-                            usernameManuallyEdited = true
                             prefs.edit().putString("username", remoteUser).apply()
+                        } else if (remoteName.isNotBlank()) {
+                            ensureUniqueUsernameSuggestion(db, remoteName, currentUserId, "") { suggested ->
+                                if (username.isBlank()) {
+                                    username = suggested
+                                    prefs.edit().putString("username", suggested).apply()
+                                }
+                            }
                         }
                         if (remoteBio.isNotBlank()) {
                             bio = remoteBio
@@ -3209,7 +3383,8 @@ private fun PulseChatMainHost(
                             description = "Official PulseChat community hub for announcements, updates, and discussions.",
                             rulesText = prev.rulesText.ifBlank { defaultRulesText() },
                             roomKind = ChatRoomKind.GROUP,
-                            lastText = prev.lastText.ifBlank { GENERAL_PULSE_WELCOME }
+                            lastText = prev.lastText.ifBlank { GENERAL_PULSE_WELCOME },
+                            lastActivityMillis = maxOf(prev.lastActivityMillis, System.currentTimeMillis() - 60_000L)
                         )
                     }
 
@@ -3323,7 +3498,9 @@ private fun PulseChatMainHost(
                         val title = rDoc.getString("name").orEmpty()
                         val desc = rDoc.getString("description").orEmpty()
                         val rules = rDoc.getString("rules").orEmpty()
-                        val createdStr = formatCreatedDate(rDoc.getTimestamp("createdAt"))
+                        val createdTs = rDoc.getTimestamp("createdAt")
+                        val updatedTs = rDoc.getTimestamp("updatedAt") ?: createdTs
+                        val createdStr = formatCreatedDate(createdTs)
                         val kind = ChatRoomKind.fromWire(rDoc.getString("type"))
                         val owner = rDoc.getString("ownerUid").orEmpty()
                         @Suppress("UNCHECKED_CAST")
@@ -3335,16 +3512,21 @@ private fun PulseChatMainHost(
                         @Suppress("UNCHECKED_CAST")
                         val subs = (rDoc.get("subscribers") as? List<String>).orEmpty()
                         val combinedMembers = (members + subs + owner).filter { it.isNotBlank() }.distinct()
-                        val onlineEst = estimateOnlineCount(combinedMembers.size, rDoc.getTimestamp("updatedAt"))
+                        val onlineEst = estimateOnlineCount(combinedMembers.size, updatedTs)
                         val pText = rDoc.getString("pinnedText").orEmpty()
                         val pSender = rDoc.getString("pinnedSender").orEmpty()
+                        val lastDocText = rDoc.getString("lastMessage").orEmpty()
                         val prev = roomMetaMap[rId] ?: RoomSummaryMeta()
+                        val actMillis = maxOf(prev.lastActivityMillis, updatedTs?.toDate()?.time ?: 0L)
                         roomMetaMap[rId] = prev.copy(
                             roomTitle = title,
                             description = desc,
                             rulesText = rules,
                             createdDateLabel = createdStr,
                             onlineCount = onlineEst,
+                            lastText = prev.lastText.ifBlank { lastDocText },
+                            lastTime = prev.lastTime.ifBlank { formatTimestampTime(updatedTs) },
+                            lastActivityMillis = actMillis,
                             roomKind = kind,
                             ownerUid = owner,
                             admins = admins,
@@ -3364,18 +3546,20 @@ private fun PulseChatMainHost(
                     val latest = snap.documents.firstOrNull()
                     if (latest != null) {
                         val lastMsgText = latest.getString("text").orEmpty()
-                        val lastMsgTime = formatTimestampTime(latest.getTimestamp("createdAt"))
+                        val latestTs = latest.getTimestamp("createdAt")
+                        val lastMsgTime = formatTimestampTime(latestTs)
                         val prev = roomMetaMap[rId] ?: RoomSummaryMeta()
                         roomMetaMap[rId] = prev.copy(
                             lastText = lastMsgText,
-                            lastTime = lastMsgTime
+                            lastTime = lastMsgTime,
+                            lastActivityMillis = maxOf(prev.lastActivityMillis, latestTs?.toDate()?.time ?: System.currentTimeMillis())
                         )
                     }
                 }
         }
     }
 
-    DisposableEffect(isSignedIn, currentUserId) {
+    DisposableEffect(isSignedIn, currentUserId, notificationsEnabled, isActivelyViewingRoom, currentRoomKey) {
         if (!isSignedIn || currentUserId == "user_local" || auth.currentUser == null) {
             onDispose {}
         } else {
@@ -3390,7 +3574,9 @@ private fun PulseChatMainHost(
                             val title = doc.getString("name").orEmpty()
                             val desc = doc.getString("description").orEmpty()
                             val rules = doc.getString("rules").orEmpty()
-                            val createdStr = formatCreatedDate(doc.getTimestamp("createdAt"))
+                            val createdTs = doc.getTimestamp("createdAt")
+                            val updatedTs = doc.getTimestamp("updatedAt") ?: createdTs
+                            val createdStr = formatCreatedDate(createdTs)
                             val kind = ChatRoomKind.fromWire(doc.getString("type"))
                             val owner = doc.getString("ownerUid").orEmpty()
                             @Suppress("UNCHECKED_CAST")
@@ -3402,16 +3588,30 @@ private fun PulseChatMainHost(
                             @Suppress("UNCHECKED_CAST")
                             val subs = (doc.get("subscribers") as? List<String>).orEmpty()
                             val combinedMembers = (members + subs + owner).filter { it.isNotBlank() }.distinct()
-                            val onlineEst = estimateOnlineCount(combinedMembers.size, doc.getTimestamp("updatedAt"))
+                            val onlineEst = estimateOnlineCount(combinedMembers.size, updatedTs)
                             val pText = doc.getString("pinnedText").orEmpty()
                             val pSender = doc.getString("pinnedSender").orEmpty()
+                            val lastDocText = doc.getString("lastMessage").orEmpty()
+                            val lastSenderId = doc.getString("lastSenderId").orEmpty()
+                            val lastSenderName = doc.getString("lastSenderName").orEmpty()
                             val prev = roomMetaMap[roomId] ?: RoomSummaryMeta()
+                            val newMillis = maxOf(prev.lastActivityMillis, updatedTs?.toDate()?.time ?: System.currentTimeMillis())
+                            val isNewIncomingMessage = lastDocText.isNotBlank() &&
+                                lastDocText != prev.lastText &&
+                                lastSenderId.isNotBlank() &&
+                                lastSenderId != currentUserId &&
+                                !isTargetBlocked(lastSenderId) &&
+                                !mutedRooms.contains(roomId)
+
                             roomMetaMap[roomId] = prev.copy(
                                 roomTitle = title,
                                 description = desc,
                                 rulesText = rules,
                                 createdDateLabel = createdStr,
                                 onlineCount = onlineEst,
+                                lastText = if (lastDocText.isNotBlank()) lastDocText else prev.lastText,
+                                lastTime = if (updatedTs != null) formatTimestampTime(updatedTs) else prev.lastTime,
+                                lastActivityMillis = newMillis,
                                 roomKind = kind,
                                 ownerUid = owner,
                                 admins = admins,
@@ -3420,6 +3620,40 @@ private fun PulseChatMainHost(
                                 pinnedText = pText,
                                 pinnedSender = pSender
                             )
+
+                            if (isNewIncomingMessage && notificationsEnabled) {
+                                val sig = "$roomId:${newMillis}:$lastDocText"
+                                if (!seenNotifiedSignatures.contains(sig)) {
+                                    seenNotifiedSignatures.add(sig)
+                                    val roomLabel = formatRoomDisplayLabel(
+                                        roomId = roomId,
+                                        myUid = currentUserId,
+                                        resolvedPeerLabel = prev.peerLabel,
+                                        customTitle = title
+                                    )
+                                    val bannerTitle = if (lastSenderName.isNotBlank()) {
+                                        "$lastSenderName • $roomLabel"
+                                    } else {
+                                        roomLabel
+                                    }
+                                    if (!isActivelyViewingRoom || currentRoomKey != roomId) {
+                                        inAppBanner = InAppNotificationBanner(
+                                            id = sig,
+                                            roomId = roomId,
+                                            title = bannerTitle,
+                                            body = lastDocText
+                                        )
+                                        postSystemMessageNotification(
+                                            context = context,
+                                            roomId = roomId,
+                                            senderOrTitle = bannerTitle,
+                                            messageText = lastDocText,
+                                            notifIdSeed = roomId.hashCode()
+                                        )
+                                    }
+                                }
+                            }
+
                             if (!rooms.contains(roomId)) {
                                 rooms.add(roomId)
                                 changed = true
@@ -3463,7 +3697,10 @@ private fun PulseChatMainHost(
                         dmStatusMessage = null
                         val prev = roomMetaMap[allowedRoomId] ?: RoomSummaryMeta()
                         val displayPeer = if (secretMode) "🔒 $labelName" else labelName
-                        roomMetaMap[allowedRoomId] = prev.copy(peerLabel = displayPeer)
+                        roomMetaMap[allowedRoomId] = prev.copy(
+                            peerLabel = displayPeer,
+                            lastActivityMillis = maxOf(prev.lastActivityMillis, System.currentTimeMillis())
+                        )
                         if (!rooms.contains(allowedRoomId)) {
                             rooms.add(allowedRoomId)
                             persistRoomsList()
@@ -3514,6 +3751,9 @@ private fun PulseChatMainHost(
                     rulesText = rawRules.trim().ifBlank { defaultRulesText() },
                     createdDateLabel = formatCreatedDate(null),
                     onlineCount = 1,
+                    lastText = welcome,
+                    lastTime = formatTimestampTime(Timestamp.now()),
+                    lastActivityMillis = System.currentTimeMillis(),
                     roomKind = kind,
                     ownerUid = currentUserId,
                     admins = listOf(currentUserId),
@@ -3566,7 +3806,9 @@ private fun PulseChatMainHost(
                     val title = roomSnap?.getString("name").orEmpty()
                     val desc = roomSnap?.getString("description").orEmpty()
                     val rules = roomSnap?.getString("rules").orEmpty()
-                    val createdStr = formatCreatedDate(roomSnap?.getTimestamp("createdAt"))
+                    val createdTs = roomSnap?.getTimestamp("createdAt")
+                    val updatedTs = roomSnap?.getTimestamp("updatedAt") ?: createdTs
+                    val createdStr = formatCreatedDate(createdTs)
                     val kind = ChatRoomKind.fromWire(roomSnap?.getString("type"))
                     val owner = roomSnap?.getString("ownerUid").orEmpty()
                     @Suppress("UNCHECKED_CAST")
@@ -3580,7 +3822,7 @@ private fun PulseChatMainHost(
                     @Suppress("UNCHECKED_CAST")
                     val subs = (roomSnap?.get("subscribers") as? List<String>).orEmpty()
                     val combinedMembers = (members + subs + owner).filter { it.isNotBlank() }.distinct()
-                    val onlineEst = estimateOnlineCount(combinedMembers.size, roomSnap?.getTimestamp("updatedAt"))
+                    val onlineEst = estimateOnlineCount(combinedMembers.size, updatedTs)
                     val pText = roomSnap?.getString("pinnedText").orEmpty()
                     val pSender = roomSnap?.getString("pinnedSender").orEmpty()
                     val prev = roomMetaMap[currentRoomKey] ?: RoomSummaryMeta()
@@ -3590,6 +3832,7 @@ private fun PulseChatMainHost(
                         rulesText = rules,
                         createdDateLabel = createdStr,
                         onlineCount = onlineEst,
+                        lastActivityMillis = maxOf(prev.lastActivityMillis, updatedTs?.toDate()?.time ?: 0L),
                         roomKind = kind,
                         ownerUid = owner,
                         admins = admins,
@@ -3668,10 +3911,12 @@ private fun PulseChatMainHost(
                     list.addAll(synced)
                     val lastDoc = snapshot.documents.lastOrNull()
                     if (lastDoc != null) {
+                        val lTs = lastDoc.getTimestamp("createdAt")
                         val prev = roomMetaMap[currentRoomKey] ?: RoomSummaryMeta()
                         roomMetaMap[currentRoomKey] = prev.copy(
                             lastText = lastDoc.getString("text").orEmpty(),
-                            lastTime = formatTimestampTime(lastDoc.getTimestamp("createdAt"))
+                            lastTime = formatTimestampTime(lTs),
+                            lastActivityMillis = maxOf(prev.lastActivityMillis, lTs?.toDate()?.time ?: System.currentTimeMillis())
                         )
                     }
                 }
@@ -3985,10 +4230,15 @@ private fun PulseChatMainHost(
                                 .set(
                                     mapOf(
                                         "members" to FieldValue.arrayUnion(currentUserId),
-                                        "subscribers" to FieldValue.arrayUnion(currentUserId)
+                                        "subscribers" to FieldValue.arrayUnion(currentUserId),
+                                        "updatedAt" to FieldValue.serverTimestamp()
                                     ),
                                     SetOptions.merge()
                                 )
+                            val prev = roomMetaMap[cleanCode] ?: RoomSummaryMeta()
+                            roomMetaMap[cleanCode] = prev.copy(
+                                lastActivityMillis = maxOf(prev.lastActivityMillis, System.currentTimeMillis())
+                            )
                             if (!rooms.contains(cleanCode)) {
                                 rooms.add(cleanCode)
                                 persistRoomsList()
@@ -4306,6 +4556,56 @@ private fun PulseChatMainHost(
                     .fillMaxSize()
                     .padding(innerPadding)
             ) {
+                val activeBanner = inAppBanner
+                if (activeBanner != null) {
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                            .clickable {
+                                inAppBanner = null
+                                activeScreen = "rooms"
+                                activeRoomId = activeBanner.roomId
+                                targetRoomId = activeBanner.roomId
+                            },
+                        shape = RoundedCornerShape(14.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant
+                        ),
+                        elevation = CardDefaults.cardElevation(defaultElevation = 6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "🔔 ${activeBanner.title}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1
+                                )
+                                Text(
+                                    text = activeBanner.body,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1
+                                )
+                            }
+                            TextButton(
+                                onClick = { inAppBanner = null },
+                                contentPadding = PaddingValues(horizontal = 6.dp)
+                            ) {
+                                Text("✕", style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                    }
+                }
+
                 when {
                     targetRoomId.isNotBlank() -> {
                         val meta = roomMetaMap[currentRoomKey]
@@ -4370,6 +4670,13 @@ private fun PulseChatMainHost(
                             onComposerTextChanged = { updated -> composerText = updated },
                             onSendMessage = { cleanText, replyTarget ->
                                 if (currentRoomKey.isNotBlank() && canSendInRoom) {
+                                    val nowMs = System.currentTimeMillis()
+                                    val prevMeta = roomMetaMap[currentRoomKey] ?: RoomSummaryMeta()
+                                    roomMetaMap[currentRoomKey] = prevMeta.copy(
+                                        lastText = cleanText,
+                                        lastTime = formatTimestampTime(Timestamp.now()),
+                                        lastActivityMillis = nowMs
+                                    )
                                     sendPulseMessage(
                                         db = db,
                                         roomId = currentRoomKey,
@@ -4462,14 +4769,25 @@ private fun PulseChatMainHost(
                             onDisplayNameChange = { typedName ->
                                 displayName = typedName
                                 profileStatusMessage = null
-                                if (!usernameManuallyEdited && typedName.trim().isNotEmpty()) {
-                                    username = generateSuggestedUsername(typedName, currentUserId)
+                                if (typedName.trim().length >= 2) {
+                                    val quickTag = Random.nextInt(1000, 9999).toString()
+                                    username = generateSuggestedUsername(typedName, currentUserId, quickTag)
+                                    ensureUniqueUsernameSuggestion(db, typedName, currentUserId, "") { freshUnique ->
+                                        if (displayName == typedName) {
+                                            username = freshUnique
+                                        }
+                                    }
                                 }
                             },
                             onUsernameChange = { typedUsername ->
                                 username = typedUsername
-                                usernameManuallyEdited = true
                                 profileStatusMessage = null
+                            },
+                            onGenerateNewUsername = {
+                                profileStatusMessage = null
+                                ensureUniqueUsernameSuggestion(db, displayName, currentUserId, "") { freshUnique ->
+                                    username = freshUnique
+                                }
                             },
                             onBioChange = { bio = it },
                             onAvatarColorChange = { pickedHex ->
@@ -4504,7 +4822,6 @@ private fun PulseChatMainHost(
                                         val cleanBio = bio.trim()
                                         displayName = cleanName
                                         username = cleanUser
-                                        usernameManuallyEdited = true
                                         bio = cleanBio
                                         profileStatusMessage = msg
                                         prefs.edit()
@@ -4666,7 +4983,7 @@ private fun PulseChatMainHost(
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             Text(
-                                text = "Appearance",
+                                text = "Notifications & Appearance",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.primary
@@ -4676,31 +4993,67 @@ private fun PulseChatMainHost(
                                 shape = RoundedCornerShape(14.dp),
                                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
                             ) {
-                                Row(
+                                Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(14.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = if (isDarkMode) "Dark Mode" else "Light Mode",
-                                            fontWeight = FontWeight.SemiBold
-                                        )
-                                        Text(
-                                            text = "Switch between Dark and Light theme anytime",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "Message Notifications (In-App & System)",
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                            Text(
+                                                text = if (notificationsEnabled) "Enabled for new messages" else "Muted",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                        Switch(
+                                            checked = notificationsEnabled,
+                                            onCheckedChange = { enabled ->
+                                                notificationsEnabled = enabled
+                                                prefs.edit().putBoolean("notifications_enabled", enabled).apply()
+                                                if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                                }
+                                                privacyNotice = if (enabled) "Notifications enabled" else "Notifications turned off"
+                                            }
                                         )
                                     }
-                                    Switch(
-                                        checked = isDarkMode,
-                                        onCheckedChange = { enabled ->
-                                            onToggleDarkMode(enabled)
-                                            privacyNotice = if (enabled) "Switched to Dark Mode" else "Switched to Light Mode"
+
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
+
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = if (isDarkMode) "Dark Mode" else "Light Mode",
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                            Text(
+                                                text = "Switch between Dark and Light theme anytime",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
                                         }
-                                    )
+                                        Switch(
+                                            checked = isDarkMode,
+                                            onCheckedChange = { enabled ->
+                                                onToggleDarkMode(enabled)
+                                                privacyNotice = if (enabled) "Switched to Dark Mode" else "Switched to Light Mode"
+                                            }
+                                        )
+                                    }
                                 }
                             }
 
@@ -5123,12 +5476,16 @@ private fun PulseChatMainHost(
                         val filterRaw = discoverQuery.trim()
                         val filterLower = filterRaw.lowercase().removePrefix("@")
                         val uniqueRooms = rooms.distinct()
-                        val orderedRooms = pinnedRooms.filter { uniqueRooms.contains(it) } +
-                            uniqueRooms.filterNot { pinnedRooms.contains(it) }
+                        val sortedByChronology = uniqueRooms.sortedByDescending { rId ->
+                            val metaMillis = roomMetaMap[rId]?.lastActivityMillis ?: 0L
+                            val indexFallback = uniqueRooms.indexOf(rId).toLong()
+                            if (metaMillis > 0L) metaMillis else indexFallback
+                        }
+                        val orderedRooms = pinnedRooms.filter { sortedByChronology.contains(it) } +
+                            sortedByChronology.filterNot { pinnedRooms.contains(it) }
                         val filteredRooms = orderedRooms.filter { rId ->
-                            val isGeneralPulse = rId == GENERAL_PULSE_ROOM_ID
                             if (filterLower.isBlank()) {
-                                isGeneralPulse || pinnedRooms.contains(rId)
+                                true
                             } else {
                                 val rMeta = roomMetaMap[rId]
                                 val kindLabel = (rMeta?.roomKind ?: ChatRoomKind.GROUP).label.lowercase()
@@ -5138,7 +5495,7 @@ private fun PulseChatMainHost(
                                     resolvedPeerLabel = rMeta?.peerLabel,
                                     customTitle = rMeta?.roomTitle.orEmpty()
                                 ).lowercase()
-                                val codeMatch = isGeneralPulse && GENERAL_PULSE_CODE.lowercase().contains(filterLower)
+                                val codeMatch = rId == GENERAL_PULSE_ROOM_ID && GENERAL_PULSE_CODE.lowercase().contains(filterLower)
                                 rId.lowercase().contains(filterLower) ||
                                     label.contains(filterLower) ||
                                     kindLabel.contains(filterLower) ||
