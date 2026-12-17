@@ -1,6 +1,5 @@
 package com.aistudio.pulsechat.kxmvcp
 
-import android.app.Activity
 import android.content.Context
 import android.os.Bundle
 import android.util.Patterns
@@ -51,6 +50,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -89,19 +89,19 @@ import kotlinx.coroutines.launch
 object AuthPasswordValidator {
     fun validate(password: String): String? {
         if (password.length < 8) {
-            return "ፓስወርድ ቢያንስ 8 ቁምፊዎች መሆን አለበት።"
+            return "Password must be at least 8 characters."
         }
         if (!password.any { it.isUpperCase() }) {
-            return "ፓስወርድ ቢያንስ አንድ ትልቅ ፊደል (A-Z) ማካተት አለበት።"
+            return "Password must include at least one uppercase letter (A-Z)."
         }
         if (!password.any { it.isLowerCase() }) {
-            return "ፓስወርድ ቢያንስ አንድ ትንሽ ፊደል (a-z) ማካተት አለበት።"
+            return "Password must include at least one lowercase letter (a-z)."
         }
         if (!password.any { it.isDigit() }) {
-            return "ፓስወርድ ቢያንስ አንድ ቁጥር (0-9) ማካተት አለበት።"
+            return "Password must include at least one number (0-9)."
         }
         if (!password.any { !it.isLetterOrDigit() }) {
-            return "ፓስወርድ ቢያንስ አንድ ልዩ ምልክት (እንደ @, #, !, $) ማካተት አለበት።"
+            return "Password must include at least one special character (e.g. @, #, !, $)."
         }
         return null
     }
@@ -112,6 +112,8 @@ class EmailAuthManager(
 ) {
     fun currentUser(): FirebaseUser? = auth.currentUser
 
+    fun isCurrentUserVerified(): Boolean = auth.currentUser?.isEmailVerified == true
+
     fun signUpWithEmail(
         email: String,
         password: String,
@@ -119,7 +121,7 @@ class EmailAuthManager(
     ) {
         val cleanEmail = email.trim()
         if (!Patterns.EMAIL_ADDRESS.matcher(cleanEmail).matches()) {
-            onResult(false, "ትክክለኛ ኢሜይል ያስገቡ።")
+            onResult(false, "Please enter a valid email address.")
             return
         }
         val passwordError = AuthPasswordValidator.validate(password)
@@ -131,10 +133,26 @@ class EmailAuthManager(
         auth.createUserWithEmailAndPassword(cleanEmail, password)
             .addOnCompleteListener { task ->
                 if (task.isSuccessful) {
-                    task.result?.user?.sendEmailVerification()
-                    onResult(true, "መለያ ተፈጥሯል። የማረጋገጫ ሊንክ ወደ ኢሜይልዎ ተልኳል።")
+                    val user = task.result?.user
+                    user?.sendEmailVerification()?.addOnCompleteListener { verifyTask ->
+                        auth.signOut()
+                        if (verifyTask.isSuccessful) {
+                            onResult(
+                                true,
+                                "Account created! Verification link sent to $cleanEmail. Please verify your email, then Sign In."
+                            )
+                        } else {
+                            onResult(
+                                true,
+                                "Account created! Please check $cleanEmail and verify before signing in."
+                            )
+                        }
+                    } ?: run {
+                        auth.signOut()
+                        onResult(true, "Account created! Please verify your email before signing in.")
+                    }
                 } else {
-                    onResult(false, task.exception?.localizedMessage ?: "መመዝገብ አልተሳካም።")
+                    onResult(false, task.exception?.localizedMessage ?: "Sign up failed.")
                 }
             }
     }
@@ -142,26 +160,100 @@ class EmailAuthManager(
     fun signInWithEmail(
         email: String,
         password: String,
-        onResult: (Boolean, String) -> Unit
+        onResult: (Boolean, String, Boolean) -> Unit
     ) {
         val cleanEmail = email.trim()
         if (!Patterns.EMAIL_ADDRESS.matcher(cleanEmail).matches()) {
-            onResult(false, "ትክክለኛ ኢሜይል ያስገቡ።")
+            onResult(false, "Please enter a valid email address.", false)
             return
         }
         if (password.isBlank()) {
-            onResult(false, "ፓስወርድ ያስገቡ።")
+            onResult(false, "Please enter your password.", false)
             return
         }
 
         auth.signInWithEmailAndPassword(cleanEmail, password)
             .addOnCompleteListener { task ->
-                if (task.isSuccessful) {
-                    onResult(true, "በተሳካ ሁኔታ ገብተዋል።")
-                } else {
-                    onResult(false, "ኢሜይል ወይም ፓስወርድ የተሳሳተ ነው።")
+                if (!task.isSuccessful) {
+                    onResult(false, task.exception?.localizedMessage ?: "Invalid email or password.", false)
+                    return@addOnCompleteListener
+                }
+                val user = auth.currentUser
+                if (user == null) {
+                    onResult(false, "Authentication session error.", false)
+                    return@addOnCompleteListener
+                }
+                user.reload().addOnCompleteListener { reloadTask ->
+                    if (!reloadTask.isSuccessful) {
+                        onResult(
+                            false,
+                            reloadTask.exception?.localizedMessage ?: "Could not check email verification status.",
+                            false
+                        )
+                        return@addOnCompleteListener
+                    }
+                    if (user.isEmailVerified) {
+                        onResult(true, "Email verified. Signed in successfully.", false)
+                    } else {
+                        onResult(
+                            false,
+                            "Email not verified yet. Open your inbox/spam for $cleanEmail, tap the verification link, then Sign In again.",
+                            true
+                        )
+                    }
                 }
             }
+    }
+
+    fun resendVerificationEmail(
+        email: String,
+        password: String,
+        onResult: (Boolean, String) -> Unit
+    ) {
+        val activeUser = auth.currentUser
+        if (activeUser != null) {
+            activeUser.reload().addOnCompleteListener {
+                if (activeUser.isEmailVerified) {
+                    onResult(true, "Your email is already verified! Tap Sign In now.")
+                } else {
+                    activeUser.sendEmailVerification().addOnCompleteListener { sendTask ->
+                        if (sendTask.isSuccessful) {
+                            onResult(true, "Verification email resent to ${activeUser.email ?: email.trim()}.")
+                        } else {
+                            onResult(false, sendTask.exception?.localizedMessage ?: "Failed to resend verification email.")
+                        }
+                    }
+                }
+            }
+            return
+        }
+
+        val cleanEmail = email.trim()
+        if (!Patterns.EMAIL_ADDRESS.matcher(cleanEmail).matches() || password.isBlank()) {
+            onResult(false, "Enter your email and password first to resend verification.")
+            return
+        }
+        auth.signInWithEmailAndPassword(cleanEmail, password).addOnCompleteListener { signTask ->
+            if (!signTask.isSuccessful || auth.currentUser == null) {
+                onResult(false, signTask.exception?.localizedMessage ?: "Could not verify credentials.")
+                return@addOnCompleteListener
+            }
+            val u = auth.currentUser!!
+            u.reload().addOnCompleteListener {
+                if (u.isEmailVerified) {
+                    onResult(true, "Email is already verified! Tap Sign In now.")
+                } else {
+                    u.sendEmailVerification().addOnCompleteListener { sendTask ->
+                        auth.signOut()
+                        if (sendTask.isSuccessful) {
+                            onResult(true, "Verification email resent to $cleanEmail.")
+                        } else {
+                            onResult(false, sendTask.exception?.localizedMessage ?: "Failed to resend verification email.")
+                        }
+                    }
+                }
+            }
+        }
     }
 
     fun sendPasswordReset(
@@ -170,15 +262,15 @@ class EmailAuthManager(
     ) {
         val cleanEmail = email.trim()
         if (!Patterns.EMAIL_ADDRESS.matcher(cleanEmail).matches()) {
-            onResult(false, "ትክክለኛ ኢሜይል ያስገቡ።")
+            onResult(false, "Please enter a valid email address.")
             return
         }
         auth.sendPasswordResetEmail(cleanEmail)
             .addOnCompleteListener { task ->
                 if (task.isSuccessful) {
-                    onResult(true, "ፓስወርድ መቀየሪያ ሊንክ ወደ ኢሜይልዎ ተልኳል።")
+                    onResult(true, "Password reset link sent to your email.")
                 } else {
-                    onResult(false, task.exception?.localizedMessage ?: "ሊንክ መላክ አልተሳካም።")
+                    onResult(false, task.exception?.localizedMessage ?: "Failed to send reset link.")
                 }
             }
     }
@@ -194,6 +286,18 @@ private val PulseChatDarkColors = darkColorScheme(
     surfaceVariant = Color(0xFF16252F),
     onSurfaceVariant = Color(0xFF9FB2C0),
     outline = Color(0xFF2A3E4C)
+)
+
+private val PulseChatLightColors = lightColorScheme(
+    primary = Color(0xFF16A34A),
+    onPrimary = Color(0xFFFFFFFF),
+    background = Color(0xFFF4F7F9),
+    onBackground = Color(0xFF0F172A),
+    surface = Color(0xFFFFFFFF),
+    onSurface = Color(0xFF0F172A),
+    surfaceVariant = Color(0xFFE2E8F0),
+    onSurfaceVariant = Color(0xFF475569),
+    outline = Color(0xFFCBD5E1)
 )
 
 private val AvatarPalette = listOf(
@@ -291,13 +395,25 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        val appPrefs = getSharedPreferences("pulsechat_prefs", Context.MODE_PRIVATE)
         setContent {
-            MaterialTheme(colorScheme = PulseChatDarkColors) {
+            var isDarkMode by remember {
+                mutableStateOf(appPrefs.getBoolean("dark_mode_enabled", true))
+            }
+            MaterialTheme(
+                colorScheme = if (isDarkMode) PulseChatDarkColors else PulseChatLightColors
+            ) {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background
                 ) {
-                    PulseChatMainHost()
+                    PulseChatMainHost(
+                        isDarkMode = isDarkMode,
+                        onToggleDarkMode = { enabled ->
+                            isDarkMode = enabled
+                            appPrefs.edit().putBoolean("dark_mode_enabled", enabled).apply()
+                        }
+                    )
                 }
             }
         }
@@ -311,8 +427,13 @@ fun EmailAuthGate(
     val authManager = remember { EmailAuthManager() }
 
     LaunchedEffect(Unit) {
-        if (authManager.currentUser() != null) {
-            onAuthenticated()
+        val u = authManager.currentUser()
+        if (u != null) {
+            u.reload().addOnCompleteListener {
+                if (u.isEmailVerified) {
+                    onAuthenticated()
+                }
+            }
         }
     }
 
@@ -320,7 +441,9 @@ fun EmailAuthGate(
     var password by remember { mutableStateOf("") }
     var isSignUpMode by remember { mutableStateOf(false) }
     var isLoading by remember { mutableStateOf(false) }
+    var showResendButton by remember { mutableStateOf(false) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
+    var isErrorMessage by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -330,15 +453,30 @@ fun EmailAuthGate(
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Text(
-            text = if (isSignUpMode) "PulseChat - አዲስ መለያ ይፍጠሩ" else "PulseChat - ይግቡ",
+            text = if (isSignUpMode) "PulseChat - Create Account" else "PulseChat - Sign In",
             style = MaterialTheme.typography.headlineSmall
+        )
+
+        Spacer(modifier = Modifier.height(6.dp))
+
+        Text(
+            text = if (isSignUpMode) {
+                "We will send a verification link to confirm you own this email."
+            } else {
+                "Sign in with a verified email address."
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
         )
 
         Spacer(modifier = Modifier.height(16.dp))
 
         OutlinedTextField(
             value = email,
-            onValueChange = { email = it },
+            onValueChange = {
+                email = it
+                showResendButton = false
+            },
             label = { Text("Email") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth()
@@ -361,16 +499,23 @@ fun EmailAuthGate(
             onClick = {
                 isLoading = true
                 statusMessage = null
+                isErrorMessage = false
                 if (isSignUpMode) {
                     authManager.signUpWithEmail(email, password) { success, msg ->
                         isLoading = false
                         statusMessage = msg
-                        if (success) onAuthenticated()
+                        isErrorMessage = !success
+                        if (success) {
+                            isSignUpMode = false
+                            showResendButton = true
+                        }
                     }
                 } else {
-                    authManager.signInWithEmail(email, password) { success, msg ->
+                    authManager.signInWithEmail(email, password) { success, msg, needsVerification ->
                         isLoading = false
                         statusMessage = msg
+                        isErrorMessage = !success
+                        showResendButton = needsVerification
                         if (success) onAuthenticated()
                     }
                 }
@@ -379,10 +524,29 @@ fun EmailAuthGate(
             modifier = Modifier.fillMaxWidth()
         ) {
             Text(
-                if (isLoading) "በመጠባበቅ ላይ..."
-                else if (isSignUpMode) "ይመዝገቡ"
-                else "ይግቡ"
+                if (isLoading) "Please wait..."
+                else if (isSignUpMode) "Sign Up & Verify Email"
+                else "Sign In"
             )
+        }
+
+        if (showResendButton) {
+            Spacer(modifier = Modifier.height(8.dp))
+            OutlinedButton(
+                onClick = {
+                    isLoading = true
+                    statusMessage = null
+                    authManager.resendVerificationEmail(email, password) { ok, msg ->
+                        isLoading = false
+                        statusMessage = msg
+                        isErrorMessage = !ok
+                    }
+                },
+                enabled = !isLoading,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Resend Verification Email")
+            }
         }
 
         Spacer(modifier = Modifier.height(8.dp))
@@ -391,32 +555,37 @@ fun EmailAuthGate(
             onClick = {
                 isSignUpMode = !isSignUpMode
                 statusMessage = null
+                isErrorMessage = false
+                showResendButton = false
             }
         ) {
             Text(
-                if (isSignUpMode) "አካውንት አለዎት? ይግቡ"
-                else "አዲስ አካውንት ይፍጠሩ"
+                if (isSignUpMode) "Already have an account? Sign In"
+                else "Create a new account"
             )
         }
 
         TextButton(
             onClick = {
                 isLoading = true
-                authManager.sendPasswordReset(email) { _, msg ->
+                statusMessage = null
+                isErrorMessage = false
+                authManager.sendPasswordReset(email) { ok, msg ->
                     isLoading = false
                     statusMessage = msg
+                    isErrorMessage = !ok
                 }
             },
             enabled = !isLoading
         ) {
-            Text("ፓስወርድ ረሱ? (Reset Link)")
+            Text("Forgot password? (Reset Link)")
         }
 
         statusMessage?.let { msg ->
             Spacer(modifier = Modifier.height(12.dp))
             Text(
                 text = msg,
-                color = MaterialTheme.colorScheme.primary
+                color = if (isErrorMessage) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
             )
         }
     }
@@ -1673,7 +1842,7 @@ private fun EnhancedRoomMessagesView(
                             },
                         shape = RoundedCornerShape(14.dp),
                         color = if (isMine) {
-                            Color(0xFF1A3B2E)
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
                         } else {
                             MaterialTheme.colorScheme.surface
                         }
@@ -2237,7 +2406,10 @@ private fun TelegramStyleProfileScreen(
 }
 
 @Composable
-private fun PulseChatMainHost() {
+private fun PulseChatMainHost(
+    isDarkMode: Boolean,
+    onToggleDarkMode: (Boolean) -> Unit
+) {
     val context = LocalContext.current
     val activity = context as? ComponentActivity
     val prefs = remember {
@@ -2375,7 +2547,7 @@ private fun PulseChatMainHost() {
     }
 
     var isSignedIn by remember {
-        mutableStateOf(auth.currentUser != null)
+        mutableStateOf(auth.currentUser != null && auth.currentUser?.isEmailVerified == true)
     }
     var phoneNumber by remember {
         mutableStateOf(prefs.getString("phone_number", "") ?: "")
@@ -2530,6 +2702,7 @@ private fun PulseChatMainHost() {
                     "uid" to currentUserId,
                     "authUid" to (auth.currentUser?.uid ?: currentUserId),
                     "email" to (auth.currentUser?.email ?: ""),
+                    "emailVerified" to (auth.currentUser?.isEmailVerified == true),
                     "phoneNumber" to e164Phone,
                     "displayName" to displayName.trim(),
                     "username" to username.trim(),
@@ -2834,6 +3007,7 @@ private fun PulseChatMainHost() {
                                 "uid" to currentUserId,
                                 "authUid" to (auth.currentUser?.uid ?: currentUserId),
                                 "email" to (auth.currentUser?.email ?: ""),
+                                "emailVerified" to (auth.currentUser?.isEmailVerified == true),
                                 "phoneNumber" to normalizeE164Phone(phoneNumber),
                                 "lastSeen" to FieldValue.serverTimestamp(),
                                 "phoneVisibility" to phoneVisibility.wireValue,
@@ -3603,7 +3777,8 @@ private fun PulseChatMainHost() {
         )
     }
 
-    if (!isSignedIn || auth.currentUser == null) {
+    val liveVerifiedUser = auth.currentUser
+    if (!isSignedIn || liveVerifiedUser == null || !liveVerifiedUser.isEmailVerified) {
         Surface(
             modifier = Modifier.fillMaxSize(),
             color = MaterialTheme.colorScheme.background
@@ -3782,9 +3957,19 @@ private fun PulseChatMainHost() {
                             }
                         }
 
+                        TextButton(
+                            onClick = { onToggleDarkMode(!isDarkMode) },
+                            contentPadding = PaddingValues(horizontal = 6.dp)
+                        ) {
+                            Text(
+                                text = if (isDarkMode) "☀️" else "🌙",
+                                style = MaterialTheme.typography.titleMedium
+                            )
+                        }
+
                         Surface(
                             shape = RoundedCornerShape(14.dp),
-                            color = Color(0xFF132A1E),
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
                             modifier = Modifier
                                 .clip(RoundedCornerShape(14.dp))
                                 .clickable { isLowDataMode = !isLowDataMode }
@@ -4182,6 +4367,45 @@ private fun PulseChatMainHost() {
                                 .padding(14.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
+                            Text(
+                                text = "Appearance",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Card(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(14.dp),
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(14.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = if (isDarkMode) "Dark Mode" else "Light Mode",
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            text = "Switch between Dark and Light theme anytime",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Switch(
+                                        checked = isDarkMode,
+                                        onCheckedChange = { enabled ->
+                                            onToggleDarkMode(enabled)
+                                            privacyNotice = if (enabled) "Switched to Dark Mode" else "Switched to Light Mode"
+                                        }
+                                    )
+                                }
+                            }
+
                             Text(
                                 text = "Phone Number",
                                 style = MaterialTheme.typography.titleSmall,
@@ -4667,7 +4891,7 @@ private fun PulseChatMainHost() {
                                 )
                                 Surface(
                                     shape = RoundedCornerShape(14.dp),
-                                    color = Color(0xFF122A1E),
+                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
                                     modifier = Modifier.border(
                                         1.dp,
                                         MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
