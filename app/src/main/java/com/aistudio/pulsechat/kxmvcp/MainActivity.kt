@@ -1,5 +1,6 @@
 package com.aistudio.pulsechat.kxmvcp
 
+import android.app.Activity
 import android.content.Context
 import android.os.Bundle
 import android.view.WindowManager
@@ -70,13 +71,19 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.google.firebase.FirebaseException
 import com.google.firebase.Timestamp
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.PhoneAuthCredential
+import com.google.firebase.auth.PhoneAuthOptions
+import com.google.firebase.auth.PhoneAuthProvider
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.SetOptions
 import java.text.SimpleDateFormat
 import java.util.Locale
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
@@ -278,6 +285,18 @@ private fun normalizeUserKey(raw: String): String {
         .trim('_')
 }
 
+private fun normalizeE164Phone(rawInput: String): String {
+    val digits = rawInput.trim().filter { it.isDigit() }
+    if (digits.isBlank()) return ""
+    return when {
+        digits.startsWith("251") && digits.length >= 12 -> "+${digits.take(12)}"
+        digits.startsWith("0") && digits.length >= 10 -> "+251${digits.drop(1).take(9)}"
+        digits.length == 9 -> "+251$digits"
+        rawInput.trim().startsWith("+") -> "+$digits"
+        else -> "+251$digits"
+    }
+}
+
 private fun generateSuggestedUsername(rawName: String, fallbackUid: String = ""): String {
     val base = rawName.trim()
         .lowercase()
@@ -300,7 +319,7 @@ private fun generateSuggestedUsername(rawName: String, fallbackUid: String = "")
 private fun formatPhoneForDisplay(rawPhone: String): String {
     val trimmed = rawPhone.trim()
     if (trimmed.isBlank()) return ""
-    return if (trimmed.startsWith("+")) trimmed else "+251$trimmed"
+    return normalizeE164Phone(trimmed).ifBlank { trimmed }
 }
 
 private fun canViewerSeePhone(
@@ -324,6 +343,71 @@ private fun canViewerSeePhone(
     }
 }
 
+private fun claimAndBindVerifiedPhoneAccount(
+    db: FirebaseFirestore,
+    authUid: String,
+    e164Phone: String,
+    onComplete: (resolvedAccountUid: String, errorMessage: String?) -> Unit
+) {
+    if (authUid.isBlank() || e164Phone.isBlank()) {
+        onComplete("", "Invalid verified phone account")
+        return
+    }
+    val indexRef = db.collection("phone_index").document(e164Phone)
+    db.runTransaction { tx ->
+        val snap = tx.get(indexRef)
+        if (snap.exists()) {
+            val existingOwnerUid = snap.getString("ownerUid")?.trim().orEmpty()
+            val existingAuthUid = snap.getString("authUid")?.trim().orEmpty()
+            if (existingOwnerUid.isNotBlank()) {
+                if (existingAuthUid.isNotBlank() && existingAuthUid != authUid) {
+                    throw IllegalStateException("This phone number is already bound to another verified account.")
+                }
+                tx.set(
+                    indexRef,
+                    mapOf(
+                        "phoneNumber" to e164Phone,
+                        "ownerUid" to existingOwnerUid,
+                        "authUid" to authUid,
+                        "lastVerifiedAt" to FieldValue.serverTimestamp()
+                    ),
+                    SetOptions.merge()
+                )
+                existingOwnerUid
+            } else {
+                tx.set(
+                    indexRef,
+                    mapOf(
+                        "phoneNumber" to e164Phone,
+                        "ownerUid" to authUid,
+                        "authUid" to authUid,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "lastVerifiedAt" to FieldValue.serverTimestamp()
+                    ),
+                    SetOptions.merge()
+                )
+                authUid
+            }
+        } else {
+            tx.set(
+                indexRef,
+                mapOf(
+                    "phoneNumber" to e164Phone,
+                    "ownerUid" to authUid,
+                    "authUid" to authUid,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "lastVerifiedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            authUid
+        }
+    }.addOnSuccessListener { accountUid ->
+        onComplete(accountUid, null)
+    }.addOnFailureListener { e ->
+        onComplete("", e.message ?: "Failed to bind phone account")
+    }
+}
+
 private fun resolveUserUidByQuery(
     db: FirebaseFirestore,
     rawQuery: String,
@@ -340,12 +424,17 @@ private fun resolveUserUidByQuery(
                 val mapped = doc.getString("uid")?.trim().orEmpty()
                 onResolved(mapped.ifBlank { cleanKey })
             } else {
-                val candidate = if (cleanKey.all { it.isDigit() } && !cleanKey.startsWith("251")) {
-                    "251$cleanKey"
+                val e164 = normalizeE164Phone(rawQuery)
+                if (e164.isNotBlank()) {
+                    db.collection("phone_index").document(e164).get()
+                        .addOnSuccessListener { pDoc ->
+                            val owner = pDoc.getString("ownerUid")?.trim().orEmpty()
+                            onResolved(owner.ifBlank { cleanKey })
+                        }
+                        .addOnFailureListener { onResolved(cleanKey) }
                 } else {
-                    cleanKey
+                    onResolved(cleanKey)
                 }
-                onResolved(candidate)
             }
         }
         .addOnFailureListener {
@@ -597,12 +686,17 @@ private fun loadPeerProfileFromFirestore(
                 val mappedUsername = unameDoc.getString("username").orEmpty().ifBlank { "@$cleanKey" }
                 readUserDoc(mappedUid, mappedUsername, mappedUsername.removePrefix("@"))
             } else {
-                val candidateUid = if (cleanKey.all { it.isDigit() } && !cleanKey.startsWith("251")) {
-                    "251$cleanKey"
+                val e164 = normalizeE164Phone(trimmed)
+                if (e164.isNotBlank()) {
+                    db.collection("phone_index").document(e164).get()
+                        .addOnSuccessListener { pDoc ->
+                            val owner = pDoc.getString("ownerUid")?.trim().orEmpty().ifBlank { cleanKey }
+                            readUserDoc(owner, "@$cleanKey", trimmed.ifBlank { cleanKey })
+                        }
+                        .addOnFailureListener { readUserDoc(cleanKey, "@$cleanKey", trimmed.ifBlank { cleanKey }) }
                 } else {
-                    cleanKey
+                    readUserDoc(cleanKey, "@$cleanKey", trimmed.ifBlank { cleanKey })
                 }
-                readUserDoc(candidateUid, "@$cleanKey", trimmed.ifBlank { cleanKey })
             }
         }
         .addOnFailureListener {
@@ -754,33 +848,50 @@ private fun resolveTwoWayDmRoom(
 ) {
     val cleanQuery = normalizeUserKey(rawRecipient)
     if (cleanQuery.isBlank()) {
-        onError("Enter a friend @username or phone ID")
+        onError("Enter a friend @username or phone number")
         return
     }
 
     db.collection("usernames").document(cleanQuery).get()
         .addOnSuccessListener { doc ->
-            val resolvedPartnerUid = if (doc.exists()) {
-                doc.getString("uid")?.trim().takeUnless { it.isNullOrBlank() } ?: cleanQuery
+            if (doc.exists()) {
+                val resolvedPartnerUid = doc.getString("uid")?.trim().takeUnless { it.isNullOrBlank() } ?: cleanQuery
+                if (resolvedPartnerUid == currentUid.trim()) {
+                    onError("You cannot start a private chat with yourself")
+                    return@addOnSuccessListener
+                }
+                val pair = listOf(currentUid.trim(), resolvedPartnerUid).sorted()
+                onResolved("dm_${pair[0]}_${pair[1]}", resolvedPartnerUid, "@$cleanQuery")
             } else {
-                cleanQuery
+                val e164 = normalizeE164Phone(rawRecipient)
+                if (e164.isNotBlank()) {
+                    db.collection("phone_index").document(e164).get()
+                        .addOnSuccessListener { pDoc ->
+                            val ownerUid = pDoc.getString("ownerUid")?.trim().orEmpty()
+                            if (ownerUid.isBlank()) {
+                                onError("No verified PulseChat account found for $e164")
+                                return@addOnSuccessListener
+                            }
+                            if (ownerUid == currentUid.trim()) {
+                                onError("You cannot start a private chat with yourself")
+                                return@addOnSuccessListener
+                            }
+                            val pair = listOf(currentUid.trim(), ownerUid).sorted()
+                            onResolved("dm_${pair[0]}_${pair[1]}", ownerUid, e164)
+                        }
+                        .addOnFailureListener { onError("Failed to look up phone number") }
+                } else {
+                    if (cleanQuery == currentUid.trim()) {
+                        onError("You cannot start a private chat with yourself")
+                        return@addOnSuccessListener
+                    }
+                    val pair = listOf(currentUid.trim(), cleanQuery).sorted()
+                    onResolved("dm_${pair[0]}_${pair[1]}", cleanQuery, cleanQuery)
+                }
             }
-            if (resolvedPartnerUid == currentUid.trim()) {
-                onError("You cannot start a private chat with yourself")
-                return@addOnSuccessListener
-            }
-            val pair = listOf(currentUid.trim(), resolvedPartnerUid).sorted()
-            val dmRoomId = "dm_${pair[0]}_${pair[1]}"
-            val label = if (doc.exists()) "@$cleanQuery" else cleanQuery
-            onResolved(dmRoomId, resolvedPartnerUid, label)
         }
         .addOnFailureListener {
-            if (cleanQuery == currentUid.trim()) {
-                onError("You cannot start a private chat with yourself")
-                return@addOnFailureListener
-            }
-            val pair = listOf(currentUid.trim(), cleanQuery).sorted()
-            onResolved("dm_${pair[0]}_${pair[1]}", cleanQuery, cleanQuery)
+            onError("Unable to resolve recipient")
         }
 }
 
@@ -988,7 +1099,7 @@ private fun RoomManagementDialog(
                         OutlinedTextField(
                             value = memberQuery,
                             onValueChange = { memberQuery = it },
-                            placeholder = { Text("@username or user ID") },
+                            placeholder = { Text("@username or phone") },
                             singleLine = true,
                             modifier = Modifier.weight(1f)
                         )
@@ -1782,7 +1893,7 @@ private fun TelegramStyleProfileScreen(
             Spacer(modifier = Modifier.height(4.dp))
             Text(
                 text = if (profile.isCurrentUser) {
-                    if (profile.showLastSeenToOthers) "online • Active account" else "last seen hidden"
+                    if (profile.showLastSeenToOthers) "online • Verified account" else "last seen hidden"
                 } else {
                     profile.lastSeenLabel
                 },
@@ -1808,7 +1919,7 @@ private fun TelegramStyleProfileScreen(
                         subtitle = if (profile.phoneNumber == "Hidden by privacy") {
                             "Privacy: ${profile.phoneVisibility.label}"
                         } else {
-                            "Mobile • ${profile.phoneVisibility.label}"
+                            "Verified • ${profile.phoneVisibility.label}"
                         }
                     )
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
@@ -1983,6 +2094,7 @@ private fun PulseChatMainHost() {
     val prefs = remember {
         context.getSharedPreferences("pulsechat_prefs", Context.MODE_PRIVATE)
     }
+    val auth = remember { FirebaseAuth.getInstance() }
     val db = remember { FirebaseFirestore.getInstance() }
     val scope = rememberCoroutineScope()
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
@@ -2114,14 +2226,26 @@ private fun PulseChatMainHost() {
     }
 
     var isSignedIn by remember {
-        mutableStateOf(prefs.getBoolean("signed_in", false))
+        mutableStateOf(
+            prefs.getBoolean("signed_in", false) &&
+                auth.currentUser != null &&
+                !(prefs.getString("bound_account_uid", "").isNullOrBlank())
+        )
     }
     var phoneNumber by remember {
         mutableStateOf(prefs.getString("phone_number", "") ?: "")
     }
-    val currentUserId = remember(phoneNumber) {
-        val cleanPhone = phoneNumber.trim()
-        if (cleanPhone.isNotBlank()) "251$cleanPhone" else "user_local"
+    var accountUid by remember {
+        mutableStateOf(prefs.getString("bound_account_uid", "") ?: "")
+    }
+    val currentUserId = remember(accountUid, auth.currentUser?.uid) {
+        val bound = accountUid.trim()
+        val liveAuth = auth.currentUser?.uid?.trim().orEmpty()
+        when {
+            bound.isNotBlank() -> bound
+            liveAuth.isNotBlank() -> liveAuth
+            else -> "user_local"
+        }
     }
 
     var displayName by remember {
@@ -2237,17 +2361,19 @@ private fun PulseChatMainHost() {
     }
 
     fun syncAccountBackupToCloud() {
-        if (currentUserId.isBlank() || currentUserId == "user_local") return
+        if (currentUserId.isBlank() || currentUserId == "user_local" || auth.currentUser == null) return
         val cleanRooms = rooms.map { it.trim() }.filter { it.isNotBlank() }.distinct()
         val cleanPinned = pinnedRooms.map { it.trim() }.filter { it.isNotBlank() }.distinct()
         val cleanMuted = mutedRooms.map { it.trim() }.filter { it.isNotBlank() }.distinct()
         val cleanBlocked = blockedUsers.map { normalizeUserKey(it) }.filter { it.isNotBlank() }.distinct()
         val cleanAllow = alwaysAllowPhoneUsers.mapNotNull { normalizeUserKey(it).takeIf { k -> k.isNotBlank() } }.distinct()
+        val e164Phone = normalizeE164Phone(phoneNumber)
         db.collection("users").document(currentUserId)
             .set(
                 mapOf(
                     "uid" to currentUserId,
-                    "phoneNumber" to phoneNumber.trim(),
+                    "authUid" to (auth.currentUser?.uid ?: currentUserId),
+                    "phoneNumber" to e164Phone,
                     "displayName" to displayName.trim(),
                     "username" to username.trim(),
                     "bio" to bio.trim(),
@@ -2314,9 +2440,120 @@ private fun PulseChatMainHost() {
     var showJoinCodeDialog by remember { mutableStateOf(false) }
     var showDirectChatDialog by remember { mutableStateOf(false) }
 
+    var storedVerificationId by remember { mutableStateOf<String?>(null) }
     var codeSent by remember { mutableStateOf(false) }
-    var verificationCode by remember { mutableStateOf("123456") }
+    var isSendingOtp by remember { mutableStateOf(false) }
+    var isVerifyingOtp by remember { mutableStateOf(false) }
+    var verificationCode by remember { mutableStateOf("") }
     var authError by remember { mutableStateOf<String?>(null) }
+
+    fun finalizeVerifiedPhoneSignIn(verifiedPhone: String, firebaseUid: String) {
+        val e164 = normalizeE164Phone(verifiedPhone)
+        claimAndBindVerifiedPhoneAccount(
+            db = db,
+            authUid = firebaseUid,
+            e164Phone = e164
+        ) { boundUid, bindErr ->
+            isVerifyingOtp = false
+            if (bindErr != null || boundUid.isBlank()) {
+                authError = bindErr ?: "Could not verify phone ownership"
+                return@claimAndBindVerifiedPhoneAccount
+            }
+            accountUid = boundUid
+            phoneNumber = e164
+            prefs.edit()
+                .putBoolean("signed_in", true)
+                .putString("bound_account_uid", boundUid)
+                .putString("phone_number", e164)
+                .apply()
+            isSignedIn = true
+            codeSent = false
+            verificationCode = ""
+            storedVerificationId = null
+            authError = null
+        }
+    }
+
+    fun requestRealSmsOtp() {
+        val hostActivity = activity as? Activity
+        if (hostActivity == null) {
+            authError = "Activity context unavailable for SMS verification"
+            return
+        }
+        val e164 = normalizeE164Phone(phoneNumber)
+        if (e164.length < 10) {
+            authError = "Enter a valid phone number (e.g. 0911223344 or 911223344)"
+            return
+        }
+        isSendingOtp = true
+        authError = null
+
+        val callbacks = object : PhoneAuthProvider.OnVerificationStateChangedCallbacks() {
+            override fun onVerificationCompleted(credential: PhoneAuthCredential) {
+                auth.signInWithCredential(credential)
+                    .addOnSuccessListener { result ->
+                        isSendingOtp = false
+                        val uid = result.user?.uid.orEmpty()
+                        val verifiedPhone = result.user?.phoneNumber ?: e164
+                        finalizeVerifiedPhoneSignIn(verifiedPhone, uid)
+                    }
+                    .addOnFailureListener { e ->
+                        isSendingOtp = false
+                        authError = e.message ?: "Automatic verification failed"
+                    }
+            }
+
+            override fun onVerificationFailed(e: FirebaseException) {
+                isSendingOtp = false
+                authError = e.message ?: "Failed to send SMS code. Check Firebase Phone Auth setup."
+            }
+
+            override fun onCodeSent(
+                verificationId: String,
+                token: PhoneAuthProvider.ForceResendingToken
+            ) {
+                isSendingOtp = false
+                storedVerificationId = verificationId
+                codeSent = true
+                verificationCode = ""
+                authError = null
+            }
+        }
+
+        val options = PhoneAuthOptions.newBuilder(auth)
+            .setPhoneNumber(e164)
+            .setTimeout(60L, TimeUnit.SECONDS)
+            .setActivity(hostActivity)
+            .setCallbacks(callbacks)
+            .build()
+        PhoneAuthProvider.verifyPhoneNumber(options)
+    }
+
+    fun verifyEnteredOtpCode() {
+        val verId = storedVerificationId
+        val otp = verificationCode.trim()
+        if (verId.isNullOrBlank()) {
+            authError = "Request a verification code first"
+            return
+        }
+        if (otp.length < 6) {
+            authError = "Enter the 6-digit SMS verification code"
+            return
+        }
+        isVerifyingOtp = true
+        authError = null
+        val credential = PhoneAuthProvider.getCredential(verId, otp)
+        auth.signInWithCredential(credential)
+            .addOnSuccessListener { result ->
+                val uid = result.user?.uid.orEmpty()
+                val verifiedPhone = result.user?.phoneNumber ?: normalizeE164Phone(phoneNumber)
+                finalizeVerifiedPhoneSignIn(verifiedPhone, uid)
+            }
+            .addOnFailureListener { e ->
+                isVerifyingOtp = false
+                authError = e.message ?: "Invalid verification code"
+            }
+    }
 
     val roomMetaMap = remember { mutableStateMapOf<String, RoomSummaryMeta>() }
     val directoryProfiles = remember { mutableStateListOf<TelegramProfileInfo>() }
@@ -2449,7 +2686,7 @@ private fun PulseChatMainHost() {
     }
 
     LaunchedEffect(isSignedIn, currentUserId) {
-        if (isSignedIn && currentUserId != "user_local") {
+        if (isSignedIn && currentUserId != "user_local" && auth.currentUser != null) {
             db.collection("users").document(currentUserId).get()
                 .addOnSuccessListener { doc ->
                     if (doc.exists()) {
@@ -2457,6 +2694,11 @@ private fun PulseChatMainHost() {
                         val remoteUser = doc.getString("username").orEmpty()
                         val remoteBio = doc.getString("bio").orEmpty()
                         val remoteColor = doc.getLong("avatarColorHex")
+                        val remotePhone = doc.getString("phoneNumber").orEmpty()
+                        if (remotePhone.isNotBlank()) {
+                            phoneNumber = remotePhone
+                            prefs.edit().putString("phone_number", remotePhone).apply()
+                        }
                         if (remoteName.isNotBlank()) {
                             displayName = remoteName
                             prefs.edit().putString("display_name", remoteName).apply()
@@ -2547,6 +2789,9 @@ private fun PulseChatMainHost() {
                     db.collection("users").document(currentUserId)
                         .set(
                             mapOf(
+                                "uid" to currentUserId,
+                                "authUid" to (auth.currentUser?.uid ?: currentUserId),
+                                "phoneNumber" to normalizeE164Phone(phoneNumber),
                                 "lastSeen" to FieldValue.serverTimestamp(),
                                 "phoneVisibility" to phoneVisibility.wireValue,
                                 "phoneFindability" to phoneFindability.wireValue,
@@ -2565,7 +2810,7 @@ private fun PulseChatMainHost() {
     }
 
     DisposableEffect(isSignedIn, currentUserId) {
-        if (!isSignedIn) {
+        if (!isSignedIn || auth.currentUser == null) {
             onDispose {}
         } else {
             val reg = db.collection("users")
@@ -2628,6 +2873,7 @@ private fun PulseChatMainHost() {
     }
 
     LaunchedEffect(rooms.toList(), currentUserId) {
+        if (!isSignedIn || auth.currentUser == null) return@LaunchedEffect
         rooms.distinct().forEach { rId ->
             val partnerId = extractDmPartnerUid(rId, currentUserId)
             if (!partnerId.isNullOrBlank()) {
@@ -2696,7 +2942,7 @@ private fun PulseChatMainHost() {
     }
 
     DisposableEffect(isSignedIn, currentUserId) {
-        if (!isSignedIn || currentUserId == "user_local") {
+        if (!isSignedIn || currentUserId == "user_local" || auth.currentUser == null) {
             onDispose {}
         } else {
             val reg = db.collection("rooms")
@@ -2843,7 +3089,7 @@ private fun PulseChatMainHost() {
     val replyMap = remember { mutableStateMapOf<String, Pair<String, String>>() }
 
     LaunchedEffect(isActivelyViewingRoom, currentRoomKey, composerText, currentUserId) {
-        if (currentRoomKey.isNotBlank() && currentUserId.isNotBlank()) {
+        if (currentRoomKey.isNotBlank() && currentUserId.isNotBlank() && auth.currentUser != null) {
             val roomDoc = db.collection("rooms").document(currentRoomKey)
             if (isActivelyViewingRoom && composerText.isNotBlank()) {
                 roomDoc.set(
@@ -2860,7 +3106,7 @@ private fun PulseChatMainHost() {
     }
 
     DisposableEffect(currentRoomKey, currentUserId, isActivelyViewingRoom, autoDeleteMode) {
-        if (currentRoomKey.isBlank()) {
+        if (currentRoomKey.isBlank() || auth.currentUser == null) {
             onDispose {}
         } else {
             val list = messagesByRoom.getOrPut(currentRoomKey) { mutableStateListOf() }
@@ -3273,7 +3519,7 @@ private fun PulseChatMainHost() {
                             recipientQuery = it
                             dmStatusMessage = null
                         },
-                        label = { Text("Friend @username or phone ID") },
+                        label = { Text("Friend @username or phone number") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -3318,7 +3564,8 @@ private fun PulseChatMainHost() {
         )
     }
 
-    if (!isSignedIn) {
+    if (!isSignedIn || auth.currentUser == null) {
+        val previewE164 = normalizeE164Phone(phoneNumber)
         Surface(
             modifier = Modifier.fillMaxSize(),
             color = MaterialTheme.colorScheme.background
@@ -3331,12 +3578,12 @@ private fun PulseChatMainHost() {
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text(
-                    text = "PulseChat Sign In & Restore",
+                    text = "PulseChat Phone Verification & Restore",
                     style = MaterialTheme.typography.headlineSmall
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = "Enter your phone number to sign in or restore your account",
+                    text = "Verify your phone number via SMS OTP to sign in or restore your account",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -3346,66 +3593,64 @@ private fun PulseChatMainHost() {
                     OutlinedTextField(
                         value = phoneNumber,
                         onValueChange = {
-                            phoneNumber = it.filter { ch -> ch.isDigit() }
+                            phoneNumber = it.filter { ch -> ch.isDigit() || ch == '+' }
                             authError = null
                         },
                         label = { Text("Your phone number (+251)") },
-                        placeholder = { Text("e.g. 911223344") },
-                        prefix = { Text("+251 ") },
-                        singleLine = true
+                        placeholder = { Text("e.g. 0911223344 or 911223344") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
                     )
+                    if (previewE164.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "Normalized ID: $previewE164",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
                     Spacer(modifier = Modifier.height(12.dp))
                     Button(
-                        onClick = {
-                            val cleanPhone = phoneNumber.trim()
-                            if (cleanPhone.length >= 9) {
-                                codeSent = true
-                                authError = null
-                            } else {
-                                authError = "Enter your own phone number (at least 9 digits)"
-                            }
-                        }
+                        onClick = { requestRealSmsOtp() },
+                        enabled = !isSendingOtp,
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text("Send Verification Code")
+                        Text(if (isSendingOtp) "Sending SMS Code..." else "Send SMS Verification Code")
                     }
                 } else {
-                    Text(text = "Sent to +251${phoneNumber.trim()} (test code: 123456)")
+                    Text(
+                        text = "SMS code sent to ${previewE164.ifBlank { phoneNumber.trim() }}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
                     Spacer(modifier = Modifier.height(8.dp))
                     OutlinedTextField(
                         value = verificationCode,
                         onValueChange = {
-                            verificationCode = it
+                            verificationCode = it.filter { ch -> ch.isDigit() }.take(6)
                             authError = null
                         },
-                        label = { Text("6-digit code") },
-                        singleLine = true
+                        label = { Text("6-digit SMS OTP") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
                     )
                     Spacer(modifier = Modifier.height(12.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         TextButton(
                             onClick = {
                                 codeSent = false
+                                storedVerificationId = null
+                                verificationCode = ""
                                 authError = null
                             }
                         ) {
                             Text("Change number")
                         }
                         Button(
-                            onClick = {
-                                if (verificationCode.trim() == "123456") {
-                                    val cleanPhone = phoneNumber.trim()
-                                    prefs.edit()
-                                        .putBoolean("signed_in", true)
-                                        .putString("phone_number", cleanPhone)
-                                        .apply()
-                                    isSignedIn = true
-                                    authError = null
-                                } else {
-                                    authError = "Enter 123456 to continue"
-                                }
-                            }
+                            onClick = { verifyEnteredOtpCode() },
+                            enabled = !isVerifyingOtp
                         ) {
-                            Text("Verify & Restore")
+                            Text(if (isVerifyingOtp) "Verifying..." else "Verify & Restore Account")
                         }
                     }
                 }
@@ -3414,7 +3659,8 @@ private fun PulseChatMainHost() {
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
                         text = authError.orEmpty(),
-                        color = MaterialTheme.colorScheme.error
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall
                     )
                 }
             }
@@ -3430,7 +3676,7 @@ private fun PulseChatMainHost() {
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text(
-                        text = if (phoneNumber.isNotBlank()) "+251${phoneNumber.trim()}" else "PulseChat Account",
+                        text = formatPhoneForDisplay(phoneNumber).ifBlank { "Verified Account" },
                         style = MaterialTheme.typography.titleLarge
                     )
                     Spacer(modifier = Modifier.height(4.dp))
@@ -3441,7 +3687,7 @@ private fun PulseChatMainHost() {
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = "Cloud Backup Active • Coins: $userCoins",
+                        text = "OTP Verified & Cloud Backed Up • Coins: $userCoins",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.primary
                     )
@@ -3499,12 +3745,15 @@ private fun PulseChatMainHost() {
                     selected = false,
                     onClick = {
                         syncAccountBackupToCloud()
+                        auth.signOut()
                         scope.launch { drawerState.close() }
                         prefs.edit().putBoolean("signed_in", false).apply()
                         targetRoomId = ""
                         inspectedPeerProfile = null
                         isSignedIn = false
                         codeSent = false
+                        storedVerificationId = null
+                        verificationCode = ""
                     }
                 )
             }
@@ -3761,7 +4010,7 @@ private fun PulseChatMainHost() {
                             coins = userCoins,
                             avatarColorHex = avatarColorHex,
                             isCurrentUser = true,
-                            lastSeenLabel = if (showLastSeenToOthers) "online • Active account" else "last seen hidden",
+                            lastSeenLabel = if (showLastSeenToOthers) "online • Verified account" else "last seen hidden",
                             showPhoneToOthers = phoneVisibility != PhoneVisibilityMode.NOBODY,
                             showLastSeenToOthers = showLastSeenToOthers,
                             phoneVisibility = phoneVisibility,
@@ -3800,7 +4049,7 @@ private fun PulseChatMainHost() {
                                 saveUniqueUsername(
                                     db = db,
                                     uid = currentUserId,
-                                    phone = phoneNumber.trim(),
+                                    phone = normalizeE164Phone(phoneNumber),
                                     rawUsername = effectiveUsername,
                                     displayName = displayName,
                                     bio = bio,
@@ -3888,7 +4137,7 @@ private fun PulseChatMainHost() {
                                     recipientQuery = it
                                     dmStatusMessage = null
                                 },
-                                label = { Text("Type @username, name, or phone ID") },
+                                label = { Text("Type @username, name, or phone") },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth()
                             )
@@ -4385,9 +4634,12 @@ private fun PulseChatMainHost() {
                             OutlinedButton(
                                 onClick = {
                                     syncAccountBackupToCloud()
+                                    auth.signOut()
                                     prefs.edit().putBoolean("signed_in", false).apply()
                                     isSignedIn = false
                                     codeSent = false
+                                    storedVerificationId = null
+                                    verificationCode = ""
                                 },
                                 modifier = Modifier.fillMaxWidth()
                             ) {
