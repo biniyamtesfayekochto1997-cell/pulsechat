@@ -5117,3 +5117,135 @@ private fun PulseChatMainHost() {
         }
     }
 }
+package com.aistudio.pulsechat.kxmrcp
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+
+// በ MainActivity.kt ውስጥ ያለውን ነባር ኮድ ሳያጠፉ ከታች ያለውን ፍሰት ማካተት ይችላሉ
+@Composable
+fun EmailAuthGate(
+    onAuthenticated: () -> Unit
+) {
+    val authManager = remember { EmailAuthManager() }
+
+    // ቀደም ሲል የገባ ተጠቃሚ ካለ ወዲያው ወደ ዋናው ስክሪን ይለፋል
+    LaunchedEffect(Unit) {
+        if (authManager.currentUser() != null) {
+            onAuthenticated()
+        }
+    }
+
+    var email by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var isSignUpMode by remember { mutableStateOf(false) }
+    var isLoading by remember { mutableStateOf(false) }
+    var statusMessage by remember { mutableStateOf<String?>(null) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(20.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(
+            text = if (isSignUpMode) "PulseChat - አዲስ መለያ ይፍጠሩ" else "PulseChat - ይግቡ",
+            style = MaterialTheme.typography.headlineSmall
+        )
+
+        Spacer(modifier = Modifier.height(16.dp))
+
+        OutlinedTextField(
+            value = email,
+            onValueChange = { email = it },
+            label = { Text("Email") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        OutlinedTextField(
+            value = password,
+            onValueChange = { password = it },
+            label = { Text("Password (8+, A-Z, a-z, 0-9, symbol)") },
+            visualTransformation = PasswordVisualTransformation(),
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        Spacer(modifier = Modifier.height(16.dp))
+
+        Button(
+            onClick = {
+                isLoading = true
+                statusMessage = null
+                if (isSignUpMode) {
+                    authManager.signUpWithEmail(email, password) { success, msg ->
+                        isLoading = false
+                        statusMessage = msg
+                        if (success) onAuthenticated()
+                    }
+                } else {
+                    authManager.signInWithEmail(email, password) { success, msg ->
+                        isLoading = false
+                        statusMessage = msg
+                        if (success) onAuthenticated()
+                    }
+                }
+            },
+            enabled = !isLoading,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(
+                if (isLoading) "በመጠባበቅ ላይ..."
+                else if (isSignUpMode) "ይመዝገቡ"
+                else "ይግቡ"
+            )
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        TextButton(
+            onClick = {
+                isSignUpMode = !isSignUpMode
+                statusMessage = null
+            }
+        ) {
+            Text(
+                if (isSignUpMode) "አካውንት አለዎት? ይግቡ"
+                else "አዲስ አካውንት ይፍጠሩ"
+            )
+        }
+
+        TextButton(
+            onClick = {
+                isLoading = true
+                authManager.sendPasswordReset(email) { _, msg ->
+                    isLoading = false
+                    statusMessage = msg
+                }
+            },
+            enabled = !isLoading
+        ) {
+            Text("ፓስወርድ ረሱ? (Reset Link)")
+        }
+
+        statusMessage?.let { msg ->
+            Spacer(modifier = Modifier.height(12.dp))
+            Text(
+                text = msg,
+                color = MaterialTheme.colorScheme.primary
+            )
+        }
+    }
+}
