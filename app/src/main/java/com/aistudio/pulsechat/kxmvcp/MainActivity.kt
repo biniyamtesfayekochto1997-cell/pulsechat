@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -1797,6 +1798,7 @@ private fun EnhancedRoomMessagesView(
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .statusBarsPadding()
             .padding(horizontal = 10.dp, vertical = 8.dp)
     ) {
         Row(
@@ -4184,7 +4186,8 @@ private fun PulseChatMainHost(
                         modifier = Modifier
                             .fillMaxWidth()
                             .background(MaterialTheme.colorScheme.surface)
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                            .statusBarsPadding()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -5171,11 +5174,13 @@ private fun PulseChatMainHost(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .verticalScroll(rememberScrollState())
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 4.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -5202,6 +5207,17 @@ private fun PulseChatMainHost(
                                     )
                                 }
                             }
+
+                            OutlinedTextField(
+                                value = discoverQuery,
+                                onValueChange = { discoverQuery = it },
+                                placeholder = { Text("🔍  Search @username, group, channel or code..") },
+                                shape = RoundedCornerShape(16.dp),
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+
+                            Spacer(modifier = Modifier.height(2.dp))
 
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -5251,15 +5267,6 @@ private fun PulseChatMainHost(
                                     Text("+ Room", fontWeight = FontWeight.SemiBold, maxLines = 1)
                                 }
                             }
-
-                            OutlinedTextField(
-                                value = discoverQuery,
-                                onValueChange = { discoverQuery = it },
-                                placeholder = { Text("🔍  Search @username, group, channel or code..") },
-                                shape = RoundedCornerShape(16.dp),
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth()
-                            )
 
                             if (!roomStatusMessage.isNullOrBlank() || !dmStatusMessage.isNullOrBlank()) {
                                 Text(
