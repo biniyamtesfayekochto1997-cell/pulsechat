@@ -42,6 +42,7 @@ import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.NavigationDrawerItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -116,6 +117,29 @@ private enum class ChatRoomKind(val wireValue: String, val label: String, val ba
     }
 }
 
+private enum class PhoneVisibilityMode(val wireValue: String, val label: String) {
+    EVERYBODY("everybody", "Everybody"),
+    MY_CONTACTS("my_contacts", "My Contacts"),
+    NOBODY("nobody", "Nobody");
+
+    companion object {
+        fun fromWire(raw: String?): PhoneVisibilityMode {
+            return entries.firstOrNull { it.wireValue == raw?.trim()?.lowercase() } ?: EVERYBODY
+        }
+    }
+}
+
+private enum class PhoneFindabilityMode(val wireValue: String, val label: String) {
+    EVERYBODY("everybody", "Everybody"),
+    MY_CONTACTS("my_contacts", "My Contacts");
+
+    companion object {
+        fun fromWire(raw: String?): PhoneFindabilityMode {
+            return entries.firstOrNull { it.wireValue == raw?.trim()?.lowercase() } ?: EVERYBODY
+        }
+    }
+}
+
 private data class TelegramProfileInfo(
     val uid: String = "",
     val displayName: String,
@@ -127,7 +151,10 @@ private data class TelegramProfileInfo(
     val isCurrentUser: Boolean = false,
     val lastSeenLabel: String = "PulseChat member",
     val showPhoneToOthers: Boolean = true,
-    val showLastSeenToOthers: Boolean = true
+    val showLastSeenToOthers: Boolean = true,
+    val phoneVisibility: PhoneVisibilityMode = PhoneVisibilityMode.EVERYBODY,
+    val phoneFindability: PhoneFindabilityMode = PhoneFindabilityMode.EVERYBODY,
+    val alwaysAllowPhoneUsers: List<String> = emptyList()
 )
 
 private data class RoomSummaryMeta(
@@ -251,6 +278,52 @@ private fun normalizeUserKey(raw: String): String {
         .trim('_')
 }
 
+private fun generateSuggestedUsername(rawName: String, fallbackUid: String = ""): String {
+    val base = rawName.trim()
+        .lowercase()
+        .replace(Regex("[^a-z0-9_]+"), "_")
+        .trim('_')
+    val cleanBase = when {
+        base.length >= 3 -> base.take(18)
+        base.isNotEmpty() -> {
+            val suffix = normalizeUserKey(fallbackUid).takeLast(4).ifBlank { "user" }
+            "${base}_$suffix".take(18)
+        }
+        else -> {
+            val suffix = normalizeUserKey(fallbackUid).takeLast(6).ifBlank { "member" }
+            "pulse_$suffix".take(18)
+        }
+    }
+    return "@$cleanBase"
+}
+
+private fun formatPhoneForDisplay(rawPhone: String): String {
+    val trimmed = rawPhone.trim()
+    if (trimmed.isBlank()) return ""
+    return if (trimmed.startsWith("+")) trimmed else "+251$trimmed"
+}
+
+private fun canViewerSeePhone(
+    visibility: PhoneVisibilityMode,
+    alwaysAllowList: List<String>,
+    knownContactKeys: Set<String>,
+    viewerUid: String = "",
+    viewerUsername: String = ""
+): Boolean {
+    val viewerKeys = setOfNotNull(
+        normalizeUserKey(viewerUid).takeIf { it.isNotBlank() },
+        normalizeUserKey(viewerUsername).takeIf { it.isNotBlank() }
+    )
+    val allowedKeys = alwaysAllowList.mapNotNull { normalizeUserKey(it).takeIf { k -> k.isNotBlank() } }.toSet()
+    if (viewerKeys.any { allowedKeys.contains(it) }) return true
+
+    return when (visibility) {
+        PhoneVisibilityMode.EVERYBODY -> true
+        PhoneVisibilityMode.MY_CONTACTS -> viewerKeys.any { knownContactKeys.contains(it) }
+        PhoneVisibilityMode.NOBODY -> false
+    }
+}
+
 private fun resolveUserUidByQuery(
     db: FirebaseFirestore,
     rawQuery: String,
@@ -372,7 +445,9 @@ private fun saveUniqueUsername(
     displayName: String,
     bio: String,
     avatarColorHex: Long,
-    showPhoneToOthers: Boolean,
+    phoneVisibility: PhoneVisibilityMode,
+    phoneFindability: PhoneFindabilityMode,
+    alwaysAllowPhoneUsers: List<String>,
     showLastSeenToOthers: Boolean,
     onResult: (Boolean, String) -> Unit
 ) {
@@ -394,6 +469,7 @@ private fun saveUniqueUsername(
 
     val usernameRef = db.collection("usernames").document(cleanUsername)
     val userRef = db.collection("users").document(uid)
+    val cleanAllowList = alwaysAllowPhoneUsers.mapNotNull { normalizeUserKey(it).takeIf { k -> k.isNotBlank() } }.distinct()
 
     db.runTransaction { tx ->
         val existing = tx.get(usernameRef)
@@ -418,7 +494,10 @@ private fun saveUniqueUsername(
                 "username" to "@$cleanUsername",
                 "bio" to bio.trim(),
                 "avatarColorHex" to avatarColorHex,
-                "showPhoneToOthers" to showPhoneToOthers,
+                "phoneVisibility" to phoneVisibility.wireValue,
+                "phoneFindability" to phoneFindability.wireValue,
+                "alwaysAllowPhoneUsers" to cleanAllowList,
+                "showPhoneToOthers" to (phoneVisibility != PhoneVisibilityMode.NOBODY),
                 "showLastSeenToOthers" to showLastSeenToOthers,
                 "lastSeen" to FieldValue.serverTimestamp()
             ),
@@ -434,6 +513,7 @@ private fun saveUniqueUsername(
 private fun loadPeerProfileFromFirestore(
     db: FirebaseFirestore,
     rawQuery: String,
+    knownContactKeys: Set<String>,
     onLoaded: (TelegramProfileInfo) -> Unit
 ) {
     val trimmed = rawQuery.trim()
@@ -443,7 +523,7 @@ private fun loadPeerProfileFromFirestore(
         uid = cleanKey,
         displayName = trimmed.ifBlank { cleanKey },
         username = if (cleanKey.startsWith("@")) cleanKey else "@$cleanKey",
-        phoneNumber = if (cleanKey.all { it.isDigit() }) "+$cleanKey" else "",
+        phoneNumber = "",
         bio = "PulseChat Member",
         coins = null,
         avatarColorHex = 0xFF3B82F6,
@@ -457,15 +537,24 @@ private fun loadPeerProfileFromFirestore(
                 if (userDoc.exists()) {
                     val name = userDoc.getString("displayName").orEmpty().ifBlank { defaultName }
                     val uname = userDoc.getString("username").orEmpty().ifBlank { defaultUsername }
-                    val showPhone = userDoc.getBoolean("showPhoneToOthers") ?: true
+                    val visibility = PhoneVisibilityMode.fromWire(
+                        userDoc.getString("phoneVisibility")
+                            ?: if (userDoc.getBoolean("showPhoneToOthers") == false) "nobody" else "everybody"
+                    )
+                    val findability = PhoneFindabilityMode.fromWire(userDoc.getString("phoneFindability"))
+                    @Suppress("UNCHECKED_CAST")
+                    val allowList = (userDoc.get("alwaysAllowPhoneUsers") as? List<String>).orEmpty()
                     val showLastSeen = userDoc.getBoolean("showLastSeenToOthers") ?: true
                     val phoneRaw = userDoc.getString("phoneNumber").orEmpty()
-                    val formattedPhone = if (!showPhone) {
+                    val allowedToSee = canViewerSeePhone(
+                        visibility = visibility,
+                        alwaysAllowList = allowList,
+                        knownContactKeys = knownContactKeys
+                    )
+                    val formattedPhone = if (!allowedToSee) {
                         "Hidden by privacy"
-                    } else if (phoneRaw.isNotBlank() && !phoneRaw.startsWith("+")) {
-                        "+251$phoneRaw"
                     } else {
-                        phoneRaw
+                        formatPhoneForDisplay(phoneRaw)
                     }
                     val lastSeenText = if (!showLastSeen) {
                         "last seen hidden"
@@ -485,8 +574,11 @@ private fun loadPeerProfileFromFirestore(
                             avatarColorHex = colorHex,
                             isCurrentUser = false,
                             lastSeenLabel = lastSeenText,
-                            showPhoneToOthers = showPhone,
-                            showLastSeenToOthers = showLastSeen
+                            showPhoneToOthers = allowedToSee,
+                            showLastSeenToOthers = showLastSeen,
+                            phoneVisibility = visibility,
+                            phoneFindability = findability,
+                            alwaysAllowPhoneUsers = allowList
                         )
                     )
                 } else {
@@ -1713,7 +1805,11 @@ private fun TelegramStyleProfileScreen(
                     TelegramProfileRow(
                         label = "Phone",
                         value = profile.phoneNumber,
-                        subtitle = if (profile.phoneNumber == "Hidden by privacy") "Privacy" else "Mobile"
+                        subtitle = if (profile.phoneNumber == "Hidden by privacy") {
+                            "Privacy: ${profile.phoneVisibility.label}"
+                        } else {
+                            "Mobile • ${profile.phoneVisibility.label}"
+                        }
                     )
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
                 }
@@ -1811,7 +1907,7 @@ private fun TelegramStyleProfileScreen(
                     OutlinedTextField(
                         value = editableUsername,
                         onValueChange = onUsernameChange,
-                        label = { Text("Your @username") },
+                        label = { Text("Your @username (auto-suggested, editable)") },
                         placeholder = { Text("e.g. @yourname") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
@@ -2034,6 +2130,9 @@ private fun PulseChatMainHost() {
     var username by remember {
         mutableStateOf(prefs.getString("username", "") ?: "")
     }
+    var usernameManuallyEdited by remember {
+        mutableStateOf(!(prefs.getString("username", "").isNullOrBlank()))
+    }
     var bio by remember {
         mutableStateOf(prefs.getString("bio", "") ?: "")
     }
@@ -2092,12 +2191,58 @@ private fun PulseChatMainHost() {
         }
     }
 
+    var phoneVisibility by remember {
+        mutableStateOf(
+            PhoneVisibilityMode.fromWire(
+                prefs.getString("phone_visibility", null)
+                    ?: if (prefs.getBoolean("show_phone_to_others", true)) "everybody" else "nobody"
+            )
+        )
+    }
+    var phoneFindability by remember {
+        mutableStateOf(
+            PhoneFindabilityMode.fromWire(prefs.getString("phone_findability", "everybody"))
+        )
+    }
+    val alwaysAllowPhoneUsers = remember {
+        mutableStateListOf<String>().apply {
+            val savedAllow = prefs.getString("always_allow_phone_users", "") ?: ""
+            savedAllow.split(",").map { normalizeUserKey(it) }.filter { it.isNotBlank() }.distinct().forEach { add(it) }
+        }
+    }
+    var allowExceptionInput by remember { mutableStateOf("") }
+
+    fun persistPhonePrivacySettings() {
+        val cleanAllow = alwaysAllowPhoneUsers.mapNotNull { normalizeUserKey(it).takeIf { k -> k.isNotBlank() } }.distinct()
+        alwaysAllowPhoneUsers.clear()
+        alwaysAllowPhoneUsers.addAll(cleanAllow)
+        prefs.edit()
+            .putString("phone_visibility", phoneVisibility.wireValue)
+            .putString("phone_findability", phoneFindability.wireValue)
+            .putString("always_allow_phone_users", cleanAllow.joinToString(","))
+            .putBoolean("show_phone_to_others", phoneVisibility != PhoneVisibilityMode.NOBODY)
+            .apply()
+        if (currentUserId.isNotBlank() && currentUserId != "user_local") {
+            db.collection("users").document(currentUserId)
+                .set(
+                    mapOf(
+                        "phoneVisibility" to phoneVisibility.wireValue,
+                        "phoneFindability" to phoneFindability.wireValue,
+                        "alwaysAllowPhoneUsers" to cleanAllow,
+                        "showPhoneToOthers" to (phoneVisibility != PhoneVisibilityMode.NOBODY)
+                    ),
+                    SetOptions.merge()
+                )
+        }
+    }
+
     fun syncAccountBackupToCloud() {
         if (currentUserId.isBlank() || currentUserId == "user_local") return
         val cleanRooms = rooms.map { it.trim() }.filter { it.isNotBlank() }.distinct()
         val cleanPinned = pinnedRooms.map { it.trim() }.filter { it.isNotBlank() }.distinct()
         val cleanMuted = mutedRooms.map { it.trim() }.filter { it.isNotBlank() }.distinct()
         val cleanBlocked = blockedUsers.map { normalizeUserKey(it) }.filter { it.isNotBlank() }.distinct()
+        val cleanAllow = alwaysAllowPhoneUsers.mapNotNull { normalizeUserKey(it).takeIf { k -> k.isNotBlank() } }.distinct()
         db.collection("users").document(currentUserId)
             .set(
                 mapOf(
@@ -2111,6 +2256,9 @@ private fun PulseChatMainHost() {
                     "pinnedRooms" to cleanPinned,
                     "mutedRooms" to cleanMuted,
                     "blockedUsers" to cleanBlocked,
+                    "phoneVisibility" to phoneVisibility.wireValue,
+                    "phoneFindability" to phoneFindability.wireValue,
+                    "alwaysAllowPhoneUsers" to cleanAllow,
                     "lastSeen" to FieldValue.serverTimestamp()
                 ),
                 SetOptions.merge()
@@ -2158,9 +2306,6 @@ private fun PulseChatMainHost() {
         mutableStateOf(prefs.getString("auto_delete_mode", "OFF") ?: "OFF")
     }
 
-    var showPhoneToOthers by remember {
-        mutableStateOf(prefs.getBoolean("show_phone_to_others", true))
-    }
     var showLastSeenToOthers by remember {
         mutableStateOf(prefs.getBoolean("show_last_seen_to_others", true))
     }
@@ -2175,6 +2320,27 @@ private fun PulseChatMainHost() {
 
     val roomMetaMap = remember { mutableStateMapOf<String, RoomSummaryMeta>() }
     val directoryProfiles = remember { mutableStateListOf<TelegramProfileInfo>() }
+
+    val knownContactKeys = remember(rooms.toList(), directoryProfiles.toList()) {
+        val keys = mutableSetOf<String>()
+        rooms.forEach { r ->
+            val partner = extractDmPartnerUid(r, currentUserId)
+            if (!partner.isNullOrBlank()) {
+                val norm = normalizeUserKey(partner)
+                if (norm.isNotBlank()) {
+                    keys.add(norm)
+                    keys.add(norm.removePrefix("251"))
+                }
+            }
+        }
+        directoryProfiles.forEach { p ->
+            val uKey = normalizeUserKey(p.uid)
+            val nKey = normalizeUserKey(p.username)
+            if (uKey.isNotBlank()) keys.add(uKey)
+            if (nKey.isNotBlank()) keys.add(nKey)
+        }
+        keys
+    }
 
     val activeSenderName = displayName.trim().ifBlank {
         username.trim().removePrefix("@").ifBlank { "User" }
@@ -2297,6 +2463,7 @@ private fun PulseChatMainHost() {
                         }
                         if (remoteUser.isNotBlank()) {
                             username = remoteUser
+                            usernameManuallyEdited = true
                             prefs.edit().putString("username", remoteUser).apply()
                         }
                         if (remoteBio.isNotBlank()) {
@@ -2306,6 +2473,25 @@ private fun PulseChatMainHost() {
                         if (remoteColor != null) {
                             avatarColorHex = remoteColor
                             prefs.edit().putLong("avatar_color_hex", remoteColor).apply()
+                        }
+
+                        val remoteVisibility = doc.getString("phoneVisibility")
+                        if (!remoteVisibility.isNullOrBlank()) {
+                            phoneVisibility = PhoneVisibilityMode.fromWire(remoteVisibility)
+                            prefs.edit().putString("phone_visibility", phoneVisibility.wireValue).apply()
+                        }
+                        val remoteFindability = doc.getString("phoneFindability")
+                        if (!remoteFindability.isNullOrBlank()) {
+                            phoneFindability = PhoneFindabilityMode.fromWire(remoteFindability)
+                            prefs.edit().putString("phone_findability", phoneFindability.wireValue).apply()
+                        }
+                        @Suppress("UNCHECKED_CAST")
+                        val cloudAllow = (doc.get("alwaysAllowPhoneUsers") as? List<String>).orEmpty()
+                        if (cloudAllow.isNotEmpty()) {
+                            cloudAllow.mapNotNull { normalizeUserKey(it).takeIf { k -> k.isNotBlank() } }.distinct().forEach { a ->
+                                if (!alwaysAllowPhoneUsers.contains(a)) alwaysAllowPhoneUsers.add(a)
+                            }
+                            prefs.edit().putString("always_allow_phone_users", alwaysAllowPhoneUsers.distinct().joinToString(",")).apply()
                         }
 
                         @Suppress("UNCHECKED_CAST")
@@ -2362,7 +2548,10 @@ private fun PulseChatMainHost() {
                         .set(
                             mapOf(
                                 "lastSeen" to FieldValue.serverTimestamp(),
-                                "showPhoneToOthers" to showPhoneToOthers,
+                                "phoneVisibility" to phoneVisibility.wireValue,
+                                "phoneFindability" to phoneFindability.wireValue,
+                                "alwaysAllowPhoneUsers" to alwaysAllowPhoneUsers.distinct(),
+                                "showPhoneToOthers" to (phoneVisibility != PhoneVisibilityMode.NOBODY),
                                 "showLastSeenToOthers" to showLastSeenToOthers
                             ),
                             SetOptions.merge()
@@ -2388,15 +2577,24 @@ private fun PulseChatMainHost() {
                         val uName = doc.getString("username").orEmpty()
                         val dName = doc.getString("displayName").orEmpty()
                             .ifBlank { uName.removePrefix("@").ifBlank { uid } }
-                        val showPhone = doc.getBoolean("showPhoneToOthers") ?: true
+                        val visibility = PhoneVisibilityMode.fromWire(
+                            doc.getString("phoneVisibility")
+                                ?: if (doc.getBoolean("showPhoneToOthers") == false) "nobody" else "everybody"
+                        )
+                        val findability = PhoneFindabilityMode.fromWire(doc.getString("phoneFindability"))
+                        @Suppress("UNCHECKED_CAST")
+                        val allowList = (doc.get("alwaysAllowPhoneUsers") as? List<String>).orEmpty()
                         val showLastSeen = doc.getBoolean("showLastSeenToOthers") ?: true
                         val phoneRaw = doc.getString("phoneNumber").orEmpty()
-                        val formattedPhone = if (!showPhone) {
+                        val canSeePhone = canViewerSeePhone(
+                            visibility = visibility,
+                            alwaysAllowList = allowList,
+                            knownContactKeys = knownContactKeys
+                        )
+                        val formattedPhone = if (!canSeePhone) {
                             "Hidden by privacy"
-                        } else if (phoneRaw.isNotBlank() && !phoneRaw.startsWith("+")) {
-                            "+251$phoneRaw"
                         } else {
-                            phoneRaw
+                            formatPhoneForDisplay(phoneRaw)
                         }
                         val lastSeenText = if (!showLastSeen) {
                             "last seen hidden"
@@ -2415,8 +2613,11 @@ private fun PulseChatMainHost() {
                             avatarColorHex = colorHex,
                             isCurrentUser = false,
                             lastSeenLabel = lastSeenText,
-                            showPhoneToOthers = showPhone,
-                            showLastSeenToOthers = showLastSeen
+                            showPhoneToOthers = canSeePhone,
+                            showLastSeenToOthers = showLastSeen,
+                            phoneVisibility = visibility,
+                            phoneFindability = findability,
+                            alwaysAllowPhoneUsers = allowList
                         )
                     }
                     directoryProfiles.clear()
@@ -3362,7 +3563,7 @@ private fun PulseChatMainHost() {
                                 text = when (activeScreen) {
                                     "profile" -> inspectedPeerProfile?.displayName ?: "Profile"
                                     "contacts" -> "Search by @username"
-                                    "settings" -> "Privacy & Security"
+                                    "settings" -> "Phone Number & Privacy"
                                     else -> "PulseChat"
                                 },
                                 style = MaterialTheme.typography.titleMedium,
@@ -3555,14 +3756,17 @@ private fun PulseChatMainHost() {
                             uid = currentUserId,
                             displayName = displayName,
                             username = username,
-                            phoneNumber = if (phoneNumber.isNotBlank()) "+251${phoneNumber.trim()}" else "",
+                            phoneNumber = formatPhoneForDisplay(phoneNumber),
                             bio = bio,
                             coins = userCoins,
                             avatarColorHex = avatarColorHex,
                             isCurrentUser = true,
                             lastSeenLabel = if (showLastSeenToOthers) "online • Active account" else "last seen hidden",
-                            showPhoneToOthers = showPhoneToOthers,
-                            showLastSeenToOthers = showLastSeenToOthers
+                            showPhoneToOthers = phoneVisibility != PhoneVisibilityMode.NOBODY,
+                            showLastSeenToOthers = showLastSeenToOthers,
+                            phoneVisibility = phoneVisibility,
+                            phoneFindability = phoneFindability,
+                            alwaysAllowPhoneUsers = alwaysAllowPhoneUsers.toList()
                         )
                         TelegramStyleProfileScreen(
                             profile = activeProfile,
@@ -3571,12 +3775,16 @@ private fun PulseChatMainHost() {
                             editableBio = bio,
                             editableAvatarColorHex = avatarColorHex,
                             statusMessage = profileStatusMessage,
-                            onDisplayNameChange = {
-                                displayName = it
+                            onDisplayNameChange = { typedName ->
+                                displayName = typedName
                                 profileStatusMessage = null
+                                if (!usernameManuallyEdited && typedName.trim().isNotEmpty()) {
+                                    username = generateSuggestedUsername(typedName, currentUserId)
+                                }
                             },
-                            onUsernameChange = {
-                                username = it
+                            onUsernameChange = { typedUsername ->
+                                username = typedUsername
+                                usernameManuallyEdited = true
                                 profileStatusMessage = null
                             },
                             onBioChange = { bio = it },
@@ -3586,20 +3794,25 @@ private fun PulseChatMainHost() {
                                 syncAccountBackupToCloud()
                             },
                             onSaveSelfProfile = {
+                                val effectiveUsername = username.trim().ifBlank {
+                                    generateSuggestedUsername(displayName, currentUserId)
+                                }
                                 saveUniqueUsername(
                                     db = db,
                                     uid = currentUserId,
                                     phone = phoneNumber.trim(),
-                                    rawUsername = username,
+                                    rawUsername = effectiveUsername,
                                     displayName = displayName,
                                     bio = bio,
                                     avatarColorHex = avatarColorHex,
-                                    showPhoneToOthers = showPhoneToOthers,
+                                    phoneVisibility = phoneVisibility,
+                                    phoneFindability = phoneFindability,
+                                    alwaysAllowPhoneUsers = alwaysAllowPhoneUsers.toList(),
                                     showLastSeenToOthers = showLastSeenToOthers
                                 ) { ok, msg ->
                                     if (ok) {
                                         val cleanName = displayName.trim()
-                                        val rawUser = username.trim()
+                                        val rawUser = effectiveUsername.trim()
                                             .removePrefix("@")
                                             .lowercase()
                                             .replace(Regex("[^a-z0-9_]"), "")
@@ -3607,6 +3820,7 @@ private fun PulseChatMainHost() {
                                         val cleanBio = bio.trim()
                                         displayName = cleanName
                                         username = cleanUser
+                                        usernameManuallyEdited = true
                                         bio = cleanBio
                                         profileStatusMessage = msg
                                         prefs.edit()
@@ -3637,9 +3851,24 @@ private fun PulseChatMainHost() {
                             emptyList()
                         } else {
                             directoryProfiles.filter { p ->
-                                p.username.lowercase().removePrefix("@").contains(qLower) ||
-                                    p.displayName.lowercase().contains(qLower) ||
-                                    p.uid.lowercase().contains(qLower)
+                                val matchesUsername = p.username.lowercase().removePrefix("@").contains(qLower)
+                                val matchesName = p.displayName.lowercase().contains(qLower)
+                                val matchesUid = p.uid.lowercase().contains(qLower)
+                                val phoneDigits = p.phoneNumber.filter { it.isDigit() }
+                                val matchesPhone = if (qLower.all { it.isDigit() } && phoneDigits.isNotEmpty()) {
+                                    when (p.phoneFindability) {
+                                        PhoneFindabilityMode.EVERYBODY -> phoneDigits.contains(qLower)
+                                        PhoneFindabilityMode.MY_CONTACTS -> {
+                                            val key = normalizeUserKey(p.uid)
+                                            phoneDigits.contains(qLower) &&
+                                                (knownContactKeys.contains(key) ||
+                                                    p.alwaysAllowPhoneUsers.any { normalizeUserKey(it) == normalizeUserKey(currentUserId) })
+                                        }
+                                    }
+                                } else {
+                                    false
+                                }
+                                matchesUsername || matchesName || matchesUid || matchesPhone
                             }
                         }
                         Column(
@@ -3676,7 +3905,7 @@ private fun PulseChatMainHost() {
                                 }
                                 OutlinedButton(
                                     onClick = {
-                                        loadPeerProfileFromFirestore(db, recipientQuery) { loaded ->
+                                        loadPeerProfileFromFirestore(db, recipientQuery, knownContactKeys) { loaded ->
                                             inspectedPeerProfile = loaded
                                             profileStatusMessage = null
                                             activeScreen = "profile"
@@ -3753,7 +3982,174 @@ private fun PulseChatMainHost() {
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             Text(
-                                text = "Security",
+                                text = "Phone Number",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Card(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(14.dp),
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = "Who can see my phone number?",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    PhoneVisibilityMode.entries.forEach { mode ->
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .clickable {
+                                                    phoneVisibility = mode
+                                                    persistPhonePrivacySettings()
+                                                    privacyNotice = "Phone visibility: ${mode.label}"
+                                                }
+                                                .padding(vertical = 4.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(mode.label, style = MaterialTheme.typography.bodyMedium)
+                                            RadioButton(
+                                                selected = phoneVisibility == mode,
+                                                onClick = {
+                                                    phoneVisibility = mode
+                                                    persistPhonePrivacySettings()
+                                                    privacyNotice = "Phone visibility: ${mode.label}"
+                                                }
+                                            )
+                                        }
+                                    }
+
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
+
+                                    Text(
+                                        text = "Who can find me by my number?",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    PhoneFindabilityMode.entries.forEach { findMode ->
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .clickable {
+                                                    phoneFindability = findMode
+                                                    persistPhonePrivacySettings()
+                                                    privacyNotice = "Find by number: ${findMode.label}"
+                                                }
+                                                .padding(vertical = 4.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(findMode.label, style = MaterialTheme.typography.bodyMedium)
+                                            RadioButton(
+                                                selected = phoneFindability == findMode,
+                                                onClick = {
+                                                    phoneFindability = findMode
+                                                    persistPhonePrivacySettings()
+                                                    privacyNotice = "Find by number: ${findMode.label}"
+                                                }
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = "Users who add your number to their contacts will see it on PulseChat according to your settings above.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
+
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "Add exceptions",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            Text(
+                                                text = "Always Allow",
+                                                style = MaterialTheme.typography.bodyLarge,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
+                                        Text(
+                                            text = "${alwaysAllowPhoneUsers.size} users",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        OutlinedTextField(
+                                            value = allowExceptionInput,
+                                            onValueChange = { allowExceptionInput = it },
+                                            placeholder = { Text("@username or user ID") },
+                                            singleLine = true,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Button(
+                                            onClick = {
+                                                val norm = normalizeUserKey(allowExceptionInput)
+                                                if (norm.isNotBlank() && !alwaysAllowPhoneUsers.contains(norm)) {
+                                                    alwaysAllowPhoneUsers.add(norm)
+                                                    persistPhonePrivacySettings()
+                                                    allowExceptionInput = ""
+                                                    privacyNotice = "Always Allow added @$norm"
+                                                }
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 12.dp)
+                                        ) {
+                                            Text("Add Users")
+                                        }
+                                    }
+                                    alwaysAllowPhoneUsers.forEach { allowedKey ->
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = if (allowedKey.all { it.isDigit() }) allowedKey else "@$allowedKey",
+                                                style = MaterialTheme.typography.bodyMedium
+                                            )
+                                            TextButton(
+                                                onClick = {
+                                                    alwaysAllowPhoneUsers.remove(allowedKey)
+                                                    persistPhonePrivacySettings()
+                                                    privacyNotice = "Removed $allowedKey from Always Allow"
+                                                }
+                                            ) {
+                                                Text("Remove", color = MaterialTheme.colorScheme.error)
+                                            }
+                                        }
+                                    }
+                                    Text(
+                                        text = "You can add users as exceptions that will override the phone visibility settings above.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+
+                            Text(
+                                text = "Security & Chat Privacy",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.primary
@@ -3928,52 +4324,6 @@ private fun PulseChatMainHost() {
                                             }
                                         }
                                     }
-                                }
-                            }
-
-                            Text(
-                                text = "Privacy",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                            Card(
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(14.dp),
-                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-                            ) {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(14.dp),
-                                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text("Phone Number", fontWeight = FontWeight.SemiBold)
-                                            Text(
-                                                text = if (showPhoneToOthers) "Everybody" else "Nobody",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.primary
-                                            )
-                                        }
-                                        Switch(
-                                            checked = showPhoneToOthers,
-                                            onCheckedChange = { visible ->
-                                                showPhoneToOthers = visible
-                                                prefs.edit().putBoolean("show_phone_to_others", visible).apply()
-                                                if (currentUserId != "user_local") {
-                                                    db.collection("users").document(currentUserId)
-                                                        .set(mapOf("showPhoneToOthers" to visible), SetOptions.merge())
-                                                }
-                                                privacyNotice = if (visible) "Phone number visible to Everybody" else "Phone number hidden (Nobody)"
-                                            }
-                                        )
-                                    }
 
                                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
 
@@ -4009,8 +4359,6 @@ private fun PulseChatMainHost() {
                                             }
                                         )
                                     }
-
-                                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
 
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
@@ -4078,9 +4426,24 @@ private fun PulseChatMainHost() {
                             emptyList()
                         } else {
                             directoryProfiles.filter { p ->
-                                p.displayName.lowercase().contains(filterLower) ||
-                                    p.username.lowercase().removePrefix("@").contains(filterLower) ||
-                                    p.uid.lowercase().contains(filterLower)
+                                val matchesUsername = p.username.lowercase().removePrefix("@").contains(filterLower)
+                                val matchesName = p.displayName.lowercase().contains(filterLower)
+                                val matchesUid = p.uid.lowercase().contains(filterLower)
+                                val phoneDigits = p.phoneNumber.filter { it.isDigit() }
+                                val matchesPhone = if (filterLower.all { it.isDigit() } && phoneDigits.isNotEmpty()) {
+                                    when (p.phoneFindability) {
+                                        PhoneFindabilityMode.EVERYBODY -> phoneDigits.contains(filterLower)
+                                        PhoneFindabilityMode.MY_CONTACTS -> {
+                                            val key = normalizeUserKey(p.uid)
+                                            phoneDigits.contains(filterLower) &&
+                                                (knownContactKeys.contains(key) ||
+                                                    p.alwaysAllowPhoneUsers.any { normalizeUserKey(it) == normalizeUserKey(currentUserId) })
+                                        }
+                                    }
+                                } else {
+                                    false
+                                }
+                                matchesUsername || matchesName || matchesUid || matchesPhone
                             }
                         }
 
