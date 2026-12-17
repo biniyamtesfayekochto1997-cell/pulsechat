@@ -2072,6 +2072,51 @@ private fun PulseChatMainHost() {
         }
     }
 
+    val rooms = remember {
+        mutableStateListOf<String>().apply {
+            val saved = prefs.getString("saved_rooms", "") ?: ""
+            if (saved.isNotBlank()) {
+                saved.split(",")
+                    .map { it.trim() }
+                    .filter { it.isNotBlank() }
+                    .distinct()
+                    .forEach { if (!contains(it)) add(it) }
+            }
+        }
+    }
+
+    val blockedUsers = remember {
+        mutableStateListOf<String>().apply {
+            val savedBlocked = prefs.getString("blocked_users", "") ?: ""
+            savedBlocked.split(",").map { normalizeUserKey(it) }.filter { it.isNotBlank() }.distinct().forEach { add(it) }
+        }
+    }
+
+    fun syncAccountBackupToCloud() {
+        if (currentUserId.isBlank() || currentUserId == "user_local") return
+        val cleanRooms = rooms.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+        val cleanPinned = pinnedRooms.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+        val cleanMuted = mutedRooms.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+        val cleanBlocked = blockedUsers.map { normalizeUserKey(it) }.filter { it.isNotBlank() }.distinct()
+        db.collection("users").document(currentUserId)
+            .set(
+                mapOf(
+                    "uid" to currentUserId,
+                    "phoneNumber" to phoneNumber.trim(),
+                    "displayName" to displayName.trim(),
+                    "username" to username.trim(),
+                    "bio" to bio.trim(),
+                    "avatarColorHex" to avatarColorHex,
+                    "savedRooms" to cleanRooms,
+                    "pinnedRooms" to cleanPinned,
+                    "mutedRooms" to cleanMuted,
+                    "blockedUsers" to cleanBlocked,
+                    "lastSeen" to FieldValue.serverTimestamp()
+                ),
+                SetOptions.merge()
+            )
+    }
+
     fun toggleMuteRoom(rId: String) {
         if (rId.isBlank()) return
         if (mutedRooms.contains(rId)) {
@@ -2080,6 +2125,7 @@ private fun PulseChatMainHost() {
             mutedRooms.add(rId)
         }
         prefs.edit().putString("muted_rooms", mutedRooms.distinct().joinToString(",")).apply()
+        syncAccountBackupToCloud()
     }
 
     fun togglePinRoom(rId: String) {
@@ -2090,6 +2136,7 @@ private fun PulseChatMainHost() {
             pinnedRooms.add(0, rId)
         }
         prefs.edit().putString("pinned_rooms", pinnedRooms.distinct().joinToString(",")).apply()
+        syncAccountBackupToCloud()
     }
 
     var passcodeEnabled by remember {
@@ -2104,12 +2151,6 @@ private fun PulseChatMainHost() {
     var passcodeInput by remember { mutableStateOf("") }
     var passcodeError by remember { mutableStateOf<String?>(null) }
 
-    val blockedUsers = remember {
-        mutableStateListOf<String>().apply {
-            val savedBlocked = prefs.getString("blocked_users", "") ?: ""
-            savedBlocked.split(",").map { normalizeUserKey(it) }.filter { it.isNotBlank() }.distinct().forEach { add(it) }
-        }
-    }
     var blockInput by remember { mutableStateOf("") }
     var privacyNotice by remember { mutableStateOf<String?>(null) }
 
@@ -2139,19 +2180,6 @@ private fun PulseChatMainHost() {
         username.trim().removePrefix("@").ifBlank { "User" }
     }
 
-    val rooms = remember {
-        mutableStateListOf<String>().apply {
-            val saved = prefs.getString("saved_rooms", "") ?: ""
-            if (saved.isNotBlank()) {
-                saved.split(",")
-                    .map { it.trim() }
-                    .filter { it.isNotBlank() }
-                    .distinct()
-                    .forEach { if (!contains(it)) add(it) }
-            }
-        }
-    }
-
     val messagesByRoom = remember { mutableStateMapOf<String, MutableList<RoomMessage>>() }
 
     fun persistRoomsList() {
@@ -2159,6 +2187,7 @@ private fun PulseChatMainHost() {
         rooms.clear()
         rooms.addAll(cleanUnique)
         prefs.edit().putString("saved_rooms", cleanUnique.joinToString(",")).apply()
+        syncAccountBackupToCloud()
     }
 
     fun removeRoomFromList(roomIdToRemove: String) {
@@ -2200,6 +2229,7 @@ private fun PulseChatMainHost() {
         blockedUsers.clear()
         blockedUsers.addAll(clean)
         prefs.edit().putString("blocked_users", clean.joinToString(",")).apply()
+        syncAccountBackupToCloud()
     }
 
     fun isTargetBlocked(rawIdOrUsername: String): Boolean {
@@ -2254,27 +2284,6 @@ private fun PulseChatMainHost() {
 
     LaunchedEffect(isSignedIn, currentUserId) {
         if (isSignedIn && currentUserId != "user_local") {
-            if (!rooms.contains(GENERAL_PULSE_ROOM_ID)) {
-                rooms.add(0, GENERAL_PULSE_ROOM_ID)
-                persistRoomsList()
-            }
-            ensureGeneralPulseRoom(db, currentUserId) {
-                val prev = roomMetaMap[GENERAL_PULSE_ROOM_ID] ?: RoomSummaryMeta()
-                roomMetaMap[GENERAL_PULSE_ROOM_ID] = prev.copy(
-                    roomTitle = "General Pulse",
-                    roomKind = ChatRoomKind.GROUP,
-                    lastText = prev.lastText.ifBlank { GENERAL_PULSE_WELCOME }
-                )
-            }
-            db.collection("users").document(currentUserId)
-                .set(
-                    mapOf(
-                        "lastSeen" to FieldValue.serverTimestamp(),
-                        "showPhoneToOthers" to showPhoneToOthers,
-                        "showLastSeenToOthers" to showLastSeenToOthers
-                    ),
-                    SetOptions.merge()
-                )
             db.collection("users").document(currentUserId).get()
                 .addOnSuccessListener { doc ->
                     if (doc.exists()) {
@@ -2282,15 +2291,15 @@ private fun PulseChatMainHost() {
                         val remoteUser = doc.getString("username").orEmpty()
                         val remoteBio = doc.getString("bio").orEmpty()
                         val remoteColor = doc.getLong("avatarColorHex")
-                        if (remoteName.isNotBlank() && displayName.isBlank()) {
+                        if (remoteName.isNotBlank()) {
                             displayName = remoteName
                             prefs.edit().putString("display_name", remoteName).apply()
                         }
-                        if (remoteUser.isNotBlank() && username.isBlank()) {
+                        if (remoteUser.isNotBlank()) {
                             username = remoteUser
                             prefs.edit().putString("username", remoteUser).apply()
                         }
-                        if (remoteBio.isNotBlank() && bio.isBlank()) {
+                        if (remoteBio.isNotBlank()) {
                             bio = remoteBio
                             prefs.edit().putString("bio", remoteBio).apply()
                         }
@@ -2298,7 +2307,67 @@ private fun PulseChatMainHost() {
                             avatarColorHex = remoteColor
                             prefs.edit().putLong("avatar_color_hex", remoteColor).apply()
                         }
+
+                        @Suppress("UNCHECKED_CAST")
+                        val cloudRooms = (doc.get("savedRooms") as? List<String>).orEmpty()
+                        if (cloudRooms.isNotEmpty()) {
+                            cloudRooms.map { it.trim() }.filter { it.isNotBlank() }.distinct().forEach { r ->
+                                if (!rooms.contains(r)) rooms.add(r)
+                            }
+                            prefs.edit().putString("saved_rooms", rooms.distinct().joinToString(",")).apply()
+                        }
+
+                        @Suppress("UNCHECKED_CAST")
+                        val cloudPinned = (doc.get("pinnedRooms") as? List<String>).orEmpty()
+                        if (cloudPinned.isNotEmpty()) {
+                            cloudPinned.map { it.trim() }.filter { it.isNotBlank() }.distinct().forEach { p ->
+                                if (!pinnedRooms.contains(p)) pinnedRooms.add(p)
+                            }
+                            prefs.edit().putString("pinned_rooms", pinnedRooms.distinct().joinToString(",")).apply()
+                        }
+
+                        @Suppress("UNCHECKED_CAST")
+                        val cloudMuted = (doc.get("mutedRooms") as? List<String>).orEmpty()
+                        if (cloudMuted.isNotEmpty()) {
+                            cloudMuted.map { it.trim() }.filter { it.isNotBlank() }.distinct().forEach { m ->
+                                if (!mutedRooms.contains(m)) mutedRooms.add(m)
+                            }
+                            prefs.edit().putString("muted_rooms", mutedRooms.distinct().joinToString(",")).apply()
+                        }
+
+                        @Suppress("UNCHECKED_CAST")
+                        val cloudBlocked = (doc.get("blockedUsers") as? List<String>).orEmpty()
+                        if (cloudBlocked.isNotEmpty()) {
+                            cloudBlocked.map { normalizeUserKey(it) }.filter { it.isNotBlank() }.distinct().forEach { b ->
+                                if (!blockedUsers.contains(b)) blockedUsers.add(b)
+                            }
+                            prefs.edit().putString("blocked_users", blockedUsers.distinct().joinToString(",")).apply()
+                        }
                     }
+
+                    if (!rooms.contains(GENERAL_PULSE_ROOM_ID)) {
+                        rooms.add(0, GENERAL_PULSE_ROOM_ID)
+                        prefs.edit().putString("saved_rooms", rooms.distinct().joinToString(",")).apply()
+                    }
+                    ensureGeneralPulseRoom(db, currentUserId) {
+                        val prev = roomMetaMap[GENERAL_PULSE_ROOM_ID] ?: RoomSummaryMeta()
+                        roomMetaMap[GENERAL_PULSE_ROOM_ID] = prev.copy(
+                            roomTitle = "General Pulse",
+                            roomKind = ChatRoomKind.GROUP,
+                            lastText = prev.lastText.ifBlank { GENERAL_PULSE_WELCOME }
+                        )
+                    }
+
+                    db.collection("users").document(currentUserId)
+                        .set(
+                            mapOf(
+                                "lastSeen" to FieldValue.serverTimestamp(),
+                                "showPhoneToOthers" to showPhoneToOthers,
+                                "showLastSeenToOthers" to showLastSeenToOthers
+                            ),
+                            SetOptions.merge()
+                        )
+
                     if (displayName.isBlank() || username.isBlank()) {
                         activeScreen = "profile"
                     }
@@ -3061,8 +3130,14 @@ private fun PulseChatMainHost() {
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text(
-                    text = "PulseChat Sign In",
+                    text = "PulseChat Sign In & Restore",
                     style = MaterialTheme.typography.headlineSmall
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "Enter your phone number to sign in or restore your account",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Spacer(modifier = Modifier.height(12.dp))
 
@@ -3121,13 +3196,7 @@ private fun PulseChatMainHost() {
                                     prefs.edit()
                                         .putBoolean("signed_in", true)
                                         .putString("phone_number", cleanPhone)
-                                        .remove("display_name")
-                                        .remove("username")
-                                        .remove("bio")
                                         .apply()
-                                    displayName = ""
-                                    username = ""
-                                    bio = ""
                                     isSignedIn = true
                                     authError = null
                                 } else {
@@ -3135,7 +3204,7 @@ private fun PulseChatMainHost() {
                                 }
                             }
                         ) {
-                            Text("Verify & Continue")
+                            Text("Verify & Restore")
                         }
                     }
                 }
@@ -3171,7 +3240,7 @@ private fun PulseChatMainHost() {
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = "Firestore Sync • Coins: $userCoins",
+                        text = "Cloud Backup Active • Coins: $userCoins",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.primary
                     )
@@ -3197,7 +3266,7 @@ private fun PulseChatMainHost() {
                     }
                 )
                 NavigationDrawerItem(
-                    label = { Text("Contacts") },
+                    label = { Text("Search & Contacts") },
                     selected = activeScreen == "contacts",
                     onClick = {
                         targetRoomId = ""
@@ -3228,6 +3297,7 @@ private fun PulseChatMainHost() {
                     },
                     selected = false,
                     onClick = {
+                        syncAccountBackupToCloud()
                         scope.launch { drawerState.close() }
                         prefs.edit().putBoolean("signed_in", false).apply()
                         targetRoomId = ""
@@ -3291,7 +3361,7 @@ private fun PulseChatMainHost() {
                             Text(
                                 text = when (activeScreen) {
                                     "profile" -> inspectedPeerProfile?.displayName ?: "Profile"
-                                    "contacts" -> "Contacts"
+                                    "contacts" -> "Search by @username"
                                     "settings" -> "Privacy & Security"
                                     else -> "PulseChat"
                                 },
@@ -3513,6 +3583,7 @@ private fun PulseChatMainHost() {
                             onAvatarColorChange = { pickedHex ->
                                 avatarColorHex = pickedHex
                                 prefs.edit().putLong("avatar_color_hex", pickedHex).apply()
+                                syncAccountBackupToCloud()
                             },
                             onSaveSelfProfile = {
                                 saveUniqueUsername(
@@ -3544,6 +3615,7 @@ private fun PulseChatMainHost() {
                                             .putString("bio", cleanBio)
                                             .putLong("avatar_color_hex", avatarColorHex)
                                             .apply()
+                                        syncAccountBackupToCloud()
                                     } else {
                                         profileStatusMessage = msg
                                     }
@@ -3560,14 +3632,25 @@ private fun PulseChatMainHost() {
                     }
 
                     activeScreen == "contacts" -> {
+                        val qLower = recipientQuery.trim().lowercase().removePrefix("@")
+                        val matchingPeople = if (qLower.isBlank()) {
+                            emptyList()
+                        } else {
+                            directoryProfiles.filter { p ->
+                                p.username.lowercase().removePrefix("@").contains(qLower) ||
+                                    p.displayName.lowercase().contains(qLower) ||
+                                    p.uid.lowercase().contains(qLower)
+                            }
+                        }
                         Column(
                             modifier = Modifier
                                 .fillMaxSize()
+                                .verticalScroll(rememberScrollState())
                                 .padding(16.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             Text(
-                                text = "Contacts",
+                                text = "Find User by @username",
                                 style = MaterialTheme.typography.headlineSmall
                             )
                             OutlinedTextField(
@@ -3576,7 +3659,7 @@ private fun PulseChatMainHost() {
                                     recipientQuery = it
                                     dmStatusMessage = null
                                 },
-                                label = { Text("Friend @username or phone ID") },
+                                label = { Text("Type @username, name, or phone ID") },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth()
                             )
@@ -3591,18 +3674,17 @@ private fun PulseChatMainHost() {
                                 ) {
                                     Text("🔒 Secret")
                                 }
-                            }
-                            OutlinedButton(
-                                onClick = {
-                                    loadPeerProfileFromFirestore(db, recipientQuery) { loaded ->
-                                        inspectedPeerProfile = loaded
-                                        profileStatusMessage = null
-                                        activeScreen = "profile"
+                                OutlinedButton(
+                                    onClick = {
+                                        loadPeerProfileFromFirestore(db, recipientQuery) { loaded ->
+                                            inspectedPeerProfile = loaded
+                                            profileStatusMessage = null
+                                            activeScreen = "profile"
+                                        }
                                     }
-                                },
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text("View Profile")
+                                ) {
+                                    Text("Profile")
+                                }
                             }
                             if (!dmStatusMessage.isNullOrBlank()) {
                                 Text(
@@ -3610,6 +3692,54 @@ private fun PulseChatMainHost() {
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.error
                                 )
+                            }
+                            if (qLower.isBlank()) {
+                                Text(
+                                    text = "Type a @username above to search for a specific person.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            } else if (matchingPeople.isEmpty()) {
+                                Text(
+                                    text = "No matching user found yet. You can still tap Start Chat to open by @username.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            } else {
+                                matchingPeople.forEach { person ->
+                                    Card(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = RoundedCornerShape(14.dp),
+                                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(12.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(person.displayName, fontWeight = FontWeight.SemiBold)
+                                                Text(
+                                                    text = "${person.username.ifBlank { "@user" }} • ${person.lastSeenLabel}",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                            TextButton(
+                                                onClick = {
+                                                    launchPrivateChat(
+                                                        person.uid.ifBlank { person.username.removePrefix("@") },
+                                                        secretMode = false
+                                                    )
+                                                }
+                                            ) {
+                                                Text("Chat")
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -3906,6 +4036,7 @@ private fun PulseChatMainHost() {
 
                             OutlinedButton(
                                 onClick = {
+                                    syncAccountBackupToCloud()
                                     prefs.edit().putBoolean("signed_in", false).apply()
                                     isSignedIn = false
                                     codeSent = false
@@ -3918,13 +4049,16 @@ private fun PulseChatMainHost() {
                     }
 
                     else -> {
-                        val filterLower = discoverQuery.trim().lowercase()
+                        val filterRaw = discoverQuery.trim()
+                        val filterLower = filterRaw.lowercase().removePrefix("@")
                         val uniqueRooms = rooms.distinct()
                         val orderedRooms = pinnedRooms.filter { uniqueRooms.contains(it) } +
                             uniqueRooms.filterNot { pinnedRooms.contains(it) }
                         val filteredRooms = orderedRooms.filter { rId ->
-                            if (filterLower.isBlank()) true
-                            else {
+                            val isGeneralPulse = rId == GENERAL_PULSE_ROOM_ID
+                            if (filterLower.isBlank()) {
+                                isGeneralPulse || pinnedRooms.contains(rId)
+                            } else {
                                 val rMeta = roomMetaMap[rId]
                                 val kindLabel = (rMeta?.roomKind ?: ChatRoomKind.GROUP).label.lowercase()
                                 val label = formatRoomDisplayLabel(
@@ -3933,18 +4067,19 @@ private fun PulseChatMainHost() {
                                     resolvedPeerLabel = rMeta?.peerLabel,
                                     customTitle = rMeta?.roomTitle.orEmpty()
                                 ).lowercase()
-                                val codeMatch = rId == GENERAL_PULSE_ROOM_ID && GENERAL_PULSE_CODE.lowercase().contains(filterLower)
+                                val codeMatch = isGeneralPulse && GENERAL_PULSE_CODE.lowercase().contains(filterLower)
                                 rId.lowercase().contains(filterLower) ||
                                     label.contains(filterLower) ||
                                     kindLabel.contains(filterLower) ||
                                     codeMatch
                             }
                         }
-                        val filteredUsers = directoryProfiles.filter { p ->
-                            if (filterLower.isBlank()) true
-                            else {
+                        val searchMatchedUsers = if (filterLower.isBlank()) {
+                            emptyList()
+                        } else {
+                            directoryProfiles.filter { p ->
                                 p.displayName.lowercase().contains(filterLower) ||
-                                    p.username.lowercase().contains(filterLower) ||
+                                    p.username.lowercase().removePrefix("@").contains(filterLower) ||
                                     p.uid.lowercase().contains(filterLower)
                             }
                         }
@@ -4037,7 +4172,7 @@ private fun PulseChatMainHost() {
                             OutlinedTextField(
                                 value = discoverQuery,
                                 onValueChange = { discoverQuery = it },
-                                placeholder = { Text("🔍  Filter by name, channel, group or code..") },
+                                placeholder = { Text("🔍  Search @username, group, channel or code..") },
                                 shape = RoundedCornerShape(16.dp),
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth()
@@ -4238,60 +4373,20 @@ private fun PulseChatMainHost() {
                                         }
                                     }
                                 }
-                            } else {
-                                Card(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    shape = RoundedCornerShape(14.dp),
-                                    colors = CardDefaults.cardColors(
-                                        containerColor = MaterialTheme.colorScheme.surface
-                                    )
-                                ) {
-                                    Text(
-                                        text = if (filterLower.isNotBlank()) {
-                                            "No channels or groups match \"$discoverQuery\"."
-                                        } else {
-                                            "No channels or groups yet. Tap + Room to create a Group or Channel."
-                                        },
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.padding(14.dp)
-                                    )
-                                }
                             }
 
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = "People & Profiles",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-
-                            if (filteredUsers.isEmpty()) {
+                            if (filterLower.isNotBlank()) {
                                 Text(
-                                    text = "No other user profiles found yet.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    text = "Search Results (@username / People)",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(top = 4.dp)
                                 )
-                            } else {
-                                filteredUsers.forEach { person ->
-                                    val badgeColor = Color(person.avatarColorHex)
-                                    val initial = person.displayName
-                                        .trim()
-                                        .removePrefix("@")
-                                        .firstOrNull()
-                                        ?.uppercaseChar()
-                                        ?.toString()
-                                        ?: "U"
-                                    val blockedNow = isTargetBlocked(person.uid) || isTargetBlocked(person.username)
+
+                                if (searchMatchedUsers.isEmpty()) {
                                     Card(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clickable {
-                                                inspectedPeerProfile = person
-                                                profileStatusMessage = null
-                                                activeScreen = "profile"
-                                            },
+                                        modifier = Modifier.fillMaxWidth(),
                                         shape = RoundedCornerShape(14.dp),
                                         colors = CardDefaults.cardColors(
                                             containerColor = MaterialTheme.colorScheme.surface
@@ -4300,56 +4395,101 @@ private fun PulseChatMainHost() {
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                                .padding(12.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(42.dp)
-                                                    .clip(CircleShape)
-                                                    .background(badgeColor.copy(alpha = 0.22f)),
-                                                contentAlignment = Alignment.Center
-                                            ) {
-                                                Text(
-                                                    text = initial,
-                                                    style = MaterialTheme.typography.titleMedium,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = badgeColor
-                                                )
-                                            }
-                                            Spacer(modifier = Modifier.width(12.dp))
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(
-                                                    text = person.displayName,
-                                                    style = MaterialTheme.typography.bodyLarge,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    maxLines = 1
-                                                )
-                                                Text(
-                                                    text = "${person.username.ifBlank { "@user" }} • ${person.lastSeenLabel}",
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    maxLines = 1
-                                                )
-                                            }
+                                            Text(
+                                                text = "Open direct chat with \"$filterRaw\"",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.weight(1f)
+                                            )
                                             TextButton(
-                                                onClick = {
-                                                    if (blockedNow) {
-                                                        dmStatusMessage = "${person.displayName} is blocked."
-                                                    } else {
-                                                        launchPrivateChat(
-                                                            person.uid.ifBlank { person.username.removePrefix("@") },
-                                                            secretMode = false
-                                                        )
-                                                    }
-                                                },
-                                                contentPadding = PaddingValues(horizontal = 8.dp)
+                                                onClick = { launchPrivateChat(filterRaw, secretMode = false) }
                                             ) {
-                                                Text(
-                                                    text = if (blockedNow) "Blocked" else "Chat",
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    color = if (blockedNow) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
-                                                )
+                                                Text("Chat")
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    searchMatchedUsers.forEach { person ->
+                                        val badgeColor = Color(person.avatarColorHex)
+                                        val initial = person.displayName
+                                            .trim()
+                                            .removePrefix("@")
+                                            .firstOrNull()
+                                            ?.uppercaseChar()
+                                            ?.toString()
+                                            ?: "U"
+                                        val blockedNow = isTargetBlocked(person.uid) || isTargetBlocked(person.username)
+                                        Card(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable {
+                                                    inspectedPeerProfile = person
+                                                    profileStatusMessage = null
+                                                    activeScreen = "profile"
+                                                },
+                                            shape = RoundedCornerShape(14.dp),
+                                            colors = CardDefaults.cardColors(
+                                                containerColor = MaterialTheme.colorScheme.surface
+                                            )
+                                        ) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(42.dp)
+                                                        .clip(CircleShape)
+                                                        .background(badgeColor.copy(alpha = 0.22f)),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Text(
+                                                        text = initial,
+                                                        style = MaterialTheme.typography.titleMedium,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = badgeColor
+                                                    )
+                                                }
+                                                Spacer(modifier = Modifier.width(12.dp))
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = person.displayName,
+                                                        style = MaterialTheme.typography.bodyLarge,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        maxLines = 1
+                                                    )
+                                                    Text(
+                                                        text = "${person.username.ifBlank { "@user" }} • ${person.lastSeenLabel}",
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        maxLines = 1
+                                                    )
+                                                }
+                                                TextButton(
+                                                    onClick = {
+                                                        if (blockedNow) {
+                                                            dmStatusMessage = "${person.displayName} is blocked."
+                                                        } else {
+                                                            launchPrivateChat(
+                                                                person.uid.ifBlank { person.username.removePrefix("@") },
+                                                                secretMode = false
+                                                            )
+                                                        }
+                                                    },
+                                                    contentPadding = PaddingValues(horizontal = 8.dp)
+                                                ) {
+                                                    Text(
+                                                        text = if (blockedNow) "Blocked" else "Chat",
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        color = if (blockedNow) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                                                    )
+                                                }
                                             }
                                         }
                                     }
