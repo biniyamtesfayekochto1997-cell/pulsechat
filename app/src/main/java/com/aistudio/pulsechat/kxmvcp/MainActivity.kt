@@ -81,6 +81,7 @@ import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.SetOptions
 import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
@@ -313,6 +314,28 @@ private const val GENERAL_PULSE_CODE = "PULSE1"
 private const val GENERAL_PULSE_WELCOME =
     "Welcome to PulseChat! Real-time cloud sync, Pulse Gifts, and low-data messaging are ready."
 
+private val DEFAULT_GROUP_RULES = listOf(
+    "1. Respect every member.",
+    "2. No harassment, bullying, threats, or hate speech.",
+    "3. No spam or repeated unwanted messages.",
+    "4. No scams, impersonation, or fraudulent links.",
+    "5. Do not share another person's private information without permission.",
+    "6. Do not share illegal or harmful content.",
+    "7. Avoid unrelated advertisements and unwanted promotions.",
+    "8. Respect copyright and other people's content.",
+    "9. Follow administrator and moderator instructions.",
+    "10. Repeated violations may result in warnings, temporary restrictions, or removal."
+)
+
+private fun defaultRulesText(): String = DEFAULT_GROUP_RULES.joinToString("\n")
+
+private enum class GroupRole(val label: String, val rank: Int) {
+    OWNER("Owner", 4),
+    ADMIN("Admin", 3),
+    MODERATOR("Moderator", 2),
+    MEMBER("Member", 1)
+}
+
 private enum class ChatRoomKind(val wireValue: String, val label: String, val badgeSymbol: String) {
     GROUP("group", "Group", "👥"),
     CHANNEL("channel", "Channel", "📢");
@@ -366,13 +389,17 @@ private data class TelegramProfileInfo(
 
 private data class RoomSummaryMeta(
     val roomTitle: String = "",
+    val description: String = "",
     val rulesText: String = "",
+    val createdDateLabel: String = "",
+    val onlineCount: Int = 1,
     val lastText: String = "",
     val lastTime: String = "",
     val peerLabel: String? = null,
     val roomKind: ChatRoomKind = ChatRoomKind.GROUP,
     val ownerUid: String = "",
     val admins: List<String> = emptyList(),
+    val moderators: List<String> = emptyList(),
     val members: List<String> = emptyList(),
     val pinnedText: String = "",
     val pinnedSender: String = ""
@@ -380,14 +407,30 @@ private data class RoomSummaryMeta(
     val memberCount: Int
         get() = maxOf(members.size, 1)
 
+    fun roleFor(uid: String): GroupRole {
+        if (uid.isBlank()) return GroupRole.MEMBER
+        return when {
+            ownerUid.isNotBlank() && ownerUid == uid -> GroupRole.OWNER
+            admins.contains(uid) -> GroupRole.ADMIN
+            moderators.contains(uid) -> GroupRole.MODERATOR
+            else -> GroupRole.MEMBER
+        }
+    }
+
+    fun canEditRulesAndSettings(uid: String): Boolean {
+        val role = roleFor(uid)
+        return ownerUid.isBlank() || role == GroupRole.OWNER || role == GroupRole.ADMIN
+    }
+
     fun canManageRoom(uid: String): Boolean {
-        if (uid.isBlank()) return false
-        return ownerUid.isBlank() || ownerUid == uid || admins.contains(uid)
+        val role = roleFor(uid)
+        return ownerUid.isBlank() || role == GroupRole.OWNER || role == GroupRole.ADMIN || role == GroupRole.MODERATOR
     }
 
     fun canPostInRoom(uid: String, isDm: Boolean): Boolean {
         if (isDm || roomKind == ChatRoomKind.GROUP) return true
-        return canManageRoom(uid)
+        val role = roleFor(uid)
+        return ownerUid.isBlank() || role == GroupRole.OWNER || role == GroupRole.ADMIN || role == GroupRole.MODERATOR
     }
 }
 
@@ -609,6 +652,17 @@ private fun formatTimestampTime(ts: Timestamp?): String {
     return SimpleDateFormat("HH:mm", Locale.getDefault()).format(ts.toDate())
 }
 
+private fun formatCreatedDate(ts: Timestamp?): String {
+    val date = ts?.toDate() ?: Date()
+    return SimpleDateFormat("MMM d, yyyy", Locale.getDefault()).format(date)
+}
+
+private fun estimateOnlineCount(totalMembers: Int, lastSeenTs: Timestamp?): Int {
+    val safeTotal = maxOf(totalMembers, 1)
+    val recentBoost = if (lastSeenTs != null && (System.currentTimeMillis() - lastSeenTs.toDate().time) < 120_000L) 1 else 0
+    return minOf(safeTotal, maxOf(1, recentBoost + (safeTotal / 3)))
+}
+
 private fun formatLastSeenText(ts: Timestamp?): String {
     if (ts == null) return "recently active"
     val nowMs = System.currentTimeMillis()
@@ -815,6 +869,8 @@ private fun ensureGeneralPulseRoom(
         mapOf(
             "roomId" to GENERAL_PULSE_ROOM_ID,
             "name" to "General Pulse",
+            "description" to "Official PulseChat community hub for announcements, updates, and discussions.",
+            "rules" to defaultRulesText(),
             "inviteCode" to GENERAL_PULSE_CODE,
             "type" to ChatRoomKind.GROUP.wireValue,
             "isPrivate" to false,
@@ -1028,6 +1084,7 @@ private fun createUniqueTypedRoom(
     senderName: String,
     rawRoomName: String,
     kind: ChatRoomKind,
+    descriptionText: String,
     rulesText: String,
     welcomeMessage: String,
     onResult: (Boolean, String, String) -> Unit
@@ -1044,13 +1101,14 @@ private fun createUniqueTypedRoom(
 
     val registryRef = db.collection("room_names").document(cleanRoomId)
     val roomRef = db.collection("rooms").document(cleanRoomId)
-    val cleanRules = rulesText.trim().ifBlank {
+    val cleanDescription = descriptionText.trim().ifBlank {
         if (kind == ChatRoomKind.CHANNEL) {
-            "Official announcements only. Admins manage posts and subscribers."
+            "Official announcements and updates channel."
         } else {
-            "Be respectful. Keep discussion relevant and follow group guidelines."
+            "Community group for respectful and helpful discussions."
         }
     }
+    val cleanRules = rulesText.trim().ifBlank { defaultRulesText() }
 
     db.runTransaction { tx ->
         val existing = tx.get(registryRef)
@@ -1074,9 +1132,11 @@ private fun createUniqueTypedRoom(
             mapOf(
                 "roomId" to cleanRoomId,
                 "name" to rawRoomName.trim(),
+                "description" to cleanDescription,
                 "type" to kind.wireValue,
                 "ownerUid" to uid,
                 "admins" to listOf(uid),
+                "moderators" to emptyList<String>(),
                 "members" to listOf(uid),
                 "subscribers" to listOf(uid),
                 "rules" to cleanRules,
@@ -1296,48 +1356,101 @@ private fun MessageReactionsRow(
 }
 
 @Composable
+private fun GroupRulesDialog(
+    roomDisplayTitle: String,
+    rulesText: String,
+    onDismiss: () -> Unit
+) {
+    val lines = remember(rulesText) {
+        val raw = rulesText.trim().ifBlank { defaultRulesText() }
+        raw.lines().map { it.trim() }.filter { it.isNotBlank() }
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("📜 Group Rules • $roomDisplayTitle") },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                lines.forEach { ruleLine ->
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = ruleLine,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = onDismiss) {
+                Text("I Understand")
+            }
+        }
+    )
+}
+
+@Composable
 private fun RoomManagementDialog(
     roomId: String,
     roomDisplayTitle: String,
     meta: RoomSummaryMeta?,
     currentUserId: String,
     onDismiss: () -> Unit,
-    onSaveTitleAndRules: (String, String) -> Unit,
+    onSaveInfoAndRules: (String, String, String) -> Unit,
     onAddMemberQuery: (String) -> Unit,
     onRemoveMember: (String) -> Unit,
     onToggleAdmin: (String) -> Unit,
+    onToggleModerator: (String) -> Unit,
     onLeaveRoom: () -> Unit
 ) {
     val kind = meta?.roomKind ?: ChatRoomKind.GROUP
-    val canManage = meta?.canManageRoom(currentUserId) ?: true
+    val myRole = meta?.roleFor(currentUserId) ?: GroupRole.OWNER
+    val canEditRules = meta?.canEditRulesAndSettings(currentUserId) ?: true
+    val canManageMembers = meta?.canManageRoom(currentUserId) ?: true
     val ownerLabel = meta?.ownerUid.orEmpty().ifBlank { currentUserId }
     val adminsList = remember(meta?.admins, ownerLabel) {
         (meta?.admins.orEmpty() + ownerLabel).filter { it.isNotBlank() }.distinct()
     }
+    val moderatorsList = remember(meta?.moderators, adminsList) {
+        meta?.moderators.orEmpty().filter { it.isNotBlank() && !adminsList.contains(it) }.distinct()
+    }
     val membersList = remember(meta?.members, ownerLabel) {
         (meta?.members.orEmpty() + ownerLabel + currentUserId).filter { it.isNotBlank() }.distinct()
     }
+    val createdLabel = meta?.createdDateLabel.orEmpty().ifBlank { "Recent" }
+    val onlineCount = meta?.onlineCount ?: 1
 
     var editedTitle by remember(roomId, roomDisplayTitle) {
         mutableStateOf(roomDisplayTitle)
     }
-    var editedRules by remember(roomId, meta?.rulesText) {
+    var editedDescription by remember(roomId, meta?.description) {
         mutableStateOf(
-            meta?.rulesText.orEmpty().ifBlank {
+            meta?.description.orEmpty().ifBlank {
                 if (kind == ChatRoomKind.CHANNEL) {
-                    "Official announcements only. Admins manage posts and subscribers."
+                    "Official announcements and updates channel."
                 } else {
-                    "Be respectful. Keep discussion relevant and follow group guidelines."
+                    "Community group for respectful and helpful discussions."
                 }
             }
         )
+    }
+    var editedRules by remember(roomId, meta?.rulesText) {
+        mutableStateOf(meta?.rulesText.orEmpty().ifBlank { defaultRulesText() })
     }
     var memberQuery by remember { mutableStateOf("") }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
-            Text("${kind.badgeSymbol} ${kind.label} Info & Management")
+            Text("${kind.badgeSymbol} ${kind.label} Info, Roles & Rules")
         },
         text = {
             Column(
@@ -1351,20 +1464,29 @@ private fun RoomManagementDialog(
                 ) {
                     Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
+                            text = "Your Role: ${myRole.label}",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
                             text = "Owner: $ownerLabel",
                             style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.primary
+                            fontWeight = FontWeight.SemiBold
                         )
                         Text(
                             text = "Admins (${adminsList.size}): ${adminsList.joinToString(", ")}",
                             style = MaterialTheme.typography.bodySmall
                         )
                         Text(
+                            text = "Moderators (${moderatorsList.size}): ${if (moderatorsList.isEmpty()) "None" else moderatorsList.joinToString(", ")}",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        Text(
                             text = if (kind == ChatRoomKind.CHANNEL) {
-                                "Subscribers: ${membersList.size}"
+                                "Subscribers: ${membersList.size} • $onlineCount online • Created: $createdLabel"
                             } else {
-                                "Members: ${membersList.size}"
+                                "Members: ${membersList.size} • $onlineCount online • Created: $createdLabel"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1376,39 +1498,61 @@ private fun RoomManagementDialog(
                     value = editedTitle,
                     onValueChange = { editedTitle = it },
                     label = { Text("${kind.label} Name") },
-                    enabled = canManage,
+                    enabled = canEditRules,
                     singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                OutlinedTextField(
+                    value = editedDescription,
+                    onValueChange = { editedDescription = it },
+                    label = { Text("${kind.label} Description") },
+                    enabled = canEditRules,
+                    minLines = 2,
+                    maxLines = 3,
                     modifier = Modifier.fillMaxWidth()
                 )
 
                 OutlinedTextField(
                     value = editedRules,
                     onValueChange = { editedRules = it },
-                    label = { Text("${kind.label} Rules") },
-                    enabled = canManage,
-                    minLines = 2,
-                    maxLines = 4,
+                    label = { Text("Community Rules (Owner / Admin can edit)") },
+                    enabled = canEditRules,
+                    minLines = 4,
+                    maxLines = 8,
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                if (canManage) {
+                if (canEditRules) {
                     Button(
-                        onClick = { onSaveTitleAndRules(editedTitle.trim(), editedRules.trim()) },
+                        onClick = {
+                            onSaveInfoAndRules(
+                                editedTitle.trim(),
+                                editedDescription.trim(),
+                                editedRules.trim().ifBlank { defaultRulesText() }
+                            )
+                        },
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text("Save Name & Rules")
+                        Text("Save Info & Rules")
                     }
+                } else {
+                    Text(
+                        text = "Only Owner or Admin can edit group name, description, and rules.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
 
                 HorizontalDivider()
 
                 Text(
-                    text = if (kind == ChatRoomKind.CHANNEL) "Subscribers & Admins" else "Members & Admins",
+                    text = if (kind == ChatRoomKind.CHANNEL) "Subscribers & Roles" else "Members & Roles",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold
                 )
 
-                if (canManage) {
+                if (canManageMembers) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1438,6 +1582,14 @@ private fun RoomManagementDialog(
                 membersList.forEach { memberUid ->
                     val isOwner = memberUid == ownerLabel
                     val isAdmin = adminsList.contains(memberUid)
+                    val isMod = moderatorsList.contains(memberUid)
+                    val roleTag = when {
+                        isOwner -> "Owner"
+                        isAdmin -> "Admin"
+                        isMod -> "Moderator"
+                        kind == ChatRoomKind.CHANNEL -> "Subscriber"
+                        else -> "Member"
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -1450,30 +1602,38 @@ private fun RoomManagementDialog(
                                 fontWeight = FontWeight.Medium
                             )
                             Text(
-                                text = when {
-                                    isOwner -> "Owner • Admin"
-                                    isAdmin -> "Admin"
-                                    kind == ChatRoomKind.CHANNEL -> "Subscriber"
-                                    else -> "Member"
-                                },
+                                text = roleTag,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = if (isAdmin) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                color = if (isOwner || isAdmin || isMod) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                }
                             )
                         }
-                        if (canManage && !isOwner && memberUid != currentUserId) {
+                        if (canEditRules && !isOwner && memberUid != currentUserId) {
                             Row {
                                 TextButton(
                                     onClick = { onToggleAdmin(memberUid) },
-                                    contentPadding = PaddingValues(horizontal = 6.dp)
+                                    contentPadding = PaddingValues(horizontal = 4.dp)
                                 ) {
                                     Text(
-                                        text = if (isAdmin) "Demote" else "Admin",
+                                        text = if (isAdmin) "Unadmin" else "Admin",
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                }
+                                TextButton(
+                                    onClick = { onToggleModerator(memberUid) },
+                                    contentPadding = PaddingValues(horizontal = 4.dp)
+                                ) {
+                                    Text(
+                                        text = if (isMod) "Unmod" else "Mod",
                                         style = MaterialTheme.typography.labelSmall
                                     )
                                 }
                                 TextButton(
                                     onClick = { onRemoveMember(memberUid) },
-                                    contentPadding = PaddingValues(horizontal = 6.dp)
+                                    contentPadding = PaddingValues(horizontal = 4.dp)
                                 ) {
                                     Text(
                                         text = "Remove",
@@ -1481,6 +1641,17 @@ private fun RoomManagementDialog(
                                         color = MaterialTheme.colorScheme.error
                                     )
                                 }
+                            }
+                        } else if (canManageMembers && !isOwner && !isAdmin && memberUid != currentUserId) {
+                            TextButton(
+                                onClick = { onRemoveMember(memberUid) },
+                                contentPadding = PaddingValues(horizontal = 6.dp)
+                            ) {
+                                Text(
+                                    text = "Remove",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.error
+                                )
                             }
                         }
                     }
@@ -1513,8 +1684,12 @@ private fun EnhancedRoomMessagesView(
     roomId: String,
     roomDisplayTitle: String,
     roomKind: ChatRoomKind,
+    myRole: GroupRole,
     isSecretChat: Boolean,
     memberCount: Int,
+    onlineCount: Int,
+    createdDateLabel: String,
+    descriptionText: String,
     rulesText: String,
     pinnedText: String,
     pinnedSender: String,
@@ -1549,6 +1724,7 @@ private fun EnhancedRoomMessagesView(
     var copiedNotice by remember { mutableStateOf<String?>(null) }
     var chatSearchQuery by remember { mutableStateOf("") }
     var showSearchBar by remember { mutableStateOf(false) }
+    var showRulesDialog by remember { mutableStateOf(false) }
 
     val filteredMessages = remember(messages, chatSearchQuery) {
         val q = chatSearchQuery.trim().lowercase()
@@ -1559,6 +1735,14 @@ private fun EnhancedRoomMessagesView(
                 it.text.lowercase().contains(q) || it.senderName.lowercase().contains(q)
             }
         }
+    }
+
+    if (showRulesDialog && !isSecretChat) {
+        GroupRulesDialog(
+            roomDisplayTitle = roomDisplayTitle,
+            rulesText = rulesText,
+            onDismiss = { showRulesDialog = false }
+        )
     }
 
     if (forwardingMessage != null && !isSecretChat) {
@@ -1645,9 +1829,9 @@ private fun EnhancedRoomMessagesView(
                 )
                 val activeTypers = typingUsers.filter { it != currentUserId }
                 val countSuffix = if (roomKind == ChatRoomKind.CHANNEL) {
-                    "$memberCount subs"
+                    "$memberCount subs • $onlineCount online"
                 } else {
-                    "$memberCount members"
+                    "$memberCount members • $onlineCount online"
                 }
                 if (isSecretChat) {
                     Text(
@@ -1669,17 +1853,25 @@ private fun EnhancedRoomMessagesView(
                     )
                 } else {
                     Text(
-                        text = "👥 Group • $countSuffix",
+                        text = "👥 Group • $countSuffix • ${myRole.label}",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                }
+            }
+            if (!isSecretChat) {
+                TextButton(
+                    onClick = { showRulesDialog = true },
+                    contentPadding = PaddingValues(horizontal = 6.dp)
+                ) {
+                    Text("Rules", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                 }
             }
             TextButton(
                 onClick = onOpenManageDialog,
                 contentPadding = PaddingValues(horizontal = 6.dp)
             ) {
-                Text("Info", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                Text("Info", style = MaterialTheme.typography.labelMedium)
             }
             TextButton(
                 onClick = onToggleMute,
@@ -1713,24 +1905,39 @@ private fun EnhancedRoomMessagesView(
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                 )
             }
-        }
-
-        if (rulesText.isNotBlank()) {
+        } else {
             Surface(
                 shape = RoundedCornerShape(10.dp),
                 color = MaterialTheme.colorScheme.surface,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = 4.dp)
-                    .clickable { onOpenManageDialog() }
+                    .clickable { showRulesDialog = true }
             ) {
-                Text(
-                    text = "📜 Rules: $rulesText",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        if (descriptionText.isNotBlank()) {
+                            Text(
+                                text = descriptionText,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1
+                            )
+                        }
+                        Text(
+                            text = "📜 Rules & Guidelines • Created $createdDateLabel • Tap to view all 10 rules",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1
+                        )
+                    }
+                }
             }
         }
 
@@ -2024,7 +2231,7 @@ private fun EnhancedRoomMessagesView(
                     .padding(top = 6.dp)
             ) {
                 Text(
-                    text = "📢 Only channel owner/admins can post in this channel.",
+                    text = "📢 Only channel owner/admins/moderators can post in this channel.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(12.dp)
@@ -2596,7 +2803,8 @@ private fun PulseChatMainHost(
     var dmStatusMessage by remember { mutableStateOf<String?>(null) }
     var discoverQuery by remember { mutableStateOf("") }
     var selectedRoomKind by remember { mutableStateOf(ChatRoomKind.GROUP) }
-    var newRoomRulesInput by remember { mutableStateOf("") }
+    var newRoomDescriptionInput by remember { mutableStateOf("") }
+    var newRoomRulesInput by remember { mutableStateOf(defaultRulesText()) }
     var showManageRoomDialog by remember { mutableStateOf(false) }
     var userCoins by remember { mutableIntStateOf(100) }
     var activeScreen by remember { mutableStateOf("rooms") }
@@ -2996,6 +3204,8 @@ private fun PulseChatMainHost(
                         val prev = roomMetaMap[GENERAL_PULSE_ROOM_ID] ?: RoomSummaryMeta()
                         roomMetaMap[GENERAL_PULSE_ROOM_ID] = prev.copy(
                             roomTitle = "General Pulse",
+                            description = "Official PulseChat community hub for announcements, updates, and discussions.",
+                            rulesText = prev.rulesText.ifBlank { defaultRulesText() },
                             roomKind = ChatRoomKind.GROUP,
                             lastText = prev.lastText.ifBlank { GENERAL_PULSE_WELCOME }
                         )
@@ -3109,25 +3319,34 @@ private fun PulseChatMainHost(
                 .addOnSuccessListener { rDoc ->
                     if (rDoc.exists()) {
                         val title = rDoc.getString("name").orEmpty()
+                        val desc = rDoc.getString("description").orEmpty()
                         val rules = rDoc.getString("rules").orEmpty()
+                        val createdStr = formatCreatedDate(rDoc.getTimestamp("createdAt"))
                         val kind = ChatRoomKind.fromWire(rDoc.getString("type"))
                         val owner = rDoc.getString("ownerUid").orEmpty()
                         @Suppress("UNCHECKED_CAST")
                         val admins = (rDoc.get("admins") as? List<String>).orEmpty()
                         @Suppress("UNCHECKED_CAST")
+                        val moderators = (rDoc.get("moderators") as? List<String>).orEmpty()
+                        @Suppress("UNCHECKED_CAST")
                         val members = (rDoc.get("members") as? List<String>).orEmpty()
                         @Suppress("UNCHECKED_CAST")
                         val subs = (rDoc.get("subscribers") as? List<String>).orEmpty()
                         val combinedMembers = (members + subs + owner).filter { it.isNotBlank() }.distinct()
+                        val onlineEst = estimateOnlineCount(combinedMembers.size, rDoc.getTimestamp("updatedAt"))
                         val pText = rDoc.getString("pinnedText").orEmpty()
                         val pSender = rDoc.getString("pinnedSender").orEmpty()
                         val prev = roomMetaMap[rId] ?: RoomSummaryMeta()
                         roomMetaMap[rId] = prev.copy(
                             roomTitle = title,
+                            description = desc,
                             rulesText = rules,
+                            createdDateLabel = createdStr,
+                            onlineCount = onlineEst,
                             roomKind = kind,
                             ownerUid = owner,
                             admins = admins,
+                            moderators = moderators,
                             members = combinedMembers,
                             pinnedText = pText,
                             pinnedSender = pSender
@@ -3167,25 +3386,34 @@ private fun PulseChatMainHost(
                         val roomId = (doc.getString("roomId") ?: doc.id).trim()
                         if (roomId.isNotBlank()) {
                             val title = doc.getString("name").orEmpty()
+                            val desc = doc.getString("description").orEmpty()
                             val rules = doc.getString("rules").orEmpty()
+                            val createdStr = formatCreatedDate(doc.getTimestamp("createdAt"))
                             val kind = ChatRoomKind.fromWire(doc.getString("type"))
                             val owner = doc.getString("ownerUid").orEmpty()
                             @Suppress("UNCHECKED_CAST")
                             val admins = (doc.get("admins") as? List<String>).orEmpty()
                             @Suppress("UNCHECKED_CAST")
+                            val moderators = (doc.get("moderators") as? List<String>).orEmpty()
+                            @Suppress("UNCHECKED_CAST")
                             val members = (doc.get("members") as? List<String>).orEmpty()
                             @Suppress("UNCHECKED_CAST")
                             val subs = (doc.get("subscribers") as? List<String>).orEmpty()
                             val combinedMembers = (members + subs + owner).filter { it.isNotBlank() }.distinct()
+                            val onlineEst = estimateOnlineCount(combinedMembers.size, doc.getTimestamp("updatedAt"))
                             val pText = doc.getString("pinnedText").orEmpty()
                             val pSender = doc.getString("pinnedSender").orEmpty()
                             val prev = roomMetaMap[roomId] ?: RoomSummaryMeta()
                             roomMetaMap[roomId] = prev.copy(
                                 roomTitle = title,
+                                description = desc,
                                 rulesText = rules,
+                                createdDateLabel = createdStr,
+                                onlineCount = onlineEst,
                                 roomKind = kind,
                                 ownerUid = owner,
                                 admins = admins,
+                                moderators = moderators,
                                 members = combinedMembers,
                                 pinnedText = pText,
                                 pinnedSender = pSender
@@ -3254,7 +3482,7 @@ private fun PulseChatMainHost(
         )
     }
 
-    fun createOrOpenTypedRoomAction(rawRoomName: String, kind: ChatRoomKind, rawRules: String) {
+    fun createOrOpenTypedRoomAction(rawRoomName: String, kind: ChatRoomKind, rawDescription: String, rawRules: String) {
         val roomName = rawRoomName.trim().ifBlank {
             if (kind == ChatRoomKind.CHANNEL) "PulseChannel" else "PulseGroup"
         }
@@ -3269,18 +3497,25 @@ private fun PulseChatMainHost(
             senderName = activeSenderName,
             rawRoomName = roomName,
             kind = kind,
+            descriptionText = rawDescription,
             rulesText = rawRules,
             welcomeMessage = welcome
         ) { ok, createdId, msg ->
             if (ok && createdId.isNotBlank()) {
                 roomStatusMessage = null
-                newRoomRulesInput = ""
+                newRoomDescriptionInput = ""
+                newRoomRulesInput = defaultRulesText()
                 val prev = roomMetaMap[createdId] ?: RoomSummaryMeta()
                 roomMetaMap[createdId] = prev.copy(
                     roomTitle = roomName,
+                    description = rawDescription.trim(),
+                    rulesText = rawRules.trim().ifBlank { defaultRulesText() },
+                    createdDateLabel = formatCreatedDate(null),
+                    onlineCount = 1,
                     roomKind = kind,
                     ownerUid = currentUserId,
                     admins = listOf(currentUserId),
+                    moderators = emptyList(),
                     members = listOf(currentUserId)
                 )
                 if (!rooms.contains(createdId)) {
@@ -3327,7 +3562,9 @@ private fun PulseChatMainHost(
                 .document(currentRoomKey)
                 .addSnapshotListener { roomSnap, _ ->
                     val title = roomSnap?.getString("name").orEmpty()
+                    val desc = roomSnap?.getString("description").orEmpty()
                     val rules = roomSnap?.getString("rules").orEmpty()
+                    val createdStr = formatCreatedDate(roomSnap?.getTimestamp("createdAt"))
                     val kind = ChatRoomKind.fromWire(roomSnap?.getString("type"))
                     val owner = roomSnap?.getString("ownerUid").orEmpty()
                     @Suppress("UNCHECKED_CAST")
@@ -3335,19 +3572,26 @@ private fun PulseChatMainHost(
                     @Suppress("UNCHECKED_CAST")
                     val admins = (roomSnap?.get("admins") as? List<String>).orEmpty()
                     @Suppress("UNCHECKED_CAST")
+                    val moderators = (roomSnap?.get("moderators") as? List<String>).orEmpty()
+                    @Suppress("UNCHECKED_CAST")
                     val members = (roomSnap?.get("members") as? List<String>).orEmpty()
                     @Suppress("UNCHECKED_CAST")
                     val subs = (roomSnap?.get("subscribers") as? List<String>).orEmpty()
                     val combinedMembers = (members + subs + owner).filter { it.isNotBlank() }.distinct()
+                    val onlineEst = estimateOnlineCount(combinedMembers.size, roomSnap?.getTimestamp("updatedAt"))
                     val pText = roomSnap?.getString("pinnedText").orEmpty()
                     val pSender = roomSnap?.getString("pinnedSender").orEmpty()
                     val prev = roomMetaMap[currentRoomKey] ?: RoomSummaryMeta()
                     roomMetaMap[currentRoomKey] = prev.copy(
                         roomTitle = title,
+                        description = desc,
                         rulesText = rules,
+                        createdDateLabel = createdStr,
+                        onlineCount = onlineEst,
                         roomKind = kind,
                         ownerUid = owner,
                         admins = admins,
+                        moderators = moderators,
                         members = combinedMembers,
                         pinnedText = pText,
                         pinnedSender = pSender
@@ -3521,18 +3765,25 @@ private fun PulseChatMainHost(
             meta = activeMeta,
             currentUserId = currentUserId,
             onDismiss = { showManageRoomDialog = false },
-            onSaveTitleAndRules = { newTitle, newRules ->
-                val finalTitle = newTitle.ifBlank { activeTitle }
-                db.collection("rooms").document(currentRoomKey)
-                    .set(
-                        mapOf(
-                            "name" to finalTitle,
-                            "rules" to newRules
-                        ),
-                        SetOptions.merge()
+            onSaveInfoAndRules = { newTitle, newDesc, newRules ->
+                if (activeMeta?.canEditRulesAndSettings(currentUserId) != false) {
+                    val finalTitle = newTitle.ifBlank { activeTitle }
+                    db.collection("rooms").document(currentRoomKey)
+                        .set(
+                            mapOf(
+                                "name" to finalTitle,
+                                "description" to newDesc,
+                                "rules" to newRules
+                            ),
+                            SetOptions.merge()
+                        )
+                    val prev = roomMetaMap[currentRoomKey] ?: RoomSummaryMeta()
+                    roomMetaMap[currentRoomKey] = prev.copy(
+                        roomTitle = finalTitle,
+                        description = newDesc,
+                        rulesText = newRules
                     )
-                val prev = roomMetaMap[currentRoomKey] ?: RoomSummaryMeta()
-                roomMetaMap[currentRoomKey] = prev.copy(roomTitle = finalTitle, rulesText = newRules)
+                }
                 showManageRoomDialog = false
             },
             onAddMemberQuery = { rawQuery ->
@@ -3558,31 +3809,54 @@ private fun PulseChatMainHost(
                         mapOf(
                             "members" to FieldValue.arrayRemove(targetMemberUid),
                             "subscribers" to FieldValue.arrayRemove(targetMemberUid),
-                            "admins" to FieldValue.arrayRemove(targetMemberUid)
+                            "admins" to FieldValue.arrayRemove(targetMemberUid),
+                            "moderators" to FieldValue.arrayRemove(targetMemberUid)
                         )
                     )
                 val prev = roomMetaMap[currentRoomKey] ?: RoomSummaryMeta()
                 roomMetaMap[currentRoomKey] = prev.copy(
                     members = prev.members.filterNot { it == targetMemberUid },
-                    admins = prev.admins.filterNot { it == targetMemberUid }
+                    admins = prev.admins.filterNot { it == targetMemberUid },
+                    moderators = prev.moderators.filterNot { it == targetMemberUid }
                 )
             },
             onToggleAdmin = { targetMemberUid ->
-                val isCurrentlyAdmin = activeMeta?.admins?.contains(targetMemberUid) == true
-                val op = if (isCurrentlyAdmin) {
-                    FieldValue.arrayRemove(targetMemberUid)
-                } else {
-                    FieldValue.arrayUnion(targetMemberUid)
+                if (activeMeta?.canEditRulesAndSettings(currentUserId) != false) {
+                    val isCurrentlyAdmin = activeMeta?.admins?.contains(targetMemberUid) == true
+                    val op = if (isCurrentlyAdmin) {
+                        FieldValue.arrayRemove(targetMemberUid)
+                    } else {
+                        FieldValue.arrayUnion(targetMemberUid)
+                    }
+                    db.collection("rooms").document(currentRoomKey)
+                        .update("admins", op)
+                    val prev = roomMetaMap[currentRoomKey] ?: RoomSummaryMeta()
+                    val updatedAdmins = if (isCurrentlyAdmin) {
+                        prev.admins.filterNot { it == targetMemberUid }
+                    } else {
+                        (prev.admins + targetMemberUid).distinct()
+                    }
+                    roomMetaMap[currentRoomKey] = prev.copy(admins = updatedAdmins)
                 }
-                db.collection("rooms").document(currentRoomKey)
-                    .update("admins", op)
-                val prev = roomMetaMap[currentRoomKey] ?: RoomSummaryMeta()
-                val updatedAdmins = if (isCurrentlyAdmin) {
-                    prev.admins.filterNot { it == targetMemberUid }
-                } else {
-                    (prev.admins + targetMemberUid).distinct()
+            },
+            onToggleModerator = { targetMemberUid ->
+                if (activeMeta?.canEditRulesAndSettings(currentUserId) != false) {
+                    val isCurrentlyMod = activeMeta?.moderators?.contains(targetMemberUid) == true
+                    val op = if (isCurrentlyMod) {
+                        FieldValue.arrayRemove(targetMemberUid)
+                    } else {
+                        FieldValue.arrayUnion(targetMemberUid)
+                    }
+                    db.collection("rooms").document(currentRoomKey)
+                        .update("moderators", op)
+                    val prev = roomMetaMap[currentRoomKey] ?: RoomSummaryMeta()
+                    val updatedMods = if (isCurrentlyMod) {
+                        prev.moderators.filterNot { it == targetMemberUid }
+                    } else {
+                        (prev.moderators + targetMemberUid).distinct()
+                    }
+                    roomMetaMap[currentRoomKey] = prev.copy(moderators = updatedMods)
                 }
-                roomMetaMap[currentRoomKey] = prev.copy(admins = updatedAdmins)
             },
             onLeaveRoom = {
                 val leavingRoomId = currentRoomKey
@@ -3605,7 +3879,10 @@ private fun PulseChatMainHost(
             onDismissRequest = { showCreateRoomDialog = false },
             title = { Text("Create Group or Channel") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         ChatRoomKind.entries.forEach { kind ->
                             val selected = selectedRoomKind == kind
@@ -3637,12 +3914,20 @@ private fun PulseChatMainHost(
                         modifier = Modifier.fillMaxWidth()
                     )
                     OutlinedTextField(
-                        value = newRoomRulesInput,
-                        onValueChange = { newRoomRulesInput = it },
-                        label = { Text("${selectedRoomKind.label} rules (optional)") },
-                        placeholder = { Text("e.g. No spam, admins post updates") },
+                        value = newRoomDescriptionInput,
+                        onValueChange = { newRoomDescriptionInput = it },
+                        label = { Text("${selectedRoomKind.label} description (optional)") },
+                        placeholder = { Text("What is this group about?") },
                         minLines = 2,
                         maxLines = 3,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = newRoomRulesInput,
+                        onValueChange = { newRoomRulesInput = it },
+                        label = { Text("Group Rules (10 default rules included)") },
+                        minLines = 4,
+                        maxLines = 7,
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
@@ -3651,7 +3936,12 @@ private fun PulseChatMainHost(
                 Button(
                     onClick = {
                         showCreateRoomDialog = false
-                        createOrOpenTypedRoomAction(searchQuery, selectedRoomKind, newRoomRulesInput)
+                        createOrOpenTypedRoomAction(
+                            searchQuery,
+                            selectedRoomKind,
+                            newRoomDescriptionInput,
+                            newRoomRulesInput
+                        )
                     }
                 ) {
                     Text("Create")
@@ -4017,6 +4307,7 @@ private fun PulseChatMainHost(
                     targetRoomId.isNotBlank() -> {
                         val meta = roomMetaMap[currentRoomKey]
                         val kind = meta?.roomKind ?: ChatRoomKind.GROUP
+                        val role = meta?.roleFor(currentUserId) ?: GroupRole.OWNER
                         val isDmRoom = currentRoomKey.startsWith("dm_") || isCurrentSecretRoom
                         val canSendInRoom = meta?.canPostInRoom(currentUserId, isDmRoom) ?: true
                         val activeRoomTitle = formatRoomDisplayLabel(
@@ -4029,9 +4320,13 @@ private fun PulseChatMainHost(
                             roomId = currentRoomKey,
                             roomDisplayTitle = activeRoomTitle,
                             roomKind = kind,
+                            myRole = role,
                             isSecretChat = isCurrentSecretRoom,
                             memberCount = meta?.memberCount ?: 1,
-                            rulesText = meta?.rulesText.orEmpty(),
+                            onlineCount = meta?.onlineCount ?: 1,
+                            createdDateLabel = meta?.createdDateLabel.orEmpty().ifBlank { "Recent" },
+                            descriptionText = meta?.description.orEmpty(),
+                            rulesText = meta?.rulesText.orEmpty().ifBlank { defaultRulesText() },
                             pinnedText = meta?.pinnedText.orEmpty(),
                             pinnedSender = meta?.pinnedSender.orEmpty(),
                             isMuted = mutedRooms.contains(currentRoomKey),
@@ -4985,9 +5280,9 @@ private fun PulseChatMainHost(
                                     val isGeneralPulse = roomItem == GENERAL_PULSE_ROOM_ID
                                     val dmPartner = extractDmPartnerUid(roomItem, currentUserId)
                                     val countText = if (kind == ChatRoomKind.CHANNEL) {
-                                        "${meta?.memberCount ?: 1} subs"
+                                        "${meta?.memberCount ?: 1} subs • ${meta?.onlineCount ?: 1} online"
                                     } else {
-                                        "${meta?.memberCount ?: 1} members"
+                                        "${meta?.memberCount ?: 1} members • ${meta?.onlineCount ?: 1} online"
                                     }
                                     val displayLabel = formatRoomDisplayLabel(
                                         roomId = roomItem,
