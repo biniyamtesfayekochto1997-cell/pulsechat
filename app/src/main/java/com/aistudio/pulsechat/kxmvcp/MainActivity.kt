@@ -70,6 +70,7 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.google.firebase.FirebaseException
 import com.google.firebase.Timestamp
@@ -208,6 +209,124 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+@Composable
+fun EmailAuthGate(
+    onAuthenticated: () -> Unit
+) {
+    val authManager = remember { EmailAuthManager() }
+
+    LaunchedEffect(Unit) {
+        if (authManager.currentUser() != null) {
+            onAuthenticated()
+        }
+    }
+
+    var email by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var isSignUpMode by remember { mutableStateOf(false) }
+    var isLoading by remember { mutableStateOf(false) }
+    var statusMessage by remember { mutableStateOf<String?>(null) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(20.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(
+            text = if (isSignUpMode) "PulseChat - አዲስ መለያ ይፍጠሩ" else "PulseChat - ይግቡ",
+            style = MaterialTheme.typography.headlineSmall
+        )
+
+        Spacer(modifier = Modifier.height(16.dp))
+
+        OutlinedTextField(
+            value = email,
+            onValueChange = { email = it },
+            label = { Text("Email") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        OutlinedTextField(
+            value = password,
+            onValueChange = { password = it },
+            label = { Text("Password (8+, A-Z, a-z, 0-9, symbol)") },
+            visualTransformation = PasswordVisualTransformation(),
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        Spacer(modifier = Modifier.height(16.dp))
+
+        Button(
+            onClick = {
+                isLoading = true
+                statusMessage = null
+                if (isSignUpMode) {
+                    authManager.signUpWithEmail(email, password) { success, msg ->
+                        isLoading = false
+                        statusMessage = msg
+                        if (success) onAuthenticated()
+                    }
+                } else {
+                    authManager.signInWithEmail(email, password) { success, msg ->
+                        isLoading = false
+                        statusMessage = msg
+                        if (success) onAuthenticated()
+                    }
+                }
+            },
+            enabled = !isLoading,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(
+                if (isLoading) "በመጠባበቅ ላይ..."
+                else if (isSignUpMode) "ይመዝገቡ"
+                else "ይግቡ"
+            )
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        TextButton(
+            onClick = {
+                isSignUpMode = !isSignUpMode
+                statusMessage = null
+            }
+        ) {
+            Text(
+                if (isSignUpMode) "አካውንት አለዎት? ይግቡ"
+                else "አዲስ አካውንት ይፍጠሩ"
+            )
+        }
+
+        TextButton(
+            onClick = {
+                isLoading = true
+                authManager.sendPasswordReset(email) { _, msg ->
+                    isLoading = false
+                    statusMessage = msg
+                }
+            },
+            enabled = !isLoading
+        ) {
+            Text("ፓስወርድ ረሱ? (Reset Link)")
+        }
+
+        statusMessage?.let { msg ->
+            Spacer(modifier = Modifier.height(12.dp))
+            Text(
+                text = msg,
+                color = MaterialTheme.colorScheme.primary
+            )
+        }
+    }
+}
+
 private fun isSecretRoomId(roomId: String): Boolean {
     return roomId.trim().startsWith("secret_")
 }
@@ -340,71 +459,6 @@ private fun canViewerSeePhone(
         PhoneVisibilityMode.EVERYBODY -> true
         PhoneVisibilityMode.MY_CONTACTS -> viewerKeys.any { knownContactKeys.contains(it) }
         PhoneVisibilityMode.NOBODY -> false
-    }
-}
-
-private fun claimAndBindVerifiedPhoneAccount(
-    db: FirebaseFirestore,
-    authUid: String,
-    e164Phone: String,
-    onComplete: (resolvedAccountUid: String, errorMessage: String?) -> Unit
-) {
-    if (authUid.isBlank() || e164Phone.isBlank()) {
-        onComplete("", "Invalid verified phone account")
-        return
-    }
-    val indexRef = db.collection("phone_index").document(e164Phone)
-    db.runTransaction { tx ->
-        val snap = tx.get(indexRef)
-        if (snap.exists()) {
-            val existingOwnerUid = snap.getString("ownerUid")?.trim().orEmpty()
-            val existingAuthUid = snap.getString("authUid")?.trim().orEmpty()
-            if (existingOwnerUid.isNotBlank()) {
-                if (existingAuthUid.isNotBlank() && existingAuthUid != authUid) {
-                    throw IllegalStateException("This phone number is already bound to another verified account.")
-                }
-                tx.set(
-                    indexRef,
-                    mapOf(
-                        "phoneNumber" to e164Phone,
-                        "ownerUid" to existingOwnerUid,
-                        "authUid" to authUid,
-                        "lastVerifiedAt" to FieldValue.serverTimestamp()
-                    ),
-                    SetOptions.merge()
-                )
-                existingOwnerUid
-            } else {
-                tx.set(
-                    indexRef,
-                    mapOf(
-                        "phoneNumber" to e164Phone,
-                        "ownerUid" to authUid,
-                        "authUid" to authUid,
-                        "createdAt" to FieldValue.serverTimestamp(),
-                        "lastVerifiedAt" to FieldValue.serverTimestamp()
-                    ),
-                    SetOptions.merge()
-                )
-                authUid
-            }
-        } else {
-            tx.set(
-                indexRef,
-                mapOf(
-                    "phoneNumber" to e164Phone,
-                    "ownerUid" to authUid,
-                    "authUid" to authUid,
-                    "createdAt" to FieldValue.serverTimestamp(),
-                    "lastVerifiedAt" to FieldValue.serverTimestamp()
-                )
-            )
-            authUid
-        }
-    }.addOnSuccessListener { accountUid ->
-        onComplete(accountUid, null)
-    }.addOnFailureListener { e ->
-        onComplete("", e.message ?: "Failed to bind phone account")
     }
 }
 
@@ -2226,25 +2280,32 @@ private fun PulseChatMainHost() {
     }
 
     var isSignedIn by remember {
-        mutableStateOf(
-            prefs.getBoolean("signed_in", false) &&
-                auth.currentUser != null &&
-                !(prefs.getString("bound_account_uid", "").isNullOrBlank())
-        )
+        mutableStateOf(auth.currentUser != null)
     }
     var phoneNumber by remember {
         mutableStateOf(prefs.getString("phone_number", "") ?: "")
     }
     var accountUid by remember {
-        mutableStateOf(prefs.getString("bound_account_uid", "") ?: "")
+        mutableStateOf(auth.currentUser?.uid ?: (prefs.getString("bound_account_uid", "") ?: ""))
     }
-    val currentUserId = remember(accountUid, auth.currentUser?.uid) {
-        val bound = accountUid.trim()
+    val currentUserId = remember(accountUid, auth.currentUser?.uid, isSignedIn) {
         val liveAuth = auth.currentUser?.uid?.trim().orEmpty()
+        val bound = accountUid.trim()
         when {
-            bound.isNotBlank() -> bound
             liveAuth.isNotBlank() -> liveAuth
+            bound.isNotBlank() -> bound
             else -> "user_local"
+        }
+    }
+
+    LaunchedEffect(isSignedIn, auth.currentUser?.uid) {
+        val uid = auth.currentUser?.uid?.trim().orEmpty()
+        if (isSignedIn && uid.isNotBlank()) {
+            accountUid = uid
+            prefs.edit()
+                .putBoolean("signed_in", true)
+                .putString("bound_account_uid", uid)
+                .apply()
         }
     }
 
@@ -2373,6 +2434,7 @@ private fun PulseChatMainHost() {
                 mapOf(
                     "uid" to currentUserId,
                     "authUid" to (auth.currentUser?.uid ?: currentUserId),
+                    "email" to (auth.currentUser?.email ?: ""),
                     "phoneNumber" to e164Phone,
                     "displayName" to displayName.trim(),
                     "username" to username.trim(),
@@ -2439,121 +2501,6 @@ private fun PulseChatMainHost() {
     var showCreateRoomDialog by remember { mutableStateOf(false) }
     var showJoinCodeDialog by remember { mutableStateOf(false) }
     var showDirectChatDialog by remember { mutableStateOf(false) }
-
-    var storedVerificationId by remember { mutableStateOf<String?>(null) }
-    var codeSent by remember { mutableStateOf(false) }
-    var isSendingOtp by remember { mutableStateOf(false) }
-    var isVerifyingOtp by remember { mutableStateOf(false) }
-    var verificationCode by remember { mutableStateOf("") }
-    var authError by remember { mutableStateOf<String?>(null) }
-
-    fun finalizeVerifiedPhoneSignIn(verifiedPhone: String, firebaseUid: String) {
-        val e164 = normalizeE164Phone(verifiedPhone)
-        claimAndBindVerifiedPhoneAccount(
-            db = db,
-            authUid = firebaseUid,
-            e164Phone = e164
-        ) { boundUid, bindErr ->
-            isVerifyingOtp = false
-            if (bindErr != null || boundUid.isBlank()) {
-                authError = bindErr ?: "Could not verify phone ownership"
-                return@claimAndBindVerifiedPhoneAccount
-            }
-            accountUid = boundUid
-            phoneNumber = e164
-            prefs.edit()
-                .putBoolean("signed_in", true)
-                .putString("bound_account_uid", boundUid)
-                .putString("phone_number", e164)
-                .apply()
-            isSignedIn = true
-            codeSent = false
-            verificationCode = ""
-            storedVerificationId = null
-            authError = null
-        }
-    }
-
-    fun requestRealSmsOtp() {
-        val hostActivity = activity as? Activity
-        if (hostActivity == null) {
-            authError = "Activity context unavailable for SMS verification"
-            return
-        }
-        val e164 = normalizeE164Phone(phoneNumber)
-        if (e164.length < 10) {
-            authError = "Enter a valid phone number (e.g. 0911223344 or 911223344)"
-            return
-        }
-        isSendingOtp = true
-        authError = null
-
-        val callbacks = object : PhoneAuthProvider.OnVerificationStateChangedCallbacks() {
-            override fun onVerificationCompleted(credential: PhoneAuthCredential) {
-                auth.signInWithCredential(credential)
-                    .addOnSuccessListener { result ->
-                        isSendingOtp = false
-                        val uid = result.user?.uid.orEmpty()
-                        val verifiedPhone = result.user?.phoneNumber ?: e164
-                        finalizeVerifiedPhoneSignIn(verifiedPhone, uid)
-                    }
-                    .addOnFailureListener { e ->
-                        isSendingOtp = false
-                        authError = e.message ?: "Automatic verification failed"
-                    }
-            }
-
-            override fun onVerificationFailed(e: FirebaseException) {
-                isSendingOtp = false
-                authError = e.message ?: "Failed to send SMS code. Check Firebase Phone Auth setup."
-            }
-
-            override fun onCodeSent(
-                verificationId: String,
-                token: PhoneAuthProvider.ForceResendingToken
-            ) {
-                isSendingOtp = false
-                storedVerificationId = verificationId
-                codeSent = true
-                verificationCode = ""
-                authError = null
-            }
-        }
-
-        val options = PhoneAuthOptions.newBuilder(auth)
-            .setPhoneNumber(e164)
-            .setTimeout(60L, TimeUnit.SECONDS)
-            .setActivity(hostActivity)
-            .setCallbacks(callbacks)
-            .build()
-        PhoneAuthProvider.verifyPhoneNumber(options)
-    }
-
-    fun verifyEnteredOtpCode() {
-        val verId = storedVerificationId
-        val otp = verificationCode.trim()
-        if (verId.isNullOrBlank()) {
-            authError = "Request a verification code first"
-            return
-        }
-        if (otp.length < 6) {
-            authError = "Enter the 6-digit SMS verification code"
-            return
-        }
-        isVerifyingOtp = true
-        authError = null
-        val credential = PhoneAuthProvider.getCredential(verId, otp)
-        auth.signInWithCredential(credential)
-            .addOnSuccessListener { result ->
-                val uid = result.user?.uid.orEmpty()
-                val verifiedPhone = result.user?.phoneNumber ?: normalizeE164Phone(phoneNumber)
-                finalizeVerifiedPhoneSignIn(verifiedPhone, uid)
-            }
-            .addOnFailureListener { e ->
-                isVerifyingOtp = false
-                authError = e.message ?: "Invalid verification code"
-            }
-    }
 
     val roomMetaMap = remember { mutableStateMapOf<String, RoomSummaryMeta>() }
     val directoryProfiles = remember { mutableStateListOf<TelegramProfileInfo>() }
@@ -2791,6 +2738,7 @@ private fun PulseChatMainHost() {
                             mapOf(
                                 "uid" to currentUserId,
                                 "authUid" to (auth.currentUser?.uid ?: currentUserId),
+                                "email" to (auth.currentUser?.email ?: ""),
                                 "phoneNumber" to normalizeE164Phone(phoneNumber),
                                 "lastSeen" to FieldValue.serverTimestamp(),
                                 "phoneVisibility" to phoneVisibility.wireValue,
@@ -2801,10 +2749,6 @@ private fun PulseChatMainHost() {
                             ),
                             SetOptions.merge()
                         )
-
-                    if (displayName.isBlank() || username.isBlank()) {
-                        activeScreen = "profile"
-                    }
                 }
         }
     }
@@ -3565,105 +3509,21 @@ private fun PulseChatMainHost() {
     }
 
     if (!isSignedIn || auth.currentUser == null) {
-        val previewE164 = normalizeE164Phone(phoneNumber)
         Surface(
             modifier = Modifier.fillMaxSize(),
             color = MaterialTheme.colorScheme.background
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(20.dp),
-                verticalArrangement = Arrangement.Center,
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Text(
-                    text = "PulseChat Phone Verification & Restore",
-                    style = MaterialTheme.typography.headlineSmall
-                )
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    text = "Verify your phone number via SMS OTP to sign in or restore your account",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(modifier = Modifier.height(12.dp))
-
-                if (!codeSent) {
-                    OutlinedTextField(
-                        value = phoneNumber,
-                        onValueChange = {
-                            phoneNumber = it.filter { ch -> ch.isDigit() || ch == '+' }
-                            authError = null
-                        },
-                        label = { Text("Your phone number (+251)") },
-                        placeholder = { Text("e.g. 0911223344 or 911223344") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    if (previewE164.isNotBlank()) {
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = "Normalized ID: $previewE164",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Button(
-                        onClick = { requestRealSmsOtp() },
-                        enabled = !isSendingOtp,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(if (isSendingOtp) "Sending SMS Code..." else "Send SMS Verification Code")
-                    }
-                } else {
-                    Text(
-                        text = "SMS code sent to ${previewE164.ifBlank { phoneNumber.trim() }}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    OutlinedTextField(
-                        value = verificationCode,
-                        onValueChange = {
-                            verificationCode = it.filter { ch -> ch.isDigit() }.take(6)
-                            authError = null
-                        },
-                        label = { Text("6-digit SMS OTP") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TextButton(
-                            onClick = {
-                                codeSent = false
-                                storedVerificationId = null
-                                verificationCode = ""
-                                authError = null
-                            }
-                        ) {
-                            Text("Change number")
-                        }
-                        Button(
-                            onClick = { verifyEnteredOtpCode() },
-                            enabled = !isVerifyingOtp
-                        ) {
-                            Text(if (isVerifyingOtp) "Verifying..." else "Verify & Restore Account")
-                        }
-                    }
+            EmailAuthGate(
+                onAuthenticated = {
+                    val uid = auth.currentUser?.uid?.trim().orEmpty()
+                    accountUid = uid
+                    prefs.edit()
+                        .putBoolean("signed_in", true)
+                        .putString("bound_account_uid", uid)
+                        .apply()
+                    isSignedIn = true
                 }
-
-                if (authError != null) {
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        text = authError.orEmpty(),
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                }
-            }
+            )
         }
         return
     }
@@ -3676,7 +3536,7 @@ private fun PulseChatMainHost() {
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text(
-                        text = formatPhoneForDisplay(phoneNumber).ifBlank { "Verified Account" },
+                        text = auth.currentUser?.email ?: formatPhoneForDisplay(phoneNumber).ifBlank { "Verified Account" },
                         style = MaterialTheme.typography.titleLarge
                     )
                     Spacer(modifier = Modifier.height(4.dp))
@@ -3687,7 +3547,7 @@ private fun PulseChatMainHost() {
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = "OTP Verified & Cloud Backed Up • Coins: $userCoins",
+                        text = "Email Verified & Cloud Backed Up • Coins: $userCoins",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.primary
                     )
@@ -3751,9 +3611,6 @@ private fun PulseChatMainHost() {
                         targetRoomId = ""
                         inspectedPeerProfile = null
                         isSignedIn = false
-                        codeSent = false
-                        storedVerificationId = null
-                        verificationCode = ""
                     }
                 )
             }
@@ -4637,9 +4494,6 @@ private fun PulseChatMainHost() {
                                     auth.signOut()
                                     prefs.edit().putBoolean("signed_in", false).apply()
                                     isSignedIn = false
-                                    codeSent = false
-                                    storedVerificationId = null
-                                    verificationCode = ""
                                 },
                                 modifier = Modifier.fillMaxWidth()
                             ) {
@@ -5114,138 +4968,6 @@ private fun PulseChatMainHost() {
                     }
                 }
             }
-        }
-    }
-}
-package com.aistudio.pulsechat.kxmrcp
-
-import android.os.Bundle
-import androidx.activity.ComponentActivity
-import androidx.activity.compose.setContent
-import androidx.compose.foundation.layout.*
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.unit.dp
-
-// በ MainActivity.kt ውስጥ ያለውን ነባር ኮድ ሳያጠፉ ከታች ያለውን ፍሰት ማካተት ይችላሉ
-@Composable
-fun EmailAuthGate(
-    onAuthenticated: () -> Unit
-) {
-    val authManager = remember { EmailAuthManager() }
-
-    // ቀደም ሲል የገባ ተጠቃሚ ካለ ወዲያው ወደ ዋናው ስክሪን ይለፋል
-    LaunchedEffect(Unit) {
-        if (authManager.currentUser() != null) {
-            onAuthenticated()
-        }
-    }
-
-    var email by remember { mutableStateOf("") }
-    var password by remember { mutableStateOf("") }
-    var isSignUpMode by remember { mutableStateOf(false) }
-    var isLoading by remember { mutableStateOf(false) }
-    var statusMessage by remember { mutableStateOf<String?>(null) }
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(20.dp),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Text(
-            text = if (isSignUpMode) "PulseChat - አዲስ መለያ ይፍጠሩ" else "PulseChat - ይግቡ",
-            style = MaterialTheme.typography.headlineSmall
-        )
-
-        Spacer(modifier = Modifier.height(16.dp))
-
-        OutlinedTextField(
-            value = email,
-            onValueChange = { email = it },
-            label = { Text("Email") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth()
-        )
-
-        Spacer(modifier = Modifier.height(10.dp))
-
-        OutlinedTextField(
-            value = password,
-            onValueChange = { password = it },
-            label = { Text("Password (8+, A-Z, a-z, 0-9, symbol)") },
-            visualTransformation = PasswordVisualTransformation(),
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth()
-        )
-
-        Spacer(modifier = Modifier.height(16.dp))
-
-        Button(
-            onClick = {
-                isLoading = true
-                statusMessage = null
-                if (isSignUpMode) {
-                    authManager.signUpWithEmail(email, password) { success, msg ->
-                        isLoading = false
-                        statusMessage = msg
-                        if (success) onAuthenticated()
-                    }
-                } else {
-                    authManager.signInWithEmail(email, password) { success, msg ->
-                        isLoading = false
-                        statusMessage = msg
-                        if (success) onAuthenticated()
-                    }
-                }
-            },
-            enabled = !isLoading,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Text(
-                if (isLoading) "በመጠባበቅ ላይ..."
-                else if (isSignUpMode) "ይመዝገቡ"
-                else "ይግቡ"
-            )
-        }
-
-        Spacer(modifier = Modifier.height(8.dp))
-
-        TextButton(
-            onClick = {
-                isSignUpMode = !isSignUpMode
-                statusMessage = null
-            }
-        ) {
-            Text(
-                if (isSignUpMode) "አካውንት አለዎት? ይግቡ"
-                else "አዲስ አካውንት ይፍጠሩ"
-            )
-        }
-
-        TextButton(
-            onClick = {
-                isLoading = true
-                authManager.sendPasswordReset(email) { _, msg ->
-                    isLoading = false
-                    statusMessage = msg
-                }
-            },
-            enabled = !isLoading
-        ) {
-            Text("ፓስወርድ ረሱ? (Reset Link)")
-        }
-
-        statusMessage?.let { msg ->
-            Spacer(modifier = Modifier.height(12.dp))
-            Text(
-                text = msg,
-                color = MaterialTheme.colorScheme.primary
-            )
         }
     }
 }
