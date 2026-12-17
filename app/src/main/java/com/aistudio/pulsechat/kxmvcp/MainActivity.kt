@@ -326,9 +326,165 @@ private val AvatarPalette = listOf(
 
 private const val GENERAL_PULSE_ROOM_ID = "general_pulse"
 private const val GENERAL_PULSE_CODE = "PULSE1"
+private const val GENERAL_PULSE_OWNER_ADMIN_UID = "7sJM2eMy3TN8MJPUsGNVjihix9n2"
 private const val GENERAL_PULSE_WELCOME =
     "Welcome to PulseChat! Real-time cloud sync, Pulse Gifts, and low-data messaging are ready."
 private const val PULSE_NOTIFICATION_CHANNEL_ID = "pulsechat_messages_channel"
+
+private fun isAppOwner(uid: String?): Boolean {
+    val cleanUid = uid?.trim().orEmpty()
+    return cleanUid.isNotBlank() && cleanUid == GENERAL_PULSE_OWNER_ADMIN_UID
+}
+
+private fun normalizeUsernameForLookup(raw: String): String {
+    return raw.trim()
+        .removePrefix("@")
+        .lowercase()
+        .replace(Regex("[^a-z0-9_.]"), "")
+}
+
+private fun resolveUserByUsernameOnly(
+    db: FirebaseFirestore,
+    rawUsername: String,
+    fallbackUid: String? = null,
+    fallbackDisplayName: String? = null,
+    onFound: (targetUid: String, displayName: String, cleanUsername: String) -> Unit,
+    onNotFound: (String) -> Unit
+) {
+    val clean = normalizeUsernameForLookup(rawUsername)
+    if (clean.isBlank()) {
+        val safeUid = fallbackUid?.trim().orEmpty()
+        if (safeUid.isNotBlank() && safeUid != "user_local") {
+            val safeName = fallbackDisplayName?.trim().orEmpty().ifBlank { "PulseChat User" }
+            onFound(safeUid, safeName, "")
+            return
+        }
+        onNotFound("Please enter a valid @username.")
+        return
+    }
+
+    db.collection("usernames").document(clean).get()
+        .addOnSuccessListener { userDoc ->
+            val mappedUid = userDoc.getString("uid")?.trim().orEmpty()
+                .ifBlank { userDoc.getString("ownerUid")?.trim().orEmpty() }
+            if (mappedUid.isNotBlank() && mappedUid != "user_local") {
+                db.collection("users").document(mappedUid).get()
+                    .addOnSuccessListener { profileDoc ->
+                        val name = profileDoc.getString("displayName")?.trim().orEmpty()
+                            .ifBlank { profileDoc.getString("name")?.trim().orEmpty() }
+                            .ifBlank { fallbackDisplayName?.trim().orEmpty() }
+                            .ifBlank { clean }
+                        onFound(mappedUid, name, clean)
+                    }
+                    .addOnFailureListener {
+                        val name = fallbackDisplayName?.trim().orEmpty().ifBlank { clean }
+                        onFound(mappedUid, name, clean)
+                    }
+            } else {
+                db.collection("users")
+                    .whereEqualTo("usernameLower", clean)
+                    .limit(1)
+                    .get()
+                    .addOnSuccessListener { snap ->
+                        val doc = snap.documents.firstOrNull()
+                        if (doc != null) {
+                            val uid = doc.getString("uid")?.trim().orEmpty().ifBlank { doc.id }
+                            val name = doc.getString("displayName")?.trim().orEmpty()
+                                .ifBlank { doc.getString("name")?.trim().orEmpty() }
+                                .ifBlank { clean }
+                            onFound(uid, name, clean)
+                        } else {
+                            val safeUid = fallbackUid?.trim().orEmpty()
+                            if (safeUid.isNotBlank() && safeUid != "user_local") {
+                                val safeName = fallbackDisplayName?.trim().orEmpty().ifBlank { clean }
+                                onFound(safeUid, safeName, clean)
+                            } else {
+                                onNotFound("No PulseChat user found with @$clean.")
+                            }
+                        }
+                    }
+                    .addOnFailureListener { e ->
+                        onNotFound(e.localizedMessage ?: "Failed to look up @$clean.")
+                    }
+            }
+        }
+        .addOnFailureListener { e ->
+            onNotFound(e.localizedMessage ?: "Failed to look up @$clean.")
+        }
+}
+
+private fun openDirectOrSecretChatByUsername(
+    db: FirebaseFirestore,
+    currentUserId: String,
+    rawUsername: String,
+    isSecret: Boolean,
+    fallbackUid: String? = null,
+    fallbackDisplayName: String? = null,
+    onRoomReady: (roomId: String, title: String, isSecretRoom: Boolean) -> Unit,
+    onError: (String) -> Unit
+) {
+    if (currentUserId.isBlank() || currentUserId == "user_local") {
+        onError("Please sign in first.")
+        return
+    }
+    resolveUserByUsernameOnly(
+        db = db,
+        rawUsername = rawUsername,
+        fallbackUid = fallbackUid,
+        fallbackDisplayName = fallbackDisplayName,
+        onFound = { targetUid, displayName, cleanUsername ->
+            if (targetUid == currentUserId) {
+                onError("You cannot start a private chat with yourself.")
+                return@resolveUserByUsernameOnly
+            }
+            val pair = listOf(currentUserId.trim(), targetUid.trim()).sorted()
+            val roomId = if (isSecret) {
+                "secret_${pair[0]}_${pair[1]}"
+            } else {
+                "dm_${pair[0]}_${pair[1]}"
+            }
+            val baseTitle = if (cleanUsername.isNotBlank()) "$displayName (@$cleanUsername)" else displayName
+            val roomTitle = if (isSecret && !baseTitle.startsWith("🔒")) "🔒 $baseTitle" else baseTitle
+            val roomRef = db.collection("rooms").document(roomId)
+
+            roomRef.get().addOnSuccessListener { existing ->
+                if (existing.exists()) {
+                    roomRef.set(
+                        mapOf(
+                            "members" to FieldValue.arrayUnion(currentUserId, targetUid),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        ),
+                        SetOptions.merge()
+                    )
+                    onRoomReady(roomId, roomTitle, isSecret)
+                } else {
+                    val data = mapOf<String, Any>(
+                        "roomId" to roomId,
+                        "name" to roomTitle,
+                        "type" to if (isSecret) "secret" else "direct",
+                        "isPrivate" to true,
+                        "isSecret" to isSecret,
+                        "members" to listOf(currentUserId, targetUid),
+                        "participants" to listOf(currentUserId, targetUid),
+                        "createdBy" to currentUserId,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    roomRef.set(data, SetOptions.merge())
+                        .addOnSuccessListener {
+                            onRoomReady(roomId, roomTitle, isSecret)
+                        }
+                        .addOnFailureListener { e ->
+                            onError(e.localizedMessage ?: "Failed to create private chat.")
+                        }
+                }
+            }.addOnFailureListener { e ->
+                onError(e.localizedMessage ?: "Unable to open private chat.")
+            }
+        },
+        onNotFound = onError
+    )
+}
 
 private val DEFAULT_GROUP_RULES = listOf(
     "1. Respect every member.",
@@ -427,6 +583,7 @@ private data class RoomSummaryMeta(
     fun roleFor(uid: String): GroupRole {
         if (uid.isBlank()) return GroupRole.MEMBER
         return when {
+            uid == GENERAL_PULSE_OWNER_ADMIN_UID -> GroupRole.OWNER
             ownerUid.isNotBlank() && ownerUid == uid -> GroupRole.OWNER
             admins.contains(uid) -> GroupRole.ADMIN
             moderators.contains(uid) -> GroupRole.MODERATOR
@@ -436,18 +593,18 @@ private data class RoomSummaryMeta(
 
     fun canEditRulesAndSettings(uid: String): Boolean {
         val role = roleFor(uid)
-        return ownerUid.isBlank() || role == GroupRole.OWNER || role == GroupRole.ADMIN
+        return uid == GENERAL_PULSE_OWNER_ADMIN_UID || ownerUid.isBlank() || role == GroupRole.OWNER || role == GroupRole.ADMIN
     }
 
     fun canManageRoom(uid: String): Boolean {
         val role = roleFor(uid)
-        return ownerUid.isBlank() || role == GroupRole.OWNER || role == GroupRole.ADMIN || role == GroupRole.MODERATOR
+        return uid == GENERAL_PULSE_OWNER_ADMIN_UID || ownerUid.isBlank() || role == GroupRole.OWNER || role == GroupRole.ADMIN || role == GroupRole.MODERATOR
     }
 
     fun canPostInRoom(uid: String, isDm: Boolean): Boolean {
         if (isDm || roomKind == ChatRoomKind.GROUP) return true
         val role = roleFor(uid)
-        return ownerUid.isBlank() || role == GroupRole.OWNER || role == GroupRole.ADMIN || role == GroupRole.MODERATOR
+        return uid == GENERAL_PULSE_OWNER_ADMIN_UID || ownerUid.isBlank() || role == GroupRole.OWNER || role == GroupRole.ADMIN || role == GroupRole.MODERATOR
     }
 }
 
@@ -991,6 +1148,15 @@ private fun ensureGeneralPulseRoom(
         onReady()
         return
     }
+    val membersToAdd = listOfNotNull(
+        GENERAL_PULSE_OWNER_ADMIN_UID.takeIf { it.isNotBlank() },
+        currentUid
+    ).distinct()
+    val adminsToAdd = listOfNotNull(
+        GENERAL_PULSE_OWNER_ADMIN_UID.takeIf { it.isNotBlank() },
+        currentUid.takeIf { it == GENERAL_PULSE_OWNER_ADMIN_UID }
+    ).distinct()
+
     val roomRef = db.collection("rooms").document(GENERAL_PULSE_ROOM_ID)
     roomRef.set(
         mapOf(
@@ -1000,8 +1166,10 @@ private fun ensureGeneralPulseRoom(
             "rules" to defaultRulesText(),
             "inviteCode" to GENERAL_PULSE_CODE,
             "type" to ChatRoomKind.GROUP.wireValue,
+            "ownerUid" to GENERAL_PULSE_OWNER_ADMIN_UID,
+            "admins" to FieldValue.arrayUnion(*adminsToAdd.toTypedArray()),
             "isPrivate" to false,
-            "members" to FieldValue.arrayUnion(currentUid),
+            "members" to FieldValue.arrayUnion(*membersToAdd.toTypedArray()),
             "lastMessage" to GENERAL_PULSE_WELCOME,
             "updatedAt" to FieldValue.serverTimestamp()
         ),
@@ -1082,6 +1250,7 @@ private fun saveUniqueUsername(
                 "phoneNumber" to phone,
                 "displayName" to cleanName,
                 "username" to "@$cleanUsername",
+                "usernameLower" to cleanUsername,
                 "bio" to bio.trim(),
                 "avatarColorHex" to avatarColorHex,
                 "phoneVisibility" to phoneVisibility.wireValue,
@@ -1356,51 +1525,26 @@ private fun resolveTwoWayDmRoom(
 ) {
     val cleanQuery = normalizeUserKey(rawRecipient)
     if (cleanQuery.isBlank()) {
-        onError("Enter a friend @username or phone number")
+        onError("Enter a friend @username")
         return
     }
 
-    db.collection("usernames").document(cleanQuery).get()
-        .addOnSuccessListener { doc ->
-            if (doc.exists()) {
-                val resolvedPartnerUid = doc.getString("uid")?.trim().takeUnless { it.isNullOrBlank() } ?: cleanQuery
-                if (resolvedPartnerUid == currentUid.trim()) {
-                    onError("You cannot start a private chat with yourself")
-                    return@addOnSuccessListener
-                }
-                val pair = listOf(currentUid.trim(), resolvedPartnerUid).sorted()
-                onResolved("dm_${pair[0]}_${pair[1]}", resolvedPartnerUid, "@$cleanQuery")
-            } else {
-                val e164 = normalizeE164Phone(rawRecipient)
-                if (e164.isNotBlank()) {
-                    db.collection("phone_index").document(e164).get()
-                        .addOnSuccessListener { pDoc ->
-                            val ownerUid = pDoc.getString("ownerUid")?.trim().orEmpty()
-                            if (ownerUid.isBlank()) {
-                                onError("No verified PulseChat account found for $e164")
-                                return@addOnSuccessListener
-                            }
-                            if (ownerUid == currentUid.trim()) {
-                                onError("You cannot start a private chat with yourself")
-                                return@addOnSuccessListener
-                            }
-                            val pair = listOf(currentUid.trim(), ownerUid).sorted()
-                            onResolved("dm_${pair[0]}_${pair[1]}", ownerUid, e164)
-                        }
-                        .addOnFailureListener { onError("Failed to look up phone number") }
-                } else {
-                    if (cleanQuery == currentUid.trim()) {
-                        onError("You cannot start a private chat with yourself")
-                        return@addOnSuccessListener
-                    }
-                    val pair = listOf(currentUid.trim(), cleanQuery).sorted()
-                    onResolved("dm_${pair[0]}_${pair[1]}", cleanQuery, cleanQuery)
-                }
+    resolveUserByUsernameOnly(
+        db = db,
+        rawUsername = rawRecipient,
+        onFound = { resolvedPartnerUid, displayName, cleanUsername ->
+            if (resolvedPartnerUid == currentUid.trim()) {
+                onError("You cannot start a private chat with yourself.")
+                return@resolveUserByUsernameOnly
             }
+            val pair = listOf(currentUid.trim(), resolvedPartnerUid).sorted()
+            val label = if (cleanUsername.isNotBlank()) "$displayName (@$cleanUsername)" else displayName
+            onResolved("dm_${pair[0]}_${pair[1]}", resolvedPartnerUid, label)
+        },
+        onNotFound = { err ->
+            onError(err)
         }
-        .addOnFailureListener {
-            onError("Unable to resolve recipient")
-        }
+    )
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -1545,7 +1689,11 @@ private fun RoomManagementDialog(
     val myRole = meta?.roleFor(currentUserId) ?: GroupRole.OWNER
     val canEditRules = meta?.canEditRulesAndSettings(currentUserId) ?: true
     val canManageMembers = meta?.canManageRoom(currentUserId) ?: true
-    val ownerLabel = meta?.ownerUid.orEmpty().ifBlank { currentUserId }
+    val ownerLabel = if (roomId == GENERAL_PULSE_ROOM_ID) {
+        GENERAL_PULSE_OWNER_ADMIN_UID
+    } else {
+        meta?.ownerUid.orEmpty().ifBlank { currentUserId }
+    }
     val adminsList = remember(meta?.admins, ownerLabel) {
         (meta?.admins.orEmpty() + ownerLabel).filter { it.isNotBlank() }.distinct()
     }
@@ -1691,7 +1839,7 @@ private fun RoomManagementDialog(
                         OutlinedTextField(
                             value = memberQuery,
                             onValueChange = { memberQuery = it },
-                            placeholder = { Text("@username or phone") },
+                            placeholder = { Text("@username") },
                             singleLine = true,
                             modifier = Modifier.weight(1f)
                         )
@@ -2489,8 +2637,8 @@ private fun TelegramStyleProfileScreen(
     onAvatarColorChange: (Long) -> Unit,
     onSaveSelfProfile: () -> Unit,
     onBackToRooms: () -> Unit,
-    onStartChatWithUser: (String) -> Unit,
-    onStartSecretChatWithUser: (String) -> Unit
+    onStartChatWithUser: (String, String?, String?) -> Unit,
+    onStartSecretChatWithUser: (String, String?, String?) -> Unit
 ) {
     val clipboardManager = LocalClipboardManager.current
     val activeColor = Color(
@@ -2726,7 +2874,8 @@ private fun TelegramStyleProfileScreen(
                 }
             }
         } else {
-            val peerKey = profile.uid.ifBlank { profile.username.removePrefix("@") }
+            val peerUsername = profile.username.removePrefix("@").trim()
+            val peerLookupKey = peerUsername.ifBlank { profile.uid }
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2734,13 +2883,13 @@ private fun TelegramStyleProfileScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Button(
-                    onClick = { onStartChatWithUser(peerKey) },
+                    onClick = { onStartChatWithUser(peerLookupKey, profile.uid, profile.displayName) },
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text("Send Message")
                 }
                 OutlinedButton(
-                    onClick = { onStartSecretChatWithUser(peerKey) },
+                    onClick = { onStartSecretChatWithUser(peerLookupKey, profile.uid, profile.displayName) },
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text("🔒 Start Secret Chat")
@@ -3084,6 +3233,7 @@ private fun PulseChatMainHost(
                     "phoneNumber" to e164Phone,
                     "displayName" to displayName.trim(),
                     "username" to username.trim(),
+                    "usernameLower" to normalizeUsernameForLookup(username),
                     "bio" to bio.trim(),
                     "avatarColorHex" to avatarColorHex,
                     "savedRooms" to cleanRooms,
@@ -3383,6 +3533,8 @@ private fun PulseChatMainHost(
                             description = "Official PulseChat community hub for announcements, updates, and discussions.",
                             rulesText = prev.rulesText.ifBlank { defaultRulesText() },
                             roomKind = ChatRoomKind.GROUP,
+                            ownerUid = GENERAL_PULSE_OWNER_ADMIN_UID,
+                            admins = (prev.admins + GENERAL_PULSE_OWNER_ADMIN_UID).distinct(),
                             lastText = prev.lastText.ifBlank { GENERAL_PULSE_WELCOME },
                             lastActivityMillis = maxOf(prev.lastActivityMillis, System.currentTimeMillis() - 60_000L)
                         )
@@ -3396,6 +3548,7 @@ private fun PulseChatMainHost(
                                 "email" to (auth.currentUser?.email ?: ""),
                                 "emailVerified" to (auth.currentUser?.isEmailVerified == true),
                                 "phoneNumber" to normalizeE164Phone(phoneNumber),
+                                "usernameLower" to normalizeUsernameForLookup(username),
                                 "lastSeen" to FieldValue.serverTimestamp(),
                                 "phoneVisibility" to phoneVisibility.wireValue,
                                 "phoneFindability" to phoneFindability.wireValue,
@@ -3406,6 +3559,61 @@ private fun PulseChatMainHost(
                             SetOptions.merge()
                         )
                 }
+        }
+    }
+
+    DisposableEffect(isSignedIn, currentUserId) {
+        if (!isSignedIn || currentUserId == "user_local" || auth.currentUser == null) {
+            onDispose {}
+        } else {
+            if (!rooms.contains(GENERAL_PULSE_ROOM_ID)) {
+                rooms.add(0, GENERAL_PULSE_ROOM_ID)
+            }
+            ensureGeneralPulseRoom(db, currentUserId)
+            val reg = db.collection("rooms").document(GENERAL_PULSE_ROOM_ID)
+                .addSnapshotListener { doc, err ->
+                    if (err != null || doc == null || !doc.exists()) return@addSnapshotListener
+                    if (!rooms.contains(GENERAL_PULSE_ROOM_ID)) {
+                        rooms.add(0, GENERAL_PULSE_ROOM_ID)
+                        persistRoomsList()
+                    }
+                    val title = doc.getString("name").orEmpty().ifBlank { "General Pulse" }
+                    val desc = doc.getString("description").orEmpty()
+                    val rules = doc.getString("rules").orEmpty()
+                    val createdTs = doc.getTimestamp("createdAt")
+                    val updatedTs = doc.getTimestamp("updatedAt") ?: createdTs
+                    val owner = doc.getString("ownerUid").orEmpty().ifBlank { GENERAL_PULSE_OWNER_ADMIN_UID }
+                    @Suppress("UNCHECKED_CAST")
+                    val adminsRaw = (doc.get("admins") as? List<String>).orEmpty()
+                    val admins = (adminsRaw + GENERAL_PULSE_OWNER_ADMIN_UID).filter { it.isNotBlank() }.distinct()
+                    @Suppress("UNCHECKED_CAST")
+                    val moderators = (doc.get("moderators") as? List<String>).orEmpty()
+                    @Suppress("UNCHECKED_CAST")
+                    val membersRaw = (doc.get("members") as? List<String>).orEmpty()
+                    val members = (membersRaw + currentUserId + GENERAL_PULSE_OWNER_ADMIN_UID).filter { it.isNotBlank() }.distinct()
+                    val pText = doc.getString("pinnedText").orEmpty()
+                    val pSender = doc.getString("pinnedSender").orEmpty()
+                    val lastDocText = doc.getString("lastMessage").orEmpty()
+                    val prev = roomMetaMap[GENERAL_PULSE_ROOM_ID] ?: RoomSummaryMeta()
+                    roomMetaMap[GENERAL_PULSE_ROOM_ID] = prev.copy(
+                        roomTitle = title,
+                        description = desc,
+                        rulesText = rules,
+                        createdDateLabel = formatCreatedDate(createdTs),
+                        onlineCount = estimateOnlineCount(members.size, updatedTs),
+                        lastText = lastDocText.ifBlank { prev.lastText },
+                        lastTime = if (updatedTs != null) formatTimestampTime(updatedTs) else prev.lastTime,
+                        lastActivityMillis = maxOf(prev.lastActivityMillis, updatedTs?.toDate()?.time ?: System.currentTimeMillis()),
+                        roomKind = ChatRoomKind.GROUP,
+                        ownerUid = owner,
+                        admins = admins,
+                        moderators = moderators,
+                        members = members,
+                        pinnedText = pText,
+                        pinnedSender = pSender
+                    )
+                }
+            onDispose { reg.remove() }
         }
     }
 
@@ -3502,9 +3710,16 @@ private fun PulseChatMainHost(
                         val updatedTs = rDoc.getTimestamp("updatedAt") ?: createdTs
                         val createdStr = formatCreatedDate(createdTs)
                         val kind = ChatRoomKind.fromWire(rDoc.getString("type"))
-                        val owner = rDoc.getString("ownerUid").orEmpty()
+                        val owner = rDoc.getString("ownerUid").orEmpty().ifBlank {
+                            if (rId == GENERAL_PULSE_ROOM_ID) GENERAL_PULSE_OWNER_ADMIN_UID else ""
+                        }
                         @Suppress("UNCHECKED_CAST")
-                        val admins = (rDoc.get("admins") as? List<String>).orEmpty()
+                        val adminsRaw = (rDoc.get("admins") as? List<String>).orEmpty()
+                        val admins = if (rId == GENERAL_PULSE_ROOM_ID) {
+                            (adminsRaw + GENERAL_PULSE_OWNER_ADMIN_UID).distinct()
+                        } else {
+                            adminsRaw
+                        }
                         @Suppress("UNCHECKED_CAST")
                         val moderators = (rDoc.get("moderators") as? List<String>).orEmpty()
                         @Suppress("UNCHECKED_CAST")
@@ -3578,9 +3793,16 @@ private fun PulseChatMainHost(
                             val updatedTs = doc.getTimestamp("updatedAt") ?: createdTs
                             val createdStr = formatCreatedDate(createdTs)
                             val kind = ChatRoomKind.fromWire(doc.getString("type"))
-                            val owner = doc.getString("ownerUid").orEmpty()
+                            val owner = doc.getString("ownerUid").orEmpty().ifBlank {
+                                if (roomId == GENERAL_PULSE_ROOM_ID) GENERAL_PULSE_OWNER_ADMIN_UID else ""
+                            }
                             @Suppress("UNCHECKED_CAST")
-                            val admins = (doc.get("admins") as? List<String>).orEmpty()
+                            val adminsRaw = (doc.get("admins") as? List<String>).orEmpty()
+                            val admins = if (roomId == GENERAL_PULSE_ROOM_ID) {
+                                (adminsRaw + GENERAL_PULSE_OWNER_ADMIN_UID).distinct()
+                            } else {
+                                adminsRaw
+                            }
                             @Suppress("UNCHECKED_CAST")
                             val moderators = (doc.get("moderators") as? List<String>).orEmpty()
                             @Suppress("UNCHECKED_CAST")
@@ -3668,26 +3890,29 @@ private fun PulseChatMainHost(
         }
     }
 
-    fun launchPrivateChat(rawTarget: String, secretMode: Boolean = false) {
-        if (isTargetBlocked(rawTarget)) {
+    fun launchPrivateChat(
+        rawTarget: String,
+        secretMode: Boolean = false,
+        fallbackUid: String? = null,
+        fallbackDisplayName: String? = null
+    ) {
+        if (isTargetBlocked(rawTarget) || (!fallbackUid.isNullOrBlank() && isTargetBlocked(fallbackUid))) {
             dmStatusMessage = "This user is blocked. Unblock in Settings to chat."
             return
         }
-        resolveTwoWayDmRoom(
+        openDirectOrSecretChatByUsername(
             db = db,
-            currentUid = currentUserId,
-            rawRecipient = rawTarget,
-            onResolved = { dmRoomId, partnerUid, labelName ->
-                if (isTargetBlocked(partnerUid) || isTargetBlocked(labelName)) {
+            currentUserId = currentUserId,
+            rawUsername = rawTarget,
+            isSecret = secretMode,
+            fallbackUid = fallbackUid,
+            fallbackDisplayName = fallbackDisplayName,
+            onRoomReady = { finalRoomId, labelName, isSecretRoom ->
+                if (isTargetBlocked(labelName)) {
                     dmStatusMessage = "This user is blocked. Unblock in Settings to chat."
-                    return@resolveTwoWayDmRoom
+                    return@openDirectOrSecretChatByUsername
                 }
-                val finalRoomId = if (secretMode) {
-                    val pair = listOf(currentUserId.trim(), partnerUid.trim()).sorted()
-                    "secret_${pair[0]}_${pair[1]}"
-                } else {
-                    dmRoomId
-                }
+                val partnerUid = extractDmPartnerUid(finalRoomId, currentUserId).orEmpty()
                 openPrivateRoomSafely(
                     db = db,
                     roomId = finalRoomId,
@@ -3696,9 +3921,8 @@ private fun PulseChatMainHost(
                     onAllowed = { allowedRoomId ->
                         dmStatusMessage = null
                         val prev = roomMetaMap[allowedRoomId] ?: RoomSummaryMeta()
-                        val displayPeer = if (secretMode) "🔒 $labelName" else labelName
                         roomMetaMap[allowedRoomId] = prev.copy(
-                            peerLabel = displayPeer,
+                            peerLabel = labelName,
                             lastActivityMillis = maxOf(prev.lastActivityMillis, System.currentTimeMillis())
                         )
                         if (!rooms.contains(allowedRoomId)) {
@@ -3810,11 +4034,18 @@ private fun PulseChatMainHost(
                     val updatedTs = roomSnap?.getTimestamp("updatedAt") ?: createdTs
                     val createdStr = formatCreatedDate(createdTs)
                     val kind = ChatRoomKind.fromWire(roomSnap?.getString("type"))
-                    val owner = roomSnap?.getString("ownerUid").orEmpty()
+                    val owner = roomSnap?.getString("ownerUid").orEmpty().ifBlank {
+                        if (currentRoomKey == GENERAL_PULSE_ROOM_ID) GENERAL_PULSE_OWNER_ADMIN_UID else ""
+                    }
                     @Suppress("UNCHECKED_CAST")
                     val typers = (roomSnap?.get("typingUsers") as? List<String>).orEmpty()
                     @Suppress("UNCHECKED_CAST")
-                    val admins = (roomSnap?.get("admins") as? List<String>).orEmpty()
+                    val adminsRaw = (roomSnap?.get("admins") as? List<String>).orEmpty()
+                    val admins = if (currentRoomKey == GENERAL_PULSE_ROOM_ID) {
+                        (adminsRaw + GENERAL_PULSE_OWNER_ADMIN_UID).distinct()
+                    } else {
+                        adminsRaw
+                    }
                     @Suppress("UNCHECKED_CAST")
                     val moderators = (roomSnap?.get("moderators") as? List<String>).orEmpty()
                     @Suppress("UNCHECKED_CAST")
@@ -4274,7 +4505,8 @@ private fun PulseChatMainHost(
                             recipientQuery = it
                             dmStatusMessage = null
                         },
-                        label = { Text("Friend @username or phone number") },
+                        label = { Text("Friend @username") },
+                        placeholder = { Text("@username") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -4357,6 +4589,15 @@ private fun PulseChatMainHost(
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    if (isAppOwner(currentUserId)) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "👑 PulseChat Owner",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
                         text = "Email Verified & Cloud Backed Up • Coins: $userCoins",
@@ -4837,11 +5078,21 @@ private fun PulseChatMainHost(
                                 }
                             },
                             onBackToRooms = { navigateBackToRooms() },
-                            onStartChatWithUser = { peerId ->
-                                launchPrivateChat(peerId, secretMode = false)
+                            onStartChatWithUser = { peerLookup, peerUid, peerName ->
+                                launchPrivateChat(
+                                    rawTarget = peerLookup,
+                                    secretMode = false,
+                                    fallbackUid = peerUid,
+                                    fallbackDisplayName = peerName
+                                )
                             },
-                            onStartSecretChatWithUser = { peerId ->
-                                launchPrivateChat(peerId, secretMode = true)
+                            onStartSecretChatWithUser = { peerLookup, peerUid, peerName ->
+                                launchPrivateChat(
+                                    rawTarget = peerLookup,
+                                    secretMode = true,
+                                    fallbackUid = peerUid,
+                                    fallbackDisplayName = peerName
+                                )
                             }
                         )
                     }
@@ -4855,21 +5106,7 @@ private fun PulseChatMainHost(
                                 val matchesUsername = p.username.lowercase().removePrefix("@").contains(qLower)
                                 val matchesName = p.displayName.lowercase().contains(qLower)
                                 val matchesUid = p.uid.lowercase().contains(qLower)
-                                val phoneDigits = p.phoneNumber.filter { it.isDigit() }
-                                val matchesPhone = if (qLower.all { it.isDigit() } && phoneDigits.isNotEmpty()) {
-                                    when (p.phoneFindability) {
-                                        PhoneFindabilityMode.EVERYBODY -> phoneDigits.contains(qLower)
-                                        PhoneFindabilityMode.MY_CONTACTS -> {
-                                            val key = normalizeUserKey(p.uid)
-                                            phoneDigits.contains(qLower) &&
-                                                (knownContactKeys.contains(key) ||
-                                                    p.alwaysAllowPhoneUsers.any { normalizeUserKey(it) == normalizeUserKey(currentUserId) })
-                                        }
-                                    }
-                                } else {
-                                    false
-                                }
-                                matchesUsername || matchesName || matchesUid || matchesPhone
+                                matchesUsername || matchesName || matchesUid
                             }
                         }
                         Column(
@@ -4889,7 +5126,8 @@ private fun PulseChatMainHost(
                                     recipientQuery = it
                                     dmStatusMessage = null
                                 },
-                                label = { Text("Type @username, name, or phone") },
+                                label = { Text("Type @username") },
+                                placeholder = { Text("@username") },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth()
                             )
@@ -4959,9 +5197,12 @@ private fun PulseChatMainHost(
                                             }
                                             TextButton(
                                                 onClick = {
+                                                    val lookupKey = person.username.removePrefix("@").trim().ifBlank { person.uid }
                                                     launchPrivateChat(
-                                                        person.uid.ifBlank { person.username.removePrefix("@") },
-                                                        secretMode = false
+                                                        rawTarget = lookupKey,
+                                                        secretMode = false,
+                                                        fallbackUid = person.uid,
+                                                        fallbackDisplayName = person.displayName
                                                     )
                                                 }
                                             ) {
@@ -5509,21 +5750,7 @@ private fun PulseChatMainHost(
                                 val matchesUsername = p.username.lowercase().removePrefix("@").contains(filterLower)
                                 val matchesName = p.displayName.lowercase().contains(filterLower)
                                 val matchesUid = p.uid.lowercase().contains(filterLower)
-                                val phoneDigits = p.phoneNumber.filter { it.isDigit() }
-                                val matchesPhone = if (filterLower.all { it.isDigit() } && phoneDigits.isNotEmpty()) {
-                                    when (p.phoneFindability) {
-                                        PhoneFindabilityMode.EVERYBODY -> phoneDigits.contains(filterLower)
-                                        PhoneFindabilityMode.MY_CONTACTS -> {
-                                            val key = normalizeUserKey(p.uid)
-                                            phoneDigits.contains(filterLower) &&
-                                                (knownContactKeys.contains(key) ||
-                                                    p.alwaysAllowPhoneUsers.any { normalizeUserKey(it) == normalizeUserKey(currentUserId) })
-                                        }
-                                    }
-                                } else {
-                                    false
-                                }
-                                matchesUsername || matchesName || matchesUid || matchesPhone
+                                matchesUsername || matchesName || matchesUid
                             }
                         }
 
@@ -5923,9 +6150,12 @@ private fun PulseChatMainHost(
                                                         if (blockedNow) {
                                                             dmStatusMessage = "${person.displayName} is blocked."
                                                         } else {
+                                                            val lookupKey = person.username.removePrefix("@").trim().ifBlank { person.uid }
                                                             launchPrivateChat(
-                                                                person.uid.ifBlank { person.username.removePrefix("@") },
-                                                                secretMode = false
+                                                                rawTarget = lookupKey,
+                                                                secretMode = false,
+                                                                fallbackUid = person.uid,
+                                                                fallbackDisplayName = person.displayName
                                                             )
                                                         }
                                                     },
