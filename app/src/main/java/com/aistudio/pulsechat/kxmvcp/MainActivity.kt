@@ -437,49 +437,52 @@ private fun openDirectOrSecretChatByUsername(
                 onError("You cannot start a private chat with yourself.")
                 return@resolveUserByUsernameOnly
             }
+            // Strict 1-to-1 pair between currentUserId and targetUid only
             val pair = listOf(currentUserId.trim(), targetUid.trim()).sorted()
-            val roomId = if (isSecret) {
-                "secret_${pair[0]}_${pair[1]}"
-            } else {
-                "dm_${pair[0]}_${pair[1]}"
-            }
-            val baseTitle = if (cleanUsername.isNotBlank()) "$displayName (@$cleanUsername)" else displayName
-            val roomTitle = if (isSecret && !baseTitle.startsWith("🔒")) "🔒 $baseTitle" else baseTitle
+            val roomId = "dm_${pair[0]}_${pair[1]}"
+            val roomTitle = if (cleanUsername.isNotBlank()) "$displayName (@$cleanUsername)" else displayName
             val roomRef = db.collection("rooms").document(roomId)
 
             roomRef.get().addOnSuccessListener { existing ->
+                val exactPairMembers = listOf(pair[0], pair[1])
                 if (existing.exists()) {
                     roomRef.set(
                         mapOf(
-                            "members" to FieldValue.arrayUnion(currentUserId, targetUid),
+                            "type" to "direct",
+                            "isDirectOneToOne" to true,
+                            "isPrivate" to true,
+                            "isSecret" to false,
+                            "members" to exactPairMembers,
+                            "participants" to exactPairMembers,
                             "updatedAt" to FieldValue.serverTimestamp()
                         ),
                         SetOptions.merge()
                     )
-                    onRoomReady(roomId, roomTitle, isSecret)
+                    onRoomReady(roomId, roomTitle, false)
                 } else {
                     val data = mapOf<String, Any>(
                         "roomId" to roomId,
                         "name" to roomTitle,
-                        "type" to if (isSecret) "secret" else "direct",
+                        "type" to "direct",
+                        "isDirectOneToOne" to true,
                         "isPrivate" to true,
-                        "isSecret" to isSecret,
-                        "members" to listOf(currentUserId, targetUid),
-                        "participants" to listOf(currentUserId, targetUid),
+                        "isSecret" to false,
+                        "members" to exactPairMembers,
+                        "participants" to exactPairMembers,
                         "createdBy" to currentUserId,
                         "createdAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                     roomRef.set(data, SetOptions.merge())
                         .addOnSuccessListener {
-                            onRoomReady(roomId, roomTitle, isSecret)
+                            onRoomReady(roomId, roomTitle, false)
                         }
                         .addOnFailureListener { e ->
-                            onError(e.localizedMessage ?: "Failed to create private chat.")
+                            onError(e.localizedMessage ?: "Failed to create 1-to-1 chat.")
                         }
                 }
             }.addOnFailureListener { e ->
-                onError(e.localizedMessage ?: "Unable to open private chat.")
+                onError(e.localizedMessage ?: "Unable to open 1-to-1 chat.")
             }
         },
         onNotFound = onError
@@ -677,6 +680,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
         ensurePulseNotificationChannel(this)
         val initialIntentRoom = intent?.getStringExtra("target_room_id").orEmpty()
         val appPrefs = getSharedPreferences("pulsechat_prefs", Context.MODE_PRIVATE)
@@ -876,17 +880,14 @@ fun EmailAuthGate(
     }
 }
 
+// Screenshots are allowed across all chats and rooms.
 private fun isSecretRoomId(roomId: String): Boolean {
-    return roomId.trim().startsWith("secret_")
+    return false
 }
 
 private fun setSecretScreenCaptureProtection(activity: ComponentActivity?, enabled: Boolean) {
     val window = activity?.window ?: return
-    if (enabled) {
-        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-    } else {
-        window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
-    }
+    window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
 }
 
 private fun formatTimestampTime(ts: Timestamp?): String {
@@ -943,17 +944,15 @@ private fun formatRoomDisplayLabel(
     resolvedPeerLabel: String? = null,
     customTitle: String = ""
 ): String {
-    val isSecret = isSecretRoomId(roomId)
-    val isDirect = roomId.startsWith("dm_") || isSecret
+    val isDirect = roomId.startsWith("dm_") || roomId.startsWith("secret_")
     if (!isDirect) {
         return customTitle.trim().ifBlank { roomId }
     }
     if (!resolvedPeerLabel.isNullOrBlank()) {
-        return if (isSecret && !resolvedPeerLabel.startsWith("🔒")) "🔒 $resolvedPeerLabel" else resolvedPeerLabel
+        return resolvedPeerLabel
     }
     val otherId = extractDmPartnerUid(roomId, myUid)
-    val base = if (!otherId.isNullOrBlank()) "Chat ($otherId)" else "Private Chat"
-    return if (isSecret) "🔒 $base" else base
+    return if (!otherId.isNullOrBlank()) "Chat ($otherId)" else "1-to-1 Chat"
 }
 
 private fun normalizeUserKey(raw: String): String {
@@ -1485,9 +1484,12 @@ private fun openPrivateRoomSafely(
                 roomRef.set(
                     mapOf(
                         "roomId" to cleanRoomId,
+                        "type" to "direct",
+                        "isDirectOneToOne" to true,
                         "isPrivate" to true,
-                        "isSecret" to isSecretRoomId(cleanRoomId),
+                        "isSecret" to false,
                         "members" to allowedMembers,
+                        "participants" to allowedMembers,
                         "updatedAt" to FieldValue.serverTimestamp(),
                         "createdAt" to FieldValue.serverTimestamp()
                     ),
@@ -1495,7 +1497,7 @@ private fun openPrivateRoomSafely(
                 ).addOnSuccessListener {
                     onAllowed(cleanRoomId)
                 }.addOnFailureListener { e ->
-                    onDenied(e.message ?: "Failed to create private room")
+                    onDenied(e.message ?: "Failed to create 1-to-1 room")
                 }
             } else {
                 val isPrivate = doc.getBoolean("isPrivate") ?: false
@@ -1504,8 +1506,16 @@ private fun openPrivateRoomSafely(
                 if (isPrivate && members.isNotEmpty() && !members.contains(currentUid)) {
                     onDenied("This is a private room. Access denied.")
                 } else {
-                    if (isPrivate && allowedMembers.isNotEmpty()) {
-                        roomRef.update("members", FieldValue.arrayUnion(*allowedMembers.toTypedArray()))
+                    if (isPrivate && allowedMembers.size == 2) {
+                        roomRef.set(
+                            mapOf(
+                                "type" to "direct",
+                                "isDirectOneToOne" to true,
+                                "members" to allowedMembers,
+                                "participants" to allowedMembers
+                            ),
+                            SetOptions.merge()
+                        )
                     }
                     onAllowed(cleanRoomId)
                 }
@@ -1995,6 +2005,7 @@ private fun EnhancedRoomMessagesView(
     onDeleteMessage: (String) -> Unit
 ) {
     val clipboardManager = LocalClipboardManager.current
+    val isOneToOneDirect = roomId.startsWith("dm_") || roomId.startsWith("secret_")
     var replyingTo by remember { mutableStateOf<RoomMessage?>(null) }
     var editingMessage by remember { mutableStateOf<RoomMessage?>(null) }
     var forwardingMessage by remember { mutableStateOf<RoomMessage?>(null) }
@@ -2015,7 +2026,7 @@ private fun EnhancedRoomMessagesView(
         }
     }
 
-    if (showRulesDialog && !isSecretChat) {
+    if (showRulesDialog && !isOneToOneDirect) {
         GroupRulesDialog(
             roomDisplayTitle = roomDisplayTitle,
             rulesText = rulesText,
@@ -2023,9 +2034,9 @@ private fun EnhancedRoomMessagesView(
         )
     }
 
-    if (forwardingMessage != null && !isSecretChat) {
+    if (forwardingMessage != null) {
         val targetMsg = forwardingMessage!!
-        val destinations = availableTargetRooms.filter { it != roomId && !isSecretRoomId(it) }.distinct()
+        val destinations = availableTargetRooms.filter { it != roomId }.distinct()
         AlertDialog(
             onDismissRequest = { forwardingMessage = null },
             title = { Text("Forward Message") },
@@ -2098,7 +2109,7 @@ private fun EnhancedRoomMessagesView(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier
                     .weight(1f)
-                    .clickable { onOpenManageDialog() }
+                    .clickable(enabled = !isOneToOneDirect) { onOpenManageDialog() }
             ) {
                 Text(
                     text = roomDisplayTitle,
@@ -2112,9 +2123,9 @@ private fun EnhancedRoomMessagesView(
                 } else {
                     "$memberCount members • $onlineCount online"
                 }
-                if (isSecretChat) {
+                if (isOneToOneDirect) {
                     Text(
-                        text = "🔒 Secret • No Forward • No Screenshot",
+                        text = if (activeTypers.isNotEmpty()) "typing..." else "1-to-1 Direct Chat",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary
                     )
@@ -2138,19 +2149,19 @@ private fun EnhancedRoomMessagesView(
                     )
                 }
             }
-            if (!isSecretChat) {
+            if (!isOneToOneDirect) {
                 TextButton(
                     onClick = { showRulesDialog = true },
                     contentPadding = PaddingValues(horizontal = 6.dp)
                 ) {
                     Text("Rules", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                 }
-            }
-            TextButton(
-                onClick = onOpenManageDialog,
-                contentPadding = PaddingValues(horizontal = 6.dp)
-            ) {
-                Text("Info", style = MaterialTheme.typography.labelMedium)
+                TextButton(
+                    onClick = onOpenManageDialog,
+                    contentPadding = PaddingValues(horizontal = 6.dp)
+                ) {
+                    Text("Info", style = MaterialTheme.typography.labelMedium)
+                }
             }
             TextButton(
                 onClick = onToggleMute,
@@ -2169,22 +2180,7 @@ private fun EnhancedRoomMessagesView(
             }
         }
 
-        if (isSecretChat) {
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 4.dp)
-            ) {
-                Text(
-                    text = "🔒 Secret Chat active: forwarding and screenshots are disabled.",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                )
-            }
-        } else {
+        if (!isOneToOneDirect) {
             Surface(
                 shape = RoundedCornerShape(10.dp),
                 color = MaterialTheme.colorScheme.surface,
@@ -2336,7 +2332,7 @@ private fun EnhancedRoomMessagesView(
                         Column(
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
                         ) {
-                            if (!isMine) {
+                            if (!isMine && !isOneToOneDirect) {
                                 Text(
                                     text = msg.senderName,
                                     style = MaterialTheme.typography.labelSmall,
@@ -2434,26 +2430,24 @@ private fun EnhancedRoomMessagesView(
                                             Text("Pin", style = MaterialTheme.typography.labelSmall)
                                         }
                                     }
-                                    if (!isSecretChat) {
-                                        TextButton(
-                                            onClick = {
-                                                clipboardManager.setText(AnnotatedString(msg.text))
-                                                copiedNotice = "Copied to clipboard"
-                                                selectedMessageId = null
-                                            },
-                                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
-                                        ) {
-                                            Text("Copy", style = MaterialTheme.typography.labelSmall)
-                                        }
-                                        TextButton(
-                                            onClick = {
-                                                forwardingMessage = msg
-                                                selectedMessageId = null
-                                            },
-                                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
-                                        ) {
-                                            Text("Forward", style = MaterialTheme.typography.labelSmall)
-                                        }
+                                    TextButton(
+                                        onClick = {
+                                            clipboardManager.setText(AnnotatedString(msg.text))
+                                            copiedNotice = "Copied to clipboard"
+                                            selectedMessageId = null
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                                    ) {
+                                        Text("Copy", style = MaterialTheme.typography.labelSmall)
+                                    }
+                                    TextButton(
+                                        onClick = {
+                                            forwardingMessage = msg
+                                            selectedMessageId = null
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                                    ) {
+                                        Text("Forward", style = MaterialTheme.typography.labelSmall)
                                     }
                                     if (canSendInRoom) {
                                         TextButton(
@@ -2886,13 +2880,13 @@ private fun TelegramStyleProfileScreen(
                     onClick = { onStartChatWithUser(peerLookupKey, profile.uid, profile.displayName) },
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text("Send Message")
+                    Text("Send 1-to-1 Message")
                 }
                 OutlinedButton(
                     onClick = { onStartSecretChatWithUser(peerLookupKey, profile.uid, profile.displayName) },
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text("🔒 Start Secret Chat")
+                    Text("Open Direct Chat")
                 }
                 OutlinedButton(
                     onClick = onBackToRooms,
@@ -3419,7 +3413,7 @@ private fun PulseChatMainHost(
     val isCurrentSecretRoom = isSecretRoomId(currentRoomKey)
 
     LaunchedEffect(isCurrentSecretRoom, isActivelyViewingRoom) {
-        setSecretScreenCaptureProtection(activity, isActivelyViewingRoom && isCurrentSecretRoom)
+        setSecretScreenCaptureProtection(activity, false)
     }
 
     DisposableEffect(Unit) {
@@ -3689,13 +3683,12 @@ private fun PulseChatMainHost(
                     .addOnSuccessListener { uDoc ->
                         val pName = uDoc.getString("displayName").orEmpty()
                         val pUser = uDoc.getString("username").orEmpty()
-                        val baseLabel = when {
+                        val label = when {
                             pName.isNotBlank() && pUser.isNotBlank() -> "$pName ($pUser)"
                             pName.isNotBlank() -> pName
                             pUser.isNotBlank() -> pUser
                             else -> "Chat ($partnerId)"
                         }
-                        val label = if (isSecretRoomId(rId)) "🔒 $baseLabel" else baseLabel
                         val prev = roomMetaMap[rId] ?: RoomSummaryMeta()
                         roomMetaMap[rId] = prev.copy(peerLabel = label)
                     }
@@ -3904,10 +3897,10 @@ private fun PulseChatMainHost(
             db = db,
             currentUserId = currentUserId,
             rawUsername = rawTarget,
-            isSecret = secretMode,
+            isSecret = false,
             fallbackUid = fallbackUid,
             fallbackDisplayName = fallbackDisplayName,
-            onRoomReady = { finalRoomId, labelName, isSecretRoom ->
+            onRoomReady = { finalRoomId, labelName, _ ->
                 if (isTargetBlocked(labelName)) {
                     dmStatusMessage = "This user is blocked. Unblock in Settings to chat."
                     return@openDirectOrSecretChatByUsername
@@ -4496,7 +4489,7 @@ private fun PulseChatMainHost(
                 showDirectChatDialog = false
                 createSecretChatFlag = false
             },
-            title = { Text(if (createSecretChatFlag) "🔒 New Secret Chat" else "Direct Private Chat") },
+            title = { Text("1-to-1 Direct Chat") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
@@ -4510,32 +4503,22 @@ private fun PulseChatMainHost(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Secret Chat (No Forward & No Screenshot)", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
-                            Text("Blocks message forwarding and screen capture", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        Switch(
-                            checked = createSecretChatFlag,
-                            onCheckedChange = { createSecretChatFlag = it }
-                        )
-                    }
+                    Text(
+                        text = "Opens a private 1-to-1 inbox with this user only.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             },
             confirmButton = {
                 Button(
                     onClick = {
-                        val isSecret = createSecretChatFlag
                         showDirectChatDialog = false
                         createSecretChatFlag = false
-                        launchPrivateChat(recipientQuery, secretMode = isSecret)
+                        launchPrivateChat(recipientQuery, secretMode = false)
                     }
                 ) {
-                    Text(if (createSecretChatFlag) "Start Secret" else "Open Chat")
+                    Text("Open Chat")
                 }
             },
             dismissButton = {
@@ -4852,7 +4835,7 @@ private fun PulseChatMainHost(
                         val meta = roomMetaMap[currentRoomKey]
                         val kind = meta?.roomKind ?: ChatRoomKind.GROUP
                         val role = meta?.roleFor(currentUserId) ?: GroupRole.OWNER
-                        val isDmRoom = currentRoomKey.startsWith("dm_") || isCurrentSecretRoom
+                        val isDmRoom = currentRoomKey.startsWith("dm_") || currentRoomKey.startsWith("secret_")
                         val canSendInRoom = meta?.canPostInRoom(currentUserId, isDmRoom) ?: true
                         val activeRoomTitle = formatRoomDisplayLabel(
                             roomId = currentRoomKey,
@@ -4865,7 +4848,7 @@ private fun PulseChatMainHost(
                             roomDisplayTitle = activeRoomTitle,
                             roomKind = kind,
                             myRole = role,
-                            isSecretChat = isCurrentSecretRoom,
+                            isSecretChat = false,
                             memberCount = meta?.memberCount ?: 1,
                             onlineCount = meta?.onlineCount ?: 1,
                             createdDateLabel = meta?.createdDateLabel.orEmpty().ifBlank { "Recent" },
@@ -4932,15 +4915,13 @@ private fun PulseChatMainHost(
                                 }
                             },
                             onForwardMessage = { destinationRoomId, sourceMsg ->
-                                if (!isCurrentSecretRoom && !isSecretRoomId(destinationRoomId)) {
-                                    sendPulseMessage(
-                                        db = db,
-                                        roomId = destinationRoomId,
-                                        senderId = currentUserId,
-                                        senderName = activeSenderName,
-                                        text = "Forwarded (${sourceMsg.senderName}): ${sourceMsg.text}"
-                                    )
-                                }
+                                sendPulseMessage(
+                                    db = db,
+                                    roomId = destinationRoomId,
+                                    senderId = currentUserId,
+                                    senderName = activeSenderName,
+                                    text = "Forwarded (${sourceMsg.senderName}): ${sourceMsg.text}"
+                                )
                             },
                             onToggleReaction = { messageId, emoji ->
                                 if (currentRoomKey.isNotBlank() && messageId.isNotBlank()) {
@@ -5089,7 +5070,7 @@ private fun PulseChatMainHost(
                             onStartSecretChatWithUser = { peerLookup, peerUid, peerName ->
                                 launchPrivateChat(
                                     rawTarget = peerLookup,
-                                    secretMode = true,
+                                    secretMode = false,
                                     fallbackUid = peerUid,
                                     fallbackDisplayName = peerName
                                 )
@@ -5135,12 +5116,7 @@ private fun PulseChatMainHost(
                                 Button(
                                     onClick = { launchPrivateChat(recipientQuery, secretMode = false) }
                                 ) {
-                                    Text("Start Chat")
-                                }
-                                OutlinedButton(
-                                    onClick = { launchPrivateChat(recipientQuery, secretMode = true) }
-                                ) {
-                                    Text("🔒 Secret")
+                                    Text("Start 1-to-1 Chat")
                                 }
                                 OutlinedButton(
                                     onClick = {
@@ -5163,13 +5139,13 @@ private fun PulseChatMainHost(
                             }
                             if (qLower.isBlank()) {
                                 Text(
-                                    text = "Type a @username above to search for a specific person.",
+                                    text = "Type a @username above to search for a specific person for 1-to-1 chat.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             } else if (matchingPeople.isEmpty()) {
                                 Text(
-                                    text = "No matching user found yet. You can still tap Start Chat to open by @username.",
+                                    text = "No matching user found yet. You can still tap Start 1-to-1 Chat to open by @username.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -5817,18 +5793,7 @@ private fun PulseChatMainHost(
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                                     modifier = Modifier.weight(1f)
                                 ) {
-                                    Text("💬 Direct", maxLines = 1)
-                                }
-                                OutlinedButton(
-                                    onClick = {
-                                        createSecretChatFlag = true
-                                        showDirectChatDialog = true
-                                    },
-                                    shape = RoundedCornerShape(20.dp),
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Text("🔒 Secret", maxLines = 1)
+                                    Text("💬 1-to-1", maxLines = 1)
                                 }
                                 OutlinedButton(
                                     onClick = { showJoinCodeDialog = true },
@@ -5864,8 +5829,7 @@ private fun PulseChatMainHost(
                                 filteredRooms.forEach { roomItem ->
                                     val meta = roomMetaMap[roomItem]
                                     val kind = meta?.roomKind ?: ChatRoomKind.GROUP
-                                    val isSecretItem = isSecretRoomId(roomItem)
-                                    val isDmRoom = roomItem.startsWith("dm_") || isSecretItem
+                                    val isDmRoom = roomItem.startsWith("dm_") || roomItem.startsWith("secret_")
                                     val isRoomMuted = mutedRooms.contains(roomItem)
                                     val isRoomPinned = pinnedRooms.contains(roomItem)
                                     val isGeneralPulse = roomItem == GENERAL_PULSE_ROOM_ID
@@ -5886,8 +5850,7 @@ private fun PulseChatMainHost(
                                         }
                                     )
                                     val leadingGlyph = when {
-                                        isSecretItem -> "🔒"
-                                        isDmRoom -> "#"
+                                        isDmRoom -> "💬"
                                         isGeneralPulse -> "#"
                                         kind == ChatRoomKind.CHANNEL -> "📢"
                                         else -> "👥"
@@ -5978,11 +5941,7 @@ private fun PulseChatMainHost(
                                                             }
                                                         }
                                                         Text(
-                                                            text = when {
-                                                                isSecretItem -> "Secret Chat • Protected"
-                                                                isDmRoom -> "Direct"
-                                                                else -> "${kind.label} • $countText"
-                                                            },
+                                                            text = if (isDmRoom) "1-to-1 Chat" else "${kind.label} • $countText",
                                                             style = MaterialTheme.typography.labelSmall,
                                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                                         )
@@ -6074,7 +6033,7 @@ private fun PulseChatMainHost(
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             Text(
-                                                text = "Open direct chat with \"$filterRaw\"",
+                                                text = "Open 1-to-1 chat with \"$filterRaw\"",
                                                 style = MaterialTheme.typography.bodyMedium,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 modifier = Modifier.weight(1f)
