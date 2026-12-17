@@ -3,6 +3,7 @@ package com.aistudio.pulsechat.kxmvcp
 import android.app.Activity
 import android.content.Context
 import android.os.Bundle
+import android.util.Patterns
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -72,22 +73,116 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
-import com.google.firebase.FirebaseException
 import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
-import com.google.firebase.auth.PhoneAuthCredential
-import com.google.firebase.auth.PhoneAuthOptions
-import com.google.firebase.auth.PhoneAuthProvider
+import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.SetOptions
 import java.text.SimpleDateFormat
 import java.util.Locale
-import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
+
+object AuthPasswordValidator {
+    fun validate(password: String): String? {
+        if (password.length < 8) {
+            return "ፓስወርድ ቢያንስ 8 ቁምፊዎች መሆን አለበት።"
+        }
+        if (!password.any { it.isUpperCase() }) {
+            return "ፓስወርድ ቢያንስ አንድ ትልቅ ፊደል (A-Z) ማካተት አለበት።"
+        }
+        if (!password.any { it.isLowerCase() }) {
+            return "ፓስወርድ ቢያንስ አንድ ትንሽ ፊደል (a-z) ማካተት አለበት።"
+        }
+        if (!password.any { it.isDigit() }) {
+            return "ፓስወርድ ቢያንስ አንድ ቁጥር (0-9) ማካተት አለበት።"
+        }
+        if (!password.any { !it.isLetterOrDigit() }) {
+            return "ፓስወርድ ቢያንስ አንድ ልዩ ምልክት (እንደ @, #, !, $) ማካተት አለበት።"
+        }
+        return null
+    }
+}
+
+class EmailAuthManager(
+    private val auth: FirebaseAuth = FirebaseAuth.getInstance()
+) {
+    fun currentUser(): FirebaseUser? = auth.currentUser
+
+    fun signUpWithEmail(
+        email: String,
+        password: String,
+        onResult: (Boolean, String) -> Unit
+    ) {
+        val cleanEmail = email.trim()
+        if (!Patterns.EMAIL_ADDRESS.matcher(cleanEmail).matches()) {
+            onResult(false, "ትክክለኛ ኢሜይል ያስገቡ።")
+            return
+        }
+        val passwordError = AuthPasswordValidator.validate(password)
+        if (passwordError != null) {
+            onResult(false, passwordError)
+            return
+        }
+
+        auth.createUserWithEmailAndPassword(cleanEmail, password)
+            .addOnCompleteListener { task ->
+                if (task.isSuccessful) {
+                    task.result?.user?.sendEmailVerification()
+                    onResult(true, "መለያ ተፈጥሯል። የማረጋገጫ ሊንክ ወደ ኢሜይልዎ ተልኳል።")
+                } else {
+                    onResult(false, task.exception?.localizedMessage ?: "መመዝገብ አልተሳካም።")
+                }
+            }
+    }
+
+    fun signInWithEmail(
+        email: String,
+        password: String,
+        onResult: (Boolean, String) -> Unit
+    ) {
+        val cleanEmail = email.trim()
+        if (!Patterns.EMAIL_ADDRESS.matcher(cleanEmail).matches()) {
+            onResult(false, "ትክክለኛ ኢሜይል ያስገቡ።")
+            return
+        }
+        if (password.isBlank()) {
+            onResult(false, "ፓስወርድ ያስገቡ።")
+            return
+        }
+
+        auth.signInWithEmailAndPassword(cleanEmail, password)
+            .addOnCompleteListener { task ->
+                if (task.isSuccessful) {
+                    onResult(true, "በተሳካ ሁኔታ ገብተዋል።")
+                } else {
+                    onResult(false, "ኢሜይል ወይም ፓስወርድ የተሳሳተ ነው።")
+                }
+            }
+    }
+
+    fun sendPasswordReset(
+        email: String,
+        onResult: (Boolean, String) -> Unit
+    ) {
+        val cleanEmail = email.trim()
+        if (!Patterns.EMAIL_ADDRESS.matcher(cleanEmail).matches()) {
+            onResult(false, "ትክክለኛ ኢሜይል ያስገቡ።")
+            return
+        }
+        auth.sendPasswordResetEmail(cleanEmail)
+            .addOnCompleteListener { task ->
+                if (task.isSuccessful) {
+                    onResult(true, "ፓስወርድ መቀየሪያ ሊንክ ወደ ኢሜይልዎ ተልኳል።")
+                } else {
+                    onResult(false, task.exception?.localizedMessage ?: "ሊንክ መላክ አልተሳካም።")
+                }
+            }
+    }
+}
 
 private val PulseChatDarkColors = darkColorScheme(
     primary = Color(0xFF22C55E),
