@@ -2142,6 +2142,8 @@ private fun RoomManagementDialog(
 private fun EnhancedRoomMessagesView(
     roomId: String,
     roomDisplayTitle: String,
+    peerAvatarBase64: String = "",
+    peerUid: String = "",
     roomKind: ChatRoomKind,
     myRole: GroupRole,
     isSecretChat: Boolean,
@@ -2166,6 +2168,7 @@ private fun EnhancedRoomMessagesView(
     replyMap: Map<String, Pair<String, String>>,
     composerText: String,
     onBackClick: () -> Unit,
+    onOpenPeerProfile: () -> Unit,
     onOpenManageDialog: () -> Unit,
     onToggleMute: () -> Unit,
     onPinMessage: (RoomMessage?) -> Unit,
@@ -2309,51 +2312,77 @@ private fun EnhancedRoomMessagesView(
                     color = MaterialTheme.colorScheme.primary
                 )
             }
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier
-                    .weight(1f)
-                    .clickable(enabled = !isOneToOneDirect) { onOpenManageDialog() }
-            ) {
-                Text(
-                    text = roomDisplayTitle,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1
-                )
-                val activeTypers = typingUsers.filter { it != currentUserId }
-                val countSuffix = if (roomKind == ChatRoomKind.CHANNEL) {
-                    "$memberCount subs • $onlineCount online"
-                } else {
-                    "$memberCount members • $onlineCount online"
+            if (isOneToOneDirect) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { onOpenPeerProfile() }
+                        .padding(horizontal = 4.dp, vertical = 2.dp)
+                ) {
+                    UserAvatarCircle(
+                        displayName = roomDisplayTitle,
+                        avatarBase64 = peerAvatarBase64,
+                        colorHex = 0xFF3B82F6,
+                        sizeDp = 34
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = roomDisplayTitle,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                        val activeTypers = typingUsers.filter { it != currentUserId }
+                        Text(
+                            text = if (activeTypers.isNotEmpty()) "typing..." else "Tap for profile",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1
+                        )
+                    }
                 }
-                if (isOneToOneDirect) {
+            } else {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable { onOpenManageDialog() }
+                ) {
                     Text(
-                        text = if (activeTypers.isNotEmpty()) "typing..." else "1-to-1 Direct Chat",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary
+                        text = roomDisplayTitle,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
                     )
-                } else if (activeTypers.isNotEmpty() && roomKind == ChatRoomKind.GROUP) {
-                    Text(
-                        text = "typing...",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                } else if (roomKind == ChatRoomKind.CHANNEL) {
-                    Text(
-                        text = "📢 Channel • $countSuffix",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                } else {
-                    Text(
-                        text = "👥 Group • $countSuffix • ${myRole.label}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    val activeTypers = typingUsers.filter { it != currentUserId }
+                    val countSuffix = if (roomKind == ChatRoomKind.CHANNEL) {
+                        "$memberCount subs • $onlineCount online"
+                    } else {
+                        "$memberCount members • $onlineCount online"
+                    }
+                    if (activeTypers.isNotEmpty() && roomKind == ChatRoomKind.GROUP) {
+                        Text(
+                            text = "typing...",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    } else if (roomKind == ChatRoomKind.CHANNEL) {
+                        Text(
+                            text = "📢 Channel • $countSuffix",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    } else {
+                        Text(
+                            text = "👥 Group • $countSuffix • ${myRole.label}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
-            }
-            if (!isOneToOneDirect) {
                 TextButton(
                     onClick = { showRulesDialog = true },
                     contentPadding = PaddingValues(horizontal = 6.dp)
@@ -2483,34 +2512,82 @@ private fun EnhancedRoomMessagesView(
 
         HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
 
-        if (filteredMessages.isEmpty()) {
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-            ) {
-                Text(
-                    text = if (chatSearchQuery.isNotBlank()) {
-                        "No matching messages found."
-                    } else if (roomKind == ChatRoomKind.CHANNEL) {
-                        "No broadcasts posted in this channel yet."
-                    } else {
-                        "No messages yet. Say hello!"
-                    },
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(vertical = 16.dp)
-                )
+        LazyColumn(
+            state = messagesListState,
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            contentPadding = PaddingValues(vertical = 4.dp)
+        ) {
+            if (isOneToOneDirect) {
+                item(key = "whatsapp_top_profile_card_$roomId") {
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 6.dp),
+                        shape = RoundedCornerShape(18.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surface
+                        ),
+                        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 16.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            UserAvatarCircle(
+                                displayName = roomDisplayTitle,
+                                avatarBase64 = peerAvatarBase64,
+                                colorHex = 0xFF3B82F6,
+                                sizeDp = 76,
+                                modifier = Modifier
+                                    .border(2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f), CircleShape)
+                                    .clickable { onOpenPeerProfile() }
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Text(
+                                text = roomDisplayTitle,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = if (peerUid.isNotBlank()) "1-to-1 Direct Chat • @$peerUid" else "1-to-1 Direct Chat",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(modifier = Modifier.height(12.dp))
+                            OutlinedButton(
+                                onClick = onOpenPeerProfile,
+                                shape = RoundedCornerShape(20.dp)
+                            ) {
+                                Text("Profile", fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                }
             }
-        } else {
-            LazyColumn(
-                state = messagesListState,
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-                contentPadding = PaddingValues(vertical = 4.dp)
-            ) {
+
+            if (filteredMessages.isEmpty()) {
+                item(key = "empty_chat_placeholder_$roomId") {
+                    Text(
+                        text = if (chatSearchQuery.isNotBlank()) {
+                            "No matching messages found."
+                        } else if (roomKind == ChatRoomKind.CHANNEL) {
+                            "No broadcasts posted in this channel yet."
+                        } else {
+                            "No messages yet. Say hello!"
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 16.dp)
+                    )
+                }
+            } else {
                 items(filteredMessages, key = { it.id }) { msg ->
                     val isMine = msg.senderId == currentUserId
                     val msgSeenBy = seenByMap[msg.id].orEmpty()
@@ -3384,6 +3461,9 @@ private fun PulseChatMainHost(
         val cleanBlocked = blockedUsers.map { normalizeUserKey(it) }.filter { it.isNotBlank() }.distinct()
         val cleanAllow = alwaysAllowPhoneUsers.mapNotNull { normalizeUserKey(it).takeIf { k -> k.isNotBlank() } }.distinct()
         val e164Phone = normalizeE164Phone(phoneNumber)
+        val cleanUnameLower = normalizeUsernameForLookup(username)
+        val formattedUname = if (cleanUnameLower.isNotBlank()) "@$cleanUnameLower" else ""
+        val effectiveName = displayName.trim().ifBlank { cleanUnameLower.ifBlank { "PulseChat User" } }
         db.collection("users").document(currentUserId)
             .set(
                 mapOf(
@@ -3392,9 +3472,9 @@ private fun PulseChatMainHost(
                     "email" to (auth.currentUser?.email ?: ""),
                     "emailVerified" to (auth.currentUser?.isEmailVerified == true),
                     "phoneNumber" to e164Phone,
-                    "displayName" to displayName.trim(),
-                    "username" to username.trim(),
-                    "usernameLower" to normalizeUsernameForLookup(username),
+                    "displayName" to effectiveName,
+                    "username" to formattedUname,
+                    "usernameLower" to cleanUnameLower,
                     "bio" to bio.trim(),
                     "avatarColorHex" to avatarColorHex,
                     "avatarBase64" to avatarBase64,
@@ -3409,6 +3489,16 @@ private fun PulseChatMainHost(
                 ),
                 SetOptions.merge()
             )
+        if (cleanUnameLower.isNotBlank()) {
+            db.collection("usernames").document(cleanUnameLower)
+                .set(
+                    mapOf(
+                        "uid" to currentUserId,
+                        "username" to formattedUname
+                    ),
+                    SetOptions.merge()
+                )
+        }
     }
 
     fun toggleMuteRoom(rId: String) {
@@ -3708,24 +3798,7 @@ private fun PulseChatMainHost(
                         )
                     }
 
-                    db.collection("users").document(currentUserId)
-                        .set(
-                            mapOf(
-                                "uid" to currentUserId,
-                                "authUid" to (auth.currentUser?.uid ?: currentUserId),
-                                "email" to (auth.currentUser?.email ?: ""),
-                                "emailVerified" to (auth.currentUser?.isEmailVerified == true),
-                                "phoneNumber" to normalizeE164Phone(phoneNumber),
-                                "usernameLower" to normalizeUsernameForLookup(username),
-                                "lastSeen" to FieldValue.serverTimestamp(),
-                                "phoneVisibility" to phoneVisibility.wireValue,
-                                "phoneFindability" to phoneFindability.wireValue,
-                                "alwaysAllowPhoneUsers" to alwaysAllowPhoneUsers.distinct(),
-                                "showPhoneToOthers" to (phoneVisibility != PhoneVisibilityMode.NOBODY),
-                                "showLastSeenToOthers" to showLastSeenToOthers
-                            ),
-                            SetOptions.merge()
-                        )
+                    syncAccountBackupToCloud()
                 }
         }
     }
@@ -5027,6 +5100,7 @@ private fun PulseChatMainHost(
                         val kind = meta?.roomKind ?: ChatRoomKind.GROUP
                         val role = meta?.roleFor(currentUserId) ?: GroupRole.OWNER
                         val isDmRoom = currentRoomKey.startsWith("dm_") || currentRoomKey.startsWith("secret_")
+                        val peerUidForRoom = if (isDmRoom) extractDmPartnerUid(currentRoomKey, currentUserId).orEmpty() else ""
                         val canSendInRoom = meta?.canPostInRoom(currentUserId, isDmRoom) ?: true
                         val activeRoomTitle = formatRoomDisplayLabel(
                             roomId = currentRoomKey,
@@ -5037,6 +5111,8 @@ private fun PulseChatMainHost(
                         EnhancedRoomMessagesView(
                             roomId = currentRoomKey,
                             roomDisplayTitle = activeRoomTitle,
+                            peerAvatarBase64 = meta?.peerAvatarBase64.orEmpty(),
+                            peerUid = peerUidForRoom,
                             roomKind = kind,
                             myRole = role,
                             isSecretChat = false,
@@ -5061,6 +5137,16 @@ private fun PulseChatMainHost(
                             replyMap = replyMap,
                             composerText = composerText,
                             onBackClick = { navigateBackToRooms() },
+                            onOpenPeerProfile = {
+                                if (peerUidForRoom.isNotBlank()) {
+                                    loadPeerProfileFromFirestore(db, peerUidForRoom, knownContactKeys) { loaded ->
+                                        inspectedPeerProfile = loaded
+                                        profileStatusMessage = null
+                                        targetRoomId = ""
+                                        activeScreen = "profile"
+                                    }
+                                }
+                            },
                             onOpenManageDialog = { showManageRoomDialog = true },
                             onToggleMute = { toggleMuteRoom(currentRoomKey) },
                             onPinMessage = { targetPin ->
