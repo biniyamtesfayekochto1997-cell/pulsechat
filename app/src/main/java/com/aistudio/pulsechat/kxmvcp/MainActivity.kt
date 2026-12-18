@@ -5730,7 +5730,7 @@ private fun PulseChatMainHost(
                         } else {
                             directoryProfiles.filter { p ->
                                 val matchesUsername = p.username.lowercase().removePrefix("@").contains(filterLower)
-                                val matchesName = p.displayName.lowercase().contains(qLower)
+                                val matchesName = p.displayName.lowercase().contains(filterLower)
                                 val matchesUid = p.uid.lowercase().contains(filterLower)
                                 matchesUsername || matchesName || matchesUid
                             }
