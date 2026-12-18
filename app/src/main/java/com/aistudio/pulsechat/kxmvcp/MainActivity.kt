@@ -79,7 +79,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -366,15 +365,11 @@ private data class ActiveCallSession(
     val callerUid: String = "",
     val callerName: String = "",
     val calleeUid: String = "",
-    val callType: String = "audio", // "audio" or "video"
-    val status: String = "idle", // "ringing", "accepted", "ended"
+    val callType: String = "audio",
+    val status: String = "idle",
     val startedAtMillis: Long = 0L
 )
 
-/**
- * WebRTC call controller hook:
- * Connects Firestore signaling (`rooms/{roomId}/calls/active_call`) with audio routing & WebRTC peer session.
- */
 private object PulseRtcCallManager {
     fun configureCallAudioSession(context: Context, isVideo: Boolean, speakerOn: Boolean) {
         val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
@@ -449,6 +444,22 @@ private fun base64ToBitmap(raw: String?): Bitmap? {
     } catch (_: Exception) {
         null
     }
+}
+
+private fun normalizeUserKey(raw: String): String {
+    return raw.trim()
+        .removePrefix("@")
+        .lowercase()
+        .replace(Regex("[^a-z0-9_+]+"), "_")
+        .trim('_')
+}
+
+private fun isUserInBlockedSet(rawIdOrUsername: String?, blockedSet: Collection<String>): Boolean {
+    val norm = normalizeUserKey(rawIdOrUsername.orEmpty())
+    if (norm.isBlank() || blockedSet.isEmpty()) return false
+    return blockedSet.contains(norm) ||
+        blockedSet.contains("251$norm") ||
+        blockedSet.contains(norm.removePrefix("251"))
 }
 
 @Composable
@@ -1446,14 +1457,6 @@ private fun formatRoomDisplayLabel(
     }
     val otherId = extractDmPartnerUid(roomId, myUid)
     return if (!otherId.isNullOrBlank()) "Chat ($otherId)" else "1-to-1 Chat"
-}
-
-private fun normalizeUserKey(raw: String): String {
-    return raw.trim()
-        .removePrefix("@")
-        .lowercase()
-        .replace(Regex("[^a-z0-9_+]+"), "_")
-        .trim('_')
 }
 
 private fun normalizeE164Phone(rawInput: String): String {
@@ -3756,14 +3759,12 @@ private fun PulseChatMainHost(
     var inAppBanner by remember { mutableStateOf<InAppNotificationBanner?>(null) }
     val seenNotifiedSignatures = remember { mutableStateListOf<String>() }
 
-    // 24h Photo Stories state
     val storiesList = remember { mutableStateListOf<PhotoStoryItem>() }
     var viewingStory by remember { mutableStateOf<PhotoStoryItem?>(null) }
     var showCreateStoryDialog by remember { mutableStateOf(false) }
     var pendingStoryPhotoBase64 by remember { mutableStateOf("") }
     var storyCaptionInput by remember { mutableStateOf("") }
 
-    // Call signaling state
     var activeCallSession by remember { mutableStateOf<ActiveCallSession?>(null) }
 
     val profilePhotoPickerLauncher = rememberLauncherForActivityResult(
@@ -3998,7 +3999,6 @@ private fun PulseChatMainHost(
     val roomMetaMap = remember { mutableStateMapOf<String, RoomSummaryMeta>() }
     val directoryProfiles = remember { mutableStateListOf<TelegramProfileInfo>() }
 
-    // Listen to 24-hour photo stories and filter out expired ones
     DisposableEffect(isSignedIn, currentUserId) {
         if (!isSignedIn || auth.currentUser == null) {
             onDispose {}
@@ -4019,7 +4019,7 @@ private fun PulseChatMainHost(
                             doc.reference.delete()
                             return@mapNotNull null
                         }
-                        if (isTargetBlocked(ownerId)) return@mapNotNull null
+                        if (isUserInBlockedSet(ownerId, blockedUsers)) return@mapNotNull null
                         PhotoStoryItem(
                             id = doc.id,
                             ownerUid = ownerId,
@@ -4115,22 +4115,6 @@ private fun PulseChatMainHost(
         blockedUsers.addAll(clean)
         prefs.edit().putString("blocked_users", clean.joinToString(",")).apply()
         syncAccountBackupToCloud()
-    }
-
-    fun isTargetBlocked(rawIdOrUsername: String): Boolean {
-        val norm = normalizeUserKey(rawIdOrUsername)
-        if (norm.isBlank()) return false
-        return blockedUsers.contains(norm) || blockedUsers.contains("251$norm") || blockedUsers.contains(norm.removePrefix("251"))
-    }
-
-    fun blockUserByKey(rawTarget: String) {
-        val norm = normalizeUserKey(rawTarget)
-        if (norm.isBlank()) return
-        if (!blockedUsers.contains(norm)) {
-            blockedUsers.add(norm)
-            persistBlockedUsers()
-        }
-        dmStatusMessage = "Blocked @$norm"
     }
 
     fun navigateBackToRooms() {
@@ -4553,7 +4537,7 @@ private fun PulseChatMainHost(
                                 lastDocText != prev.lastText &&
                                 lastSenderId.isNotBlank() &&
                                 lastSenderId != currentUserId &&
-                                !isTargetBlocked(lastSenderId) &&
+                                !isUserInBlockedSet(lastSenderId, blockedUsers) &&
                                 !mutedRooms.contains(roomId)
 
                             roomMetaMap[roomId] = prev.copy(
@@ -4621,7 +4605,6 @@ private fun PulseChatMainHost(
         }
     }
 
-    // Listen to call signaling on active room
     DisposableEffect(currentRoomKey, currentUserId, isSignedIn) {
         if (!isSignedIn || currentRoomKey.isBlank() || currentUserId == "user_local" || auth.currentUser == null) {
             onDispose {}
@@ -4660,7 +4643,7 @@ private fun PulseChatMainHost(
         fallbackUid: String? = null,
         fallbackDisplayName: String? = null
     ) {
-        if (isTargetBlocked(rawTarget) || (!fallbackUid.isNullOrBlank() && isTargetBlocked(fallbackUid))) {
+        if (isUserInBlockedSet(rawTarget, blockedUsers) || (!fallbackUid.isNullOrBlank() && isUserInBlockedSet(fallbackUid, blockedUsers))) {
             dmStatusMessage = "This user is blocked. Unblock in Settings to chat."
             return
         }
@@ -4672,7 +4655,7 @@ private fun PulseChatMainHost(
             fallbackUid = fallbackUid,
             fallbackDisplayName = fallbackDisplayName,
             onRoomReady = { finalRoomId, labelName, _ ->
-                if (isTargetBlocked(labelName)) {
+                if (isUserInBlockedSet(labelName, blockedUsers)) {
                     dmStatusMessage = "This user is blocked. Unblock in Settings to chat."
                     return@openDirectOrSecretChatByUsername
                 }
@@ -4853,7 +4836,7 @@ private fun PulseChatMainHost(
                         val img64 = doc.getString("imageBase64") ?: ""
                         if (text.isBlank() && img64.isBlank()) return@mapNotNull null
                         val senderId = doc.getString("senderId") ?: ""
-                        if (isTargetBlocked(senderId)) return@mapNotNull null
+                        if (isUserInBlockedSet(senderId, blockedUsers)) return@mapNotNull null
 
                         val createdAt = doc.getTimestamp("createdAt")
                         if (cutoffMs != null && createdAt != null && createdAt.toDate().time < cutoffMs) {
@@ -6740,7 +6723,6 @@ private fun PulseChatMainHost(
                                 }
                             }
 
-                            // 24-Hour Photo Stories Strip
                             Card(
                                 modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(16.dp),
@@ -6967,199 +6949,138 @@ private fun PulseChatMainHost(
                                             fontWeight = FontWeight.SemiBold
                                         )
                                         Text(
-                                            text = "Tap + Room to create a group or channel, tap 🔑 Code to join with code PULSE1, or tap 💬 1-to-1 to message a @username.",
+                                            text = "Tap + Room to create a group or channel, or use 1-to-1 to message someone directly.",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
                                 }
-                            } else {
-                                filteredRooms.forEach { roomItem ->
-                                    val meta = roomMetaMap[roomItem]
-                                    val isPinned = pinnedRooms.contains(roomItem)
-                                    val isMuted = mutedRooms.contains(roomItem)
-                                    val isDirectChat = roomItem.startsWith("dm_") || roomItem.startsWith("secret_")
-                                    val roomKind = if (isDirectChat) ChatRoomKind.GROUP else (meta?.roomKind ?: ChatRoomKind.GROUP)
-                                    val displayLabel = formatRoomDisplayLabel(
-                                        roomId = roomItem,
-                                        myUid = currentUserId,
-                                        resolvedPeerLabel = meta?.peerLabel,
-                                        customTitle = meta?.roomTitle.orEmpty()
-                                    )
-                                    val previewText = if (isDirectChat) {
-                                        meta?.lastText.orEmpty().ifBlank { "1-to-1 private chat • Tap to open" }
-                                    } else {
-                                        meta?.lastText.orEmpty().ifBlank {
-                                            if (roomKind == ChatRoomKind.CHANNEL) "Channel • Tap to open" else "Group • Tap to open"
-                                        }
-                                    }
-                                    val timeLabel = meta?.lastTime.orEmpty()
-                                    val badgeColor = if (isDirectChat) Color(0xFF3B82F6) else Color(0xFF22C55E)
-                                    val kindBadgeText = if (isDirectChat) {
-                                        "💬 Direct"
-                                    } else {
-                                        "${roomKind.badgeSymbol} ${roomKind.label}"
-                                    }
+                            }
 
-                                    Card(
+                            filteredRooms.forEach { rId ->
+                                val meta = roomMetaMap[rId]
+                                val kind = meta?.roomKind ?: ChatRoomKind.GROUP
+                                val role = meta?.roleFor(currentUserId) ?: GroupRole.OWNER
+                                val isDm = rId.startsWith("dm_") || rId.startsWith("secret_")
+                                val label = formatRoomDisplayLabel(
+                                    roomId = rId,
+                                    myUid = currentUserId,
+                                    resolvedPeerLabel = meta?.peerLabel,
+                                    customTitle = meta?.roomTitle.orEmpty()
+                                )
+                                val isPinned = pinnedRooms.contains(rId)
+                                val isMuted = mutedRooms.contains(rId)
+                                val liveMsgs = messagesByRoom[rId].orEmpty()
+                                val latestLiveMsg = liveMsgs.lastOrNull()
+                                val previewText = when {
+                                    latestLiveMsg != null -> {
+                                        val txt = latestLiveMsg.text.ifBlank {
+                                            if (imageByMessageId[latestLiveMsg.id]?.isNotBlank() == true) "📷 Photo" else ""
+                                        }
+                                        if (isDm) txt else "${latestLiveMsg.senderName}: $txt"
+                                    }
+                                    !meta?.lastText.isNullOrBlank() -> meta?.lastText.orEmpty()
+                                    else -> "Tap to open chat"
+                                }
+                                val previewTime = latestLiveMsg?.createdAt?.let { formatTimestampTime(it) }
+                                    ?: meta?.lastTime.orEmpty()
+                                val isGeneralPulse = rId == GENERAL_PULSE_ROOM_ID
+                                val badgeText = when {
+                                    isGeneralPulse -> "💬 $GENERAL_PULSE_CODE • General"
+                                    isDm -> "👤 Direct"
+                                    kind == ChatRoomKind.CHANNEL -> "📢 Channel"
+                                    else -> "👥 Group • ${role.label}"
+                                }
+
+                                Card(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            activeRoomId = rId
+                                            targetRoomId = rId
+                                        },
+                                    shape = RoundedCornerShape(16.dp),
+                                    colors = CardDefaults.cardColors(
+                                        containerColor = MaterialTheme.colorScheme.surface
+                                    )
+                                ) {
+                                    Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .clickable {
-                                                if (isDirectChat) {
-                                                    val partnerUid = extractDmPartnerUid(roomItem, currentUserId).orEmpty()
-                                                    openPrivateRoomSafely(
-                                                        db = db,
-                                                        roomId = roomItem,
-                                                        currentUid = currentUserId,
-                                                        partnerUid = partnerUid,
-                                                        onAllowed = { allowedId ->
-                                                            dmStatusMessage = null
-                                                            activeRoomId = allowedId
-                                                            targetRoomId = allowedId
-                                                        },
-                                                        onDenied = { reason ->
-                                                            dmStatusMessage = reason
-                                                        }
-                                                    )
-                                                } else {
-                                                    dmStatusMessage = null
-                                                    activeRoomId = roomItem
-                                                    targetRoomId = roomItem
-                                                }
-                                            },
-                                        shape = RoundedCornerShape(16.dp),
-                                        colors = CardDefaults.cardColors(
-                                            containerColor = MaterialTheme.colorScheme.surface
-                                        )
+                                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Column(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(horizontal = 14.dp, vertical = 12.dp)
-                                        ) {
+                                        UserAvatarCircle(
+                                            displayName = label,
+                                            avatarBase64 = if (isDm) meta?.peerAvatarBase64.orEmpty() else "",
+                                            colorHex = if (isGeneralPulse) 0xFF22C55E else if (isDm) 0xFF3B82F6 else 0xFF8B5CF6,
+                                            sizeDp = 46
+                                        )
+
+                                        Spacer(modifier = Modifier.width(12.dp))
+
+                                        Column(modifier = Modifier.weight(1f)) {
                                             Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                verticalAlignment = Alignment.CenterVertically
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                                             ) {
-                                                UserAvatarCircle(
-                                                    displayName = displayLabel,
-                                                    avatarBase64 = if (isDirectChat) meta?.peerAvatarBase64.orEmpty() else "",
-                                                    colorHex = if (isDirectChat) 0xFF3B82F6 else 0xFF22C55E,
-                                                    sizeDp = 46
+                                                if (isPinned) {
+                                                    Text(
+                                                        text = "📌",
+                                                        style = MaterialTheme.typography.labelMedium
+                                                    )
+                                                }
+                                                Text(
+                                                    text = label,
+                                                    style = MaterialTheme.typography.titleMedium,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1
                                                 )
-
-                                                Spacer(modifier = Modifier.width(12.dp))
-
-                                                Column(modifier = Modifier.weight(1f)) {
-                                                    Row(
-                                                        verticalAlignment = Alignment.CenterVertically,
-                                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                                    ) {
-                                                        if (isPinned) {
-                                                            Text("📌", style = MaterialTheme.typography.labelMedium)
-                                                        }
-                                                        Text(
-                                                            text = displayLabel,
-                                                            style = MaterialTheme.typography.titleMedium,
-                                                            fontWeight = FontWeight.SemiBold,
-                                                            color = MaterialTheme.colorScheme.onSurface,
-                                                            maxLines = 1,
-                                                            modifier = Modifier.weight(1f, fill = false)
-                                                        )
-                                                    }
-                                                    Spacer(modifier = Modifier.height(2.dp))
-                                                    Text(
-                                                        text = previewText,
-                                                        style = MaterialTheme.typography.bodyMedium,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                        maxLines = 1
-                                                    )
-                                                    Spacer(modifier = Modifier.height(4.dp))
-                                                    Surface(
-                                                        shape = RoundedCornerShape(8.dp),
-                                                        color = badgeColor.copy(alpha = 0.14f)
-                                                    ) {
-                                                        Text(
-                                                            text = kindBadgeText,
-                                                            style = MaterialTheme.typography.labelSmall,
-                                                            fontWeight = FontWeight.Medium,
-                                                            color = badgeColor,
-                                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                                                        )
-                                                    }
-                                                }
-
-                                                Spacer(modifier = Modifier.width(8.dp))
-
-                                                Column(horizontalAlignment = Alignment.End) {
-                                                    if (timeLabel.isNotBlank()) {
-                                                        Text(
-                                                            text = timeLabel,
-                                                            style = MaterialTheme.typography.labelSmall,
-                                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                        )
-                                                    }
-                                                    Spacer(modifier = Modifier.height(6.dp))
-                                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                                        Box(
-                                                            modifier = Modifier
-                                                                .size(28.dp)
-                                                                .clip(CircleShape)
-                                                                .background(MaterialTheme.colorScheme.surfaceVariant)
-                                                                .clickable { togglePinRoom(roomItem) },
-                                                            contentAlignment = Alignment.Center
-                                                        ) {
-                                                            Text(
-                                                                text = if (isPinned) "📍" else "📌",
-                                                                style = MaterialTheme.typography.labelMedium
-                                                            )
-                                                        }
-                                                        Box(
-                                                            modifier = Modifier
-                                                                .size(28.dp)
-                                                                .clip(CircleShape)
-                                                                .background(MaterialTheme.colorScheme.surfaceVariant)
-                                                                .clickable { toggleMuteRoom(roomItem) },
-                                                            contentAlignment = Alignment.Center
-                                                        ) {
-                                                            Text(
-                                                                text = if (isMuted) "🔇" else "🔔",
-                                                                style = MaterialTheme.typography.labelMedium
-                                                            )
-                                                        }
-                                                    }
-                                                }
                                             }
-
-                                            HorizontalDivider(
-                                                modifier = Modifier.padding(top = 10.dp, bottom = 6.dp),
-                                                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+                                            Spacer(modifier = Modifier.height(2.dp))
+                                            Text(
+                                                text = previewText,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1
                                             )
+                                            Spacer(modifier = Modifier.height(4.dp))
+                                            Text(
+                                                text = if (isMuted) "$badgeText • 🔇 Muted" else badgeText,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
 
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.SpaceBetween
+                                        Column(
+                                            horizontalAlignment = Alignment.End
+                                        ) {
+                                            if (previewTime.isNotBlank()) {
+                                                Text(
+                                                    text = previewTime,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                            TextButton(
+                                                onClick = { togglePinRoom(rId) },
+                                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
                                             ) {
-                                                TextButton(
-                                                    onClick = { clearRoomHistory(roomItem) },
-                                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
-                                                ) {
-                                                    Text(
-                                                        "Clear history",
-                                                        style = MaterialTheme.typography.labelMedium,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                    )
-                                                }
-                                                TextButton(
-                                                    onClick = { deleteChatCompletely(roomItem) },
-                                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
-                                                ) {
-                                                    Text(
-                                                        "Delete chat",
-                                                        style = MaterialTheme.typography.labelMedium,
-                                                        color = MaterialTheme.colorScheme.error
-                                                    )
-                                                }
+                                                Text(
+                                                    text = if (isPinned) "Unpin" else "Pin",
+                                                    style = MaterialTheme.typography.labelSmall
+                                                )
+                                            }
+                                            TextButton(
+                                                onClick = { deleteChatCompletely(rId) },
+                                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                                            ) {
+                                                Text(
+                                                    text = "Delete",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.error
+                                                )
                                             }
                                         }
                                     }
@@ -7172,3 +7093,11 @@ private fun PulseChatMainHost(
         }
     }
 }
+
+private data class RoomMessage(
+    val id: String = "",
+    val senderId: String = "",
+    val senderName: String = "",
+    val text: String = "",
+    val createdAt: Timestamp? = null
+)
