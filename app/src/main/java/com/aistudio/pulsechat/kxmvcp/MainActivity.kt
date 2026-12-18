@@ -437,7 +437,6 @@ private fun openDirectOrSecretChatByUsername(
                 onError("You cannot start a private chat with yourself.")
                 return@resolveUserByUsernameOnly
             }
-            // Strict 1-to-1 pair between currentUserId and targetUid only
             val pair = listOf(currentUserId.trim(), targetUid.trim()).sorted()
             val roomId = "dm_${pair[0]}_${pair[1]}"
             val roomTitle = if (cleanUsername.isNotBlank()) "$displayName (@$cleanUsername)" else displayName
@@ -2006,6 +2005,7 @@ private fun EnhancedRoomMessagesView(
 ) {
     val clipboardManager = LocalClipboardManager.current
     val isOneToOneDirect = roomId.startsWith("dm_") || roomId.startsWith("secret_")
+    val messagesScrollState = rememberScrollState()
     var replyingTo by remember { mutableStateOf<RoomMessage?>(null) }
     var editingMessage by remember { mutableStateOf<RoomMessage?>(null) }
     var forwardingMessage by remember { mutableStateOf<RoomMessage?>(null) }
@@ -2023,6 +2023,12 @@ private fun EnhancedRoomMessagesView(
             messages.filter {
                 it.text.lowercase().contains(q) || it.senderName.lowercase().contains(q)
             }
+        }
+    }
+
+    LaunchedEffect(roomId, filteredMessages.size, messagesScrollState.maxValue) {
+        if (filteredMessages.isNotEmpty() && chatSearchQuery.isBlank() && messagesScrollState.maxValue > 0) {
+            messagesScrollState.scrollTo(messagesScrollState.maxValue)
         }
     }
 
@@ -2283,7 +2289,7 @@ private fun EnhancedRoomMessagesView(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState()),
+                .verticalScroll(messagesScrollState),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             if (filteredMessages.isEmpty()) {
@@ -5724,7 +5730,7 @@ private fun PulseChatMainHost(
                         } else {
                             directoryProfiles.filter { p ->
                                 val matchesUsername = p.username.lowercase().removePrefix("@").contains(filterLower)
-                                val matchesName = p.displayName.lowercase().contains(filterLower)
+                                val matchesName = p.displayName.lowercase().contains(qLower)
                                 val matchesUid = p.uid.lowercase().contains(filterLower)
                                 matchesUsername || matchesName || matchesUid
                             }
