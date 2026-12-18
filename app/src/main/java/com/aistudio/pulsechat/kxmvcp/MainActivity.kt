@@ -228,6 +228,7 @@ class EmailAuthManager(
                     if (user.isEmailVerified) {
                         onResult(true, "Email verified. Signed in successfully.", false)
                     } else {
+                        auth.signOut()
                         onResult(
                             false,
                             "Email not verified yet. Open your inbox/spam for $cleanEmail, tap the verification link, then Sign In again.",
@@ -1565,7 +1566,11 @@ fun EmailAuthGate(
                         statusMessage = msg
                         isErrorMessage = !success
                         showResendButton = needsVerification
-                        if (success) onAuthenticated()
+                        if (success) {
+                            email = ""
+                            password = ""
+                            onAuthenticated()
+                        }
                     }
                 }
             },
@@ -4208,6 +4213,9 @@ private fun PulseChatMainHost(
         }
     }
 
+    var sessionGeneration by remember { mutableIntStateOf(1) }
+    var hasLoadedRemoteProfile by remember { mutableStateOf(false) }
+
     var isSignedIn by remember {
         mutableStateOf(auth.currentUser != null && auth.currentUser?.isEmailVerified == true)
     }
@@ -4217,6 +4225,7 @@ private fun PulseChatMainHost(
         val liveAuth = auth.currentUser?.uid?.trim().orEmpty()
         val bound = accountUid.trim()
         when {
+            !isSignedIn -> "user_local"
             liveAuth.isNotBlank() -> liveAuth
             bound.isNotBlank() -> bound
             else -> "user_local"
@@ -4240,8 +4249,8 @@ private fun PulseChatMainHost(
     var userCoins by remember { mutableIntStateOf(100) }
     var activeScreen by remember { mutableStateOf("rooms") }
     var inspectedPeerProfile by remember { mutableStateOf<TelegramProfileInfo?>(null) }
-    var targetRoomId by remember { mutableStateOf(initialRoomFromIntent) }
-    var activeRoomId by remember { mutableStateOf(initialRoomFromIntent) }
+    var targetRoomId by remember { mutableStateOf("") }
+    var activeRoomId by remember { mutableStateOf("") }
     var searchQuery by remember { mutableStateOf("") }
     var recipientQuery by remember { mutableStateOf("") }
     var createSecretChatFlag by remember { mutableStateOf(false) }
@@ -4277,6 +4286,8 @@ private fun PulseChatMainHost(
     val imageByMessageId = remember { mutableStateMapOf<String, String>() }
 
     fun resetSessionStateForUid(newUid: String) {
+        sessionGeneration += 1
+        hasLoadedRemoteProfile = false
         accountUid = newUid
         phoneNumber = ""
         displayName = ""
@@ -4288,10 +4299,29 @@ private fun PulseChatMainHost(
         profileStatusMessage = null
         roomStatusMessage = null
         dmStatusMessage = null
+        discoverQuery = ""
+        newRoomDescriptionInput = ""
+        newRoomRulesInput = defaultRulesText()
+        searchQuery = ""
+        recipientQuery = ""
+        createSecretChatFlag = false
+        composerText = ""
         inspectedPeerProfile = null
         targetRoomId = ""
         activeRoomId = ""
         activeScreen = "rooms"
+        showManageRoomDialog = false
+        showCreateRoomDialog = false
+        showJoinCodeDialog = false
+        showDirectChatDialog = false
+        viewingStory = null
+        showCreateStoryDialog = false
+        editingStoryItem = null
+        pendingStoryPhotoBase64 = ""
+        storyCaptionInput = ""
+        activeCallSession = null
+        inAppBanner = null
+        seenNotifiedSignatures.clear()
         mutedRooms.clear()
         pinnedRooms.clear()
         rooms.clear()
@@ -4300,29 +4330,35 @@ private fun PulseChatMainHost(
         phoneVisibility = PhoneVisibilityMode.EVERYBODY
         phoneFindability = PhoneFindabilityMode.EVERYBODY
         roomMetaMap.clear()
+        directoryProfiles.clear()
         messagesByRoom.clear()
         imageByMessageId.clear()
     }
 
     LaunchedEffect(isSignedIn, auth.currentUser?.uid) {
-        val uid = auth.currentUser?.uid?.trim().orEmpty()
-        if (isSignedIn && uid.isNotBlank()) {
-            if (accountUid.isNotBlank() && accountUid != uid) {
+        val liveUser = auth.currentUser
+        val uid = liveUser?.uid?.trim().orEmpty()
+        if (isSignedIn && liveUser != null && liveUser.isEmailVerified && uid.isNotBlank()) {
+            if (accountUid != uid || !hasLoadedRemoteProfile) {
                 resetSessionStateForUid(uid)
-            } else {
-                accountUid = uid
             }
             prefs.edit()
                 .putBoolean("signed_in", true)
                 .putString("bound_account_uid", uid)
                 .apply()
+        } else if (!isSignedIn || liveUser == null) {
+            if (accountUid.isNotBlank() || hasLoadedRemoteProfile || rooms.isNotEmpty() || displayName.isNotBlank()) {
+                resetSessionStateForUid("")
+            }
         }
     }
 
     val profilePhotoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
     ) { uri: android.net.Uri? ->
-        if (uri != null) {
+        val snapGen = sessionGeneration
+        val snapUid = currentUserId
+        if (uri != null && snapGen == sessionGeneration && snapUid.isNotBlank() && snapUid != "user_local") {
             val compressed = uriToCompressedBase64(
                 context = context,
                 uri = uri,
@@ -4333,9 +4369,9 @@ private fun PulseChatMainHost(
             if (compressed != null) {
                 avatarBase64 = compressed
                 profileStatusMessage = "Profile photo updated (${(compressed.length * 3 / 4) / 1024} KB)"
-                if (currentUserId.isNotBlank() && currentUserId != "user_local" && auth.currentUser != null) {
-                    db.collection("users").document(currentUserId)
-                        .set(mapOf("avatarBase64" to compressed), SetOptions.merge())
+                if (auth.currentUser?.uid == snapUid) {
+                    db.collection("users").document(snapUid)
+                        .set(mapOf("uid" to snapUid, "avatarBase64" to compressed), SetOptions.merge())
                 }
             } else {
                 profileStatusMessage = "Could not load selected photo"
@@ -4346,7 +4382,8 @@ private fun PulseChatMainHost(
     val storyPhotoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
     ) { uri: android.net.Uri? ->
-        if (uri != null) {
+        val snapGen = sessionGeneration
+        if (uri != null && snapGen == sessionGeneration) {
             val compressed = uriToCompressedBase64(
                 context = context,
                 uri = uri,
@@ -4374,13 +4411,17 @@ private fun PulseChatMainHost(
     }
 
     fun persistPhonePrivacySettings() {
+        val snapUid = currentUserId
+        val snapGen = sessionGeneration
+        if (snapGen != sessionGeneration || snapUid.isBlank() || snapUid == "user_local" || !hasLoadedRemoteProfile) return
         val cleanAllow = alwaysAllowPhoneUsers.mapNotNull { normalizeUserKey(it).takeIf { k -> k.isNotBlank() } }.distinct()
         alwaysAllowPhoneUsers.clear()
         alwaysAllowPhoneUsers.addAll(cleanAllow)
-        if (currentUserId.isNotBlank() && currentUserId != "user_local") {
-            db.collection("users").document(currentUserId)
+        if (auth.currentUser?.uid == snapUid) {
+            db.collection("users").document(snapUid)
                 .set(
                     mapOf(
+                        "uid" to snapUid,
                         "phoneVisibility" to phoneVisibility.wireValue,
                         "phoneFindability" to phoneFindability.wireValue,
                         "alwaysAllowPhoneUsers" to cleanAllow,
@@ -4392,8 +4433,21 @@ private fun PulseChatMainHost(
     }
 
     fun syncAccountBackupToCloud() {
-        if (currentUserId.isBlank() || currentUserId == "user_local" || auth.currentUser == null) return
-        val cleanRooms = deduplicateRoomList(rooms.toList(), currentUserId, username)
+        val snapUid = currentUserId
+        val snapGen = sessionGeneration
+        val liveAuthUser = auth.currentUser
+        if (
+            snapGen != sessionGeneration ||
+            !hasLoadedRemoteProfile ||
+            !isSignedIn ||
+            snapUid.isBlank() ||
+            snapUid == "user_local" ||
+            liveAuthUser == null ||
+            liveAuthUser.uid != snapUid ||
+            !liveAuthUser.isEmailVerified
+        ) return
+
+        val cleanRooms = deduplicateRoomList(rooms.toList(), snapUid, username)
         val cleanPinned = pinnedRooms.map { it.trim() }.filter { it.isNotBlank() }.distinct()
         val cleanMuted = mutedRooms.map { it.trim() }.filter { it.isNotBlank() }.distinct()
         val cleanBlocked = blockedUsers.map { normalizeUserKey(it) }.filter { it.isNotBlank() }.distinct()
@@ -4402,15 +4456,16 @@ private fun PulseChatMainHost(
         val cleanUnameLower = normalizeUsernameForLookup(username)
         val formattedUname = if (cleanUnameLower.isNotBlank()) "@$cleanUnameLower" else ""
         val effectiveName = displayName.trim().ifBlank {
-            auth.currentUser?.email?.substringBefore("@")?.takeIf { it.isNotBlank() } ?: "PulseChat User"
+            liveAuthUser.email?.substringBefore("@")?.takeIf { it.isNotBlank() } ?: "PulseChat User"
         }
-        db.collection("users").document(currentUserId)
+
+        db.collection("users").document(snapUid)
             .set(
                 mapOf(
-                    "uid" to currentUserId,
-                    "authUid" to (auth.currentUser?.uid ?: currentUserId),
-                    "email" to (auth.currentUser?.email ?: ""),
-                    "emailVerified" to (auth.currentUser?.isEmailVerified == true),
+                    "uid" to snapUid,
+                    "authUid" to liveAuthUser.uid,
+                    "email" to (liveAuthUser.email ?: ""),
+                    "emailVerified" to true,
                     "phoneNumber" to e164Phone,
                     "displayName" to effectiveName,
                     "username" to formattedUname,
@@ -4433,12 +4488,13 @@ private fun PulseChatMainHost(
         if (cleanUnameLower.isNotBlank()) {
             db.collection("usernames").document(cleanUnameLower).get()
                 .addOnSuccessListener { uDoc ->
+                    if (snapGen != sessionGeneration || auth.currentUser?.uid != snapUid) return@addOnSuccessListener
                     val existingOwner = uDoc.getString("uid")?.trim().orEmpty()
-                    if (!uDoc.exists() || existingOwner.isBlank() || existingOwner == currentUserId) {
+                    if (!uDoc.exists() || existingOwner.isBlank() || existingOwner == snapUid) {
                         db.collection("usernames").document(cleanUnameLower)
                             .set(
                                 mapOf(
-                                    "uid" to currentUserId,
+                                    "uid" to snapUid,
                                     "username" to formattedUname
                                 ),
                                 SetOptions.merge()
@@ -4499,13 +4555,15 @@ private fun PulseChatMainHost(
         auth.currentUser?.email?.substringBefore("@")?.takeIf { it.isNotBlank() } ?: "User"
     }
 
-    DisposableEffect(isSignedIn, currentUserId, activeSenderName) {
-        if (!isSignedIn || auth.currentUser == null) {
+    DisposableEffect(isSignedIn, currentUserId, sessionGeneration) {
+        val snapGen = sessionGeneration
+        val snapUid = currentUserId
+        if (!isSignedIn || auth.currentUser == null || snapUid == "user_local") {
             onDispose {}
         } else {
             val reg = db.collection("stories")
                 .addSnapshotListener { snap, err ->
-                    if (err != null || snap == null) return@addSnapshotListener
+                    if (err != null || snap == null || snapGen != sessionGeneration) return@addSnapshotListener
                     val nowMs = System.currentTimeMillis()
                     val activeStories = snap.documents.mapNotNull { doc ->
                         val img64 = doc.getString("storyImageBase64").orEmpty()
@@ -4553,11 +4611,11 @@ private fun PulseChatMainHost(
         }
     }
 
-    val knownContactKeys = remember(rooms.toList(), directoryProfiles.toList()) {
+    val knownContactKeys = remember(rooms.toList(), directoryProfiles.toList(), currentUserId) {
         val keys = mutableSetOf<String>()
         rooms.forEach { r ->
             val partner = extractDmPartnerUid(r, currentUserId)
-            if (!partner.isNullOrBlank()) {
+            if (!partner.isNullOrBlank() && partner != currentUserId) {
                 val norm = normalizeUserKey(partner)
                 if (norm.isNotBlank()) {
                     keys.add(norm)
@@ -4566,10 +4624,12 @@ private fun PulseChatMainHost(
             }
         }
         directoryProfiles.forEach { p ->
-            val uKey = normalizeUserKey(p.uid)
-            val nKey = normalizeUserKey(p.username)
-            if (uKey.isNotBlank()) keys.add(uKey)
-            if (nKey.isNotBlank()) keys.add(nKey)
+            if (p.uid != currentUserId) {
+                val uKey = normalizeUserKey(p.uid)
+                val nKey = normalizeUserKey(p.username)
+                if (uKey.isNotBlank()) keys.add(uKey)
+                if (nKey.isNotBlank()) keys.add(nKey)
+            }
         }
         keys
     }
@@ -4588,6 +4648,7 @@ private fun PulseChatMainHost(
     }
 
     fun persistRoomsList() {
+        if (!hasLoadedRemoteProfile) return
         val cleanUnique = deduplicateRoomList(rooms.toList(), currentUserId, username)
         rooms.clear()
         rooms.addAll(cleanUnique)
@@ -4669,9 +4730,12 @@ private fun PulseChatMainHost(
         }
     }
 
-    LaunchedEffect(isSignedIn, currentUserId) {
-        if (isSignedIn && currentUserId != "user_local" && auth.currentUser != null) {
-            ensureFileSaverRoom(db, currentUserId)
+    LaunchedEffect(isSignedIn, currentUserId, sessionGeneration) {
+        val snapGen = sessionGeneration
+        val snapUid = currentUserId
+        val liveAuthUser = auth.currentUser
+        if (isSignedIn && snapUid != "user_local" && liveAuthUser != null && liveAuthUser.uid == snapUid && liveAuthUser.isEmailVerified) {
+            ensureFileSaverRoom(db, snapUid)
             if (!rooms.contains(myFileSaverRoomId)) {
                 rooms.add(0, myFileSaverRoomId)
             }
@@ -4683,81 +4747,79 @@ private fun PulseChatMainHost(
                 lastActivityMillis = maxOf(saverPrev.lastActivityMillis, System.currentTimeMillis() - 30_000L)
             )
 
-            db.collection("users").document(currentUserId).get()
+            db.collection("users").document(snapUid).get()
                 .addOnSuccessListener { doc ->
+                    if (snapGen != sessionGeneration || auth.currentUser?.uid != snapUid) return@addOnSuccessListener
                     val docOwnerUid = doc.getString("uid")?.trim().orEmpty()
-                    val isOwnedByCurrentUser = !doc.exists() || docOwnerUid.isBlank() || docOwnerUid == currentUserId
-                    if (doc.exists() && isOwnedByCurrentUser) {
-                        val remoteName = doc.getString("displayName").orEmpty()
-                        val remoteUser = doc.getString("username").orEmpty()
+                    val docAuthUid = doc.getString("authUid")?.trim().orEmpty()
+                    val isStrictlyOwned = doc.exists() &&
+                        (docOwnerUid == snapUid || (docOwnerUid.isBlank() && (docAuthUid.isBlank() || docAuthUid == snapUid)))
+
+                    if (isStrictlyOwned) {
+                        val remoteName = doc.getString("displayName").orEmpty().trim()
+                        val remoteUser = doc.getString("username").orEmpty().trim()
                         val remoteBio = doc.getString("bio").orEmpty()
                         val remoteColor = doc.getLong("avatarColorHex")
                         val remotePhone = doc.getString("phoneNumber").orEmpty()
                         val remoteAvatar64 = doc.getString("avatarBase64").orEmpty()
                         val remoteCoins = doc.getLong("coins")?.toInt()
-                        if (remoteCoins != null) {
-                            userCoins = remoteCoins
+
+                        userCoins = remoteCoins ?: 100
+                        phoneNumber = remotePhone
+                        displayName = remoteName.ifBlank {
+                            liveAuthUser.email?.substringBefore("@")?.takeIf { it.isNotBlank() } ?: "PulseChat User"
                         }
-                        if (remotePhone.isNotBlank()) {
-                            phoneNumber = remotePhone
-                        }
-                        if (remoteName.isNotBlank()) {
-                            displayName = remoteName
-                        }
+                        bio = remoteBio
+                        avatarColorHex = remoteColor ?: 0xFF22C55E
+                        avatarBase64 = remoteAvatar64
+
                         if (remoteUser.isNotBlank()) {
                             val cleanUKey = normalizeUsernameForLookup(remoteUser)
                             db.collection("usernames").document(cleanUKey).get()
                                 .addOnSuccessListener { uMapping ->
+                                    if (snapGen != sessionGeneration || auth.currentUser?.uid != snapUid) return@addOnSuccessListener
                                     val uOwner = uMapping.getString("uid")?.trim().orEmpty()
-                                    if (!uMapping.exists() || uOwner.isBlank() || uOwner == currentUserId) {
+                                    if (!uMapping.exists() || uOwner.isBlank() || uOwner == snapUid) {
                                         username = if (remoteUser.startsWith("@")) remoteUser else "@$remoteUser"
                                     } else {
-                                        ensureUniqueUsernameSuggestion(db, remoteName.ifBlank { auth.currentUser?.email?.substringBefore("@") ?: "user" }, currentUserId, "") { fresh ->
-                                            username = fresh
+                                        ensureUniqueUsernameSuggestion(db, displayName, snapUid, "") { fresh ->
+                                            if (snapGen == sessionGeneration && auth.currentUser?.uid == snapUid) {
+                                                username = fresh
+                                            }
                                         }
                                     }
                                 }
                         } else {
-                            val seedName = remoteName.ifBlank {
-                                auth.currentUser?.email?.substringBefore("@")?.takeIf { it.isNotBlank() } ?: "user"
-                            }
-                            ensureUniqueUsernameSuggestion(db, seedName, currentUserId, "") { suggested ->
-                                if (username.isBlank()) {
+                            ensureUniqueUsernameSuggestion(db, displayName, snapUid, "") { suggested ->
+                                if (snapGen == sessionGeneration && auth.currentUser?.uid == snapUid && username.isBlank()) {
                                     username = suggested
                                 }
                             }
                         }
-                        if (remoteBio.isNotBlank()) {
-                            bio = remoteBio
-                        }
-                        if (remoteColor != null) {
-                            avatarColorHex = remoteColor
-                        }
-                        if (remoteAvatar64.isNotBlank()) {
-                            avatarBase64 = remoteAvatar64
-                        }
 
                         val remoteVisibility = doc.getString("phoneVisibility")
-                        if (!remoteVisibility.isNullOrBlank()) {
-                            phoneVisibility = PhoneVisibilityMode.fromWire(remoteVisibility)
+                        phoneVisibility = if (!remoteVisibility.isNullOrBlank()) {
+                            PhoneVisibilityMode.fromWire(remoteVisibility)
+                        } else {
+                            PhoneVisibilityMode.EVERYBODY
                         }
+
                         val remoteFindability = doc.getString("phoneFindability")
-                        if (!remoteFindability.isNullOrBlank()) {
-                            phoneFindability = PhoneFindabilityMode.fromWire(remoteFindability)
+                        phoneFindability = if (!remoteFindability.isNullOrBlank()) {
+                            PhoneFindabilityMode.fromWire(remoteFindability)
+                        } else {
+                            PhoneFindabilityMode.EVERYBODY
                         }
+
                         @Suppress("UNCHECKED_CAST")
                         val cloudAllow = (doc.get("alwaysAllowPhoneUsers") as? List<String>).orEmpty()
-                        if (cloudAllow.isNotEmpty()) {
-                            alwaysAllowPhoneUsers.clear()
-                            alwaysAllowPhoneUsers.addAll(cloudAllow.mapNotNull { normalizeUserKey(it).takeIf { k -> k.isNotBlank() } }.distinct())
-                        }
+                        alwaysAllowPhoneUsers.clear()
+                        alwaysAllowPhoneUsers.addAll(cloudAllow.mapNotNull { normalizeUserKey(it).takeIf { k -> k.isNotBlank() } }.distinct())
 
                         @Suppress("UNCHECKED_CAST")
                         val cloudRooms = (doc.get("savedRooms") as? List<String>).orEmpty()
-                        if (cloudRooms.isNotEmpty()) {
-                            rooms.clear()
-                            rooms.addAll(deduplicateRoomList(cloudRooms + myFileSaverRoomId, currentUserId, username))
-                        }
+                        rooms.clear()
+                        rooms.addAll(deduplicateRoomList(cloudRooms + myFileSaverRoomId, snapUid, username))
 
                         @Suppress("UNCHECKED_CAST")
                         val cloudPinned = (doc.get("pinnedRooms") as? List<String>).orEmpty()
@@ -4773,6 +4835,13 @@ private fun PulseChatMainHost(
                         val cloudBlocked = (doc.get("blockedUsers") as? List<String>).orEmpty()
                         blockedUsers.clear()
                         blockedUsers.addAll(cloudBlocked.map { normalizeUserKey(it) }.filter { it.isNotBlank() }.distinct())
+                    } else {
+                        displayName = liveAuthUser.email?.substringBefore("@")?.takeIf { it.isNotBlank() } ?: "PulseChat User"
+                        ensureUniqueUsernameSuggestion(db, displayName, snapUid, "") { suggested ->
+                            if (snapGen == sessionGeneration && auth.currentUser?.uid == snapUid && username.isBlank()) {
+                                username = suggested
+                            }
+                        }
                     }
 
                     if (!rooms.contains(myFileSaverRoomId)) {
@@ -4781,7 +4850,11 @@ private fun PulseChatMainHost(
                     if (!rooms.contains(GENERAL_PULSE_ROOM_ID)) {
                         rooms.add(1.coerceAtMost(rooms.size), GENERAL_PULSE_ROOM_ID)
                     }
-                    ensureGeneralPulseRoom(db, currentUserId) {
+
+                    hasLoadedRemoteProfile = true
+
+                    ensureGeneralPulseRoom(db, snapUid) {
+                        if (snapGen != sessionGeneration) return@ensureGeneralPulseRoom
                         val prev = roomMetaMap[GENERAL_PULSE_ROOM_ID] ?: RoomSummaryMeta()
                         roomMetaMap[GENERAL_PULSE_ROOM_ID] = prev.copy(
                             roomTitle = "General Pulse",
@@ -4800,17 +4873,18 @@ private fun PulseChatMainHost(
         }
     }
 
-    DisposableEffect(isSignedIn, currentUserId) {
-        if (!isSignedIn || currentUserId == "user_local" || auth.currentUser == null) {
+    DisposableEffect(isSignedIn, currentUserId, sessionGeneration, hasLoadedRemoteProfile) {
+        val snapGen = sessionGeneration
+        val snapUid = currentUserId
+        if (!isSignedIn || !hasLoadedRemoteProfile || snapUid == "user_local" || auth.currentUser == null) {
             onDispose {}
         } else {
             if (!rooms.contains(GENERAL_PULSE_ROOM_ID)) {
                 rooms.add(GENERAL_PULSE_ROOM_ID)
             }
-            ensureGeneralPulseRoom(db, currentUserId)
             val reg = db.collection("rooms").document(GENERAL_PULSE_ROOM_ID)
                 .addSnapshotListener { doc, err ->
-                    if (err != null || doc == null || !doc.exists()) return@addSnapshotListener
+                    if (err != null || doc == null || !doc.exists() || snapGen != sessionGeneration) return@addSnapshotListener
                     if (!rooms.contains(GENERAL_PULSE_ROOM_ID)) {
                         rooms.add(GENERAL_PULSE_ROOM_ID)
                     }
@@ -4827,7 +4901,7 @@ private fun PulseChatMainHost(
                     val moderators = (doc.get("moderators") as? List<String>).orEmpty()
                     @Suppress("UNCHECKED_CAST")
                     val membersRaw = (doc.get("members") as? List<String>).orEmpty()
-                    val members = (membersRaw + currentUserId + GENERAL_PULSE_OWNER_ADMIN_UID).filter { it.isNotBlank() }.distinct()
+                    val members = (membersRaw + snapUid + GENERAL_PULSE_OWNER_ADMIN_UID).filter { it.isNotBlank() }.distinct()
                     val pText = doc.getString("pinnedText").orEmpty()
                     val pSender = doc.getString("pinnedSender").orEmpty()
                     val lastDocText = doc.getString("lastMessage").orEmpty()
@@ -4854,16 +4928,18 @@ private fun PulseChatMainHost(
         }
     }
 
-    DisposableEffect(isSignedIn, currentUserId) {
-        if (!isSignedIn || auth.currentUser == null) {
+    DisposableEffect(isSignedIn, currentUserId, sessionGeneration) {
+        val snapGen = sessionGeneration
+        val snapUid = currentUserId
+        if (!isSignedIn || auth.currentUser == null || snapUid == "user_local") {
             onDispose {}
         } else {
             val reg = db.collection("users")
                 .addSnapshotListener { snap, err ->
-                    if (err != null || snap == null) return@addSnapshotListener
+                    if (err != null || snap == null || snapGen != sessionGeneration) return@addSnapshotListener
                     val list = snap.documents.mapNotNull { doc ->
                         val uid = (doc.getString("uid") ?: doc.id).trim()
-                        if (uid.isBlank() || uid == currentUserId) return@mapNotNull null
+                        if (uid.isBlank() || uid == snapUid) return@mapNotNull null
                         val uName = doc.getString("username").orEmpty().trim()
                         val formattedUname = if (uName.isNotBlank() && !uName.startsWith("@")) "@$uName" else uName
                         val dName = doc.getString("displayName").orEmpty().trim()
@@ -4920,9 +4996,11 @@ private fun PulseChatMainHost(
         }
     }
 
-    LaunchedEffect(rooms.toList(), currentUserId) {
-        if (!isSignedIn || auth.currentUser == null) return@LaunchedEffect
-        deduplicateRoomList(rooms.toList(), currentUserId, username).forEach { rId ->
+    LaunchedEffect(rooms.toList(), currentUserId, sessionGeneration) {
+        val snapGen = sessionGeneration
+        val snapUid = currentUserId
+        if (!isSignedIn || auth.currentUser == null || snapUid == "user_local") return@LaunchedEffect
+        deduplicateRoomList(rooms.toList(), snapUid, username).forEach { rId ->
             if (isFileSaverRoomId(rId)) {
                 val prev = roomMetaMap[rId] ?: RoomSummaryMeta()
                 roomMetaMap[rId] = prev.copy(
@@ -4930,10 +5008,11 @@ private fun PulseChatMainHost(
                     description = "Personal storage for saving photos, notes, and messages."
                 )
             } else {
-                val partnerId = extractDmPartnerUid(rId, currentUserId)
+                val partnerId = extractDmPartnerUid(rId, snapUid)
                 if (!partnerId.isNullOrBlank()) {
                     db.collection("users").document(partnerId).get()
                         .addOnSuccessListener { uDoc ->
+                            if (snapGen != sessionGeneration) return@addOnSuccessListener
                             val pName = uDoc.getString("displayName").orEmpty().trim()
                             val rawUser = uDoc.getString("username").orEmpty().trim()
                             val pUser = if (rawUser.isNotBlank() && !rawUser.startsWith("@")) "@$rawUser" else rawUser
@@ -4946,6 +5025,7 @@ private fun PulseChatMainHost(
             }
             db.collection("rooms").document(rId).get()
                 .addOnSuccessListener { rDoc ->
+                    if (snapGen != sessionGeneration) return@addOnSuccessListener
                     if (rDoc.exists()) {
                         val title = if (isFileSaverRoomId(rId)) "File Saver" else rDoc.getString("name").orEmpty()
                         val desc = rDoc.getString("description").orEmpty()
@@ -5002,6 +5082,7 @@ private fun PulseChatMainHost(
                 .limit(1)
                 .get()
                 .addOnSuccessListener { snap ->
+                    if (snapGen != sessionGeneration) return@addOnSuccessListener
                     val latest = snap.documents.firstOrNull()
                     if (latest != null) {
                         val lastMsgText = latest.getString("text").orEmpty()
@@ -5020,14 +5101,16 @@ private fun PulseChatMainHost(
         }
     }
 
-    DisposableEffect(isSignedIn, currentUserId, notificationsEnabled, isActivelyViewingRoom, currentRoomKey) {
-        if (!isSignedIn || currentUserId == "user_local" || auth.currentUser == null) {
+    DisposableEffect(isSignedIn, currentUserId, sessionGeneration, hasLoadedRemoteProfile, notificationsEnabled, isActivelyViewingRoom, currentRoomKey) {
+        val snapGen = sessionGeneration
+        val snapUid = currentUserId
+        if (!isSignedIn || !hasLoadedRemoteProfile || snapUid == "user_local" || auth.currentUser == null) {
             onDispose {}
         } else {
             val reg = db.collection("rooms")
-                .whereArrayContains("members", currentUserId)
+                .whereArrayContains("members", snapUid)
                 .addSnapshotListener { snap, err ->
-                    if (err != null || snap == null) return@addSnapshotListener
+                    if (err != null || snap == null || snapGen != sessionGeneration) return@addSnapshotListener
                     var changed = false
                     snap.documents.forEach { doc ->
                         val rawRoomId = (doc.getString("roomId") ?: doc.id).trim()
@@ -5035,13 +5118,13 @@ private fun PulseChatMainHost(
                             if (isFileSaverRoomId(rawRoomId) && rawRoomId != myFileSaverRoomId) {
                                 return@forEach
                             }
-                            if (isSelfDirectRoom(rawRoomId, currentUserId, username)) {
+                            if (isSelfDirectRoom(rawRoomId, snapUid, username)) {
                                 return@forEach
                             }
-                            val partnerId = extractDmPartnerUid(rawRoomId, currentUserId)
+                            val partnerId = extractDmPartnerUid(rawRoomId, snapUid)
                             val roomId = if (rawRoomId.startsWith("dm_") || rawRoomId.startsWith("secret_")) {
                                 if (!partnerId.isNullOrBlank()) {
-                                    canonicalDirectRoomId(currentUserId, partnerId).ifBlank { rawRoomId }
+                                    canonicalDirectRoomId(snapUid, partnerId).ifBlank { rawRoomId }
                                 } else {
                                     rawRoomId
                                 }
@@ -5084,7 +5167,7 @@ private fun PulseChatMainHost(
                                 lastDocText.isNotBlank() &&
                                 lastDocText != prev.lastText &&
                                 lastSenderId.isNotBlank() &&
-                                lastSenderId != currentUserId &&
+                                lastSenderId != snapUid &&
                                 !isUserInBlockedSet(lastSenderId, blockedUsers) &&
                                 !mutedRooms.contains(roomId)
 
@@ -5112,7 +5195,7 @@ private fun PulseChatMainHost(
                                     seenNotifiedSignatures.add(sig)
                                     val roomLabel = formatRoomDisplayLabel(
                                         roomId = roomId,
-                                        myUid = currentUserId,
+                                        myUid = snapUid,
                                         resolvedPeerLabel = prev.peerLabel,
                                         customTitle = title
                                     )
@@ -5153,7 +5236,8 @@ private fun PulseChatMainHost(
         }
     }
 
-    DisposableEffect(currentRoomKey, currentUserId, isSignedIn) {
+    DisposableEffect(currentRoomKey, currentUserId, isSignedIn, sessionGeneration) {
+        val snapGen = sessionGeneration
         if (!isSignedIn || currentRoomKey.isBlank() || currentUserId == "user_local" || auth.currentUser == null) {
             onDispose {}
         } else {
@@ -5162,7 +5246,7 @@ private fun PulseChatMainHost(
                 .collection("calls")
                 .document("active_call")
                 .addSnapshotListener { doc, err ->
-                    if (err != null || doc == null || !doc.exists()) {
+                    if (err != null || doc == null || !doc.exists() || snapGen != sessionGeneration) {
                         activeCallSession = null
                         return@addSnapshotListener
                     }
@@ -5302,8 +5386,8 @@ private fun PulseChatMainHost(
     val editedIds = remember { mutableStateMapOf<String, Boolean>() }
     val replyMap = remember { mutableStateMapOf<String, Pair<String, String>>() }
 
-    LaunchedEffect(isActivelyViewingRoom, currentRoomKey, composerText, currentUserId) {
-        if (currentRoomKey.isNotBlank() && !isFileSaverRoomId(currentRoomKey) && currentUserId.isNotBlank() && auth.currentUser != null) {
+    LaunchedEffect(isActivelyViewingRoom, currentRoomKey, composerText, currentUserId, sessionGeneration) {
+        if (currentRoomKey.isNotBlank() && !isFileSaverRoomId(currentRoomKey) && currentUserId.isNotBlank() && currentUserId != "user_local" && auth.currentUser != null) {
             val roomDoc = db.collection("rooms").document(currentRoomKey)
             if (isActivelyViewingRoom && composerText.isNotBlank()) {
                 roomDoc.set(
@@ -5319,14 +5403,17 @@ private fun PulseChatMainHost(
         }
     }
 
-    DisposableEffect(currentRoomKey, currentUserId, isActivelyViewingRoom, autoDeleteMode) {
-        if (currentRoomKey.isBlank() || auth.currentUser == null) {
+    DisposableEffect(currentRoomKey, currentUserId, isActivelyViewingRoom, autoDeleteMode, sessionGeneration) {
+        val snapGen = sessionGeneration
+        val snapUid = currentUserId
+        if (currentRoomKey.isBlank() || auth.currentUser == null || snapUid == "user_local") {
             onDispose {}
         } else {
             val list = messagesByRoom.getOrPut(currentRoomKey) { mutableStateListOf() }
             val roomListener = db.collection("rooms")
                 .document(currentRoomKey)
                 .addSnapshotListener { roomSnap, _ ->
+                    if (snapGen != sessionGeneration) return@addSnapshotListener
                     val title = if (isFileSaverRoomId(currentRoomKey)) "File Saver" else roomSnap?.getString("name").orEmpty()
                     val desc = roomSnap?.getString("description").orEmpty()
                     val rules = roomSnap?.getString("rules").orEmpty()
@@ -5383,7 +5470,7 @@ private fun PulseChatMainHost(
                 .collection("messages")
                 .orderBy("createdAt", Query.Direction.ASCENDING)
                 .addSnapshotListener { snapshot, error ->
-                    if (error != null || snapshot == null) return@addSnapshotListener
+                    if (error != null || snapshot == null || snapGen != sessionGeneration) return@addSnapshotListener
                     val synced = snapshot.documents.mapNotNull { doc ->
                         val text = doc.getString("text") ?: ""
                         val img64 = doc.getString("imageBase64") ?: ""
@@ -5408,10 +5495,10 @@ private fun PulseChatMainHost(
                         val seenBy = (doc.get("seenBy") as? List<String>).orEmpty()
                         if (isActivelyViewingRoom &&
                             senderId.isNotBlank() &&
-                            senderId != currentUserId &&
-                            !seenBy.contains(currentUserId)
+                            senderId != snapUid &&
+                            !seenBy.contains(snapUid)
                         ) {
-                            doc.reference.update("seenBy", FieldValue.arrayUnion(currentUserId))
+                            doc.reference.update("seenBy", FieldValue.arrayUnion(snapUid))
                         }
                         seenByMap[doc.id] = seenBy
                         editedIds[doc.id] = edited
@@ -5459,10 +5546,10 @@ private fun PulseChatMainHost(
                     }
                 }
             onDispose {
-                if (!isFileSaverRoomId(currentRoomKey)) {
+                if (!isFileSaverRoomId(currentRoomKey) && auth.currentUser?.uid == snapUid) {
                     db.collection("rooms").document(currentRoomKey)
                         .set(
-                            mapOf("typingUsers" to FieldValue.arrayRemove(currentUserId)),
+                            mapOf("typingUsers" to FieldValue.arrayRemove(snapUid)),
                             SetOptions.merge()
                         )
                 }
@@ -6002,13 +6089,16 @@ private fun PulseChatMainHost(
         ) {
             EmailAuthGate(
                 onAuthenticated = {
-                    val uid = auth.currentUser?.uid?.trim().orEmpty()
-                    resetSessionStateForUid(uid)
-                    prefs.edit()
-                        .putBoolean("signed_in", true)
-                        .putString("bound_account_uid", uid)
-                        .apply()
-                    isSignedIn = true
+                    val signedInUser = auth.currentUser
+                    val uid = signedInUser?.uid?.trim().orEmpty()
+                    if (signedInUser != null && signedInUser.isEmailVerified && uid.isNotBlank()) {
+                        resetSessionStateForUid(uid)
+                        prefs.edit()
+                            .putBoolean("signed_in", true)
+                            .putString("bound_account_uid", uid)
+                            .apply()
+                        isSignedIn = true
+                    }
                 }
             )
         }
@@ -6127,7 +6217,10 @@ private fun PulseChatMainHost(
                         syncAccountBackupToCloud()
                         auth.signOut()
                         scope.launch { drawerState.close() }
-                        prefs.edit().putBoolean("signed_in", false).apply()
+                        prefs.edit()
+                            .putBoolean("signed_in", false)
+                            .remove("bound_account_uid")
+                            .apply()
                         resetSessionStateForUid("")
                         isSignedIn = false
                     }
@@ -6597,9 +6690,9 @@ private fun PulseChatMainHost(
                             onRemoveProfilePhoto = {
                                 avatarBase64 = ""
                                 profileStatusMessage = "Profile photo removed"
-                                if (currentUserId.isNotBlank() && currentUserId != "user_local" && auth.currentUser != null) {
+                                if (currentUserId.isNotBlank() && currentUserId != "user_local" && auth.currentUser?.uid == currentUserId) {
                                     db.collection("users").document(currentUserId)
-                                        .set(mapOf("avatarBase64" to ""), SetOptions.merge())
+                                        .set(mapOf("uid" to currentUserId, "avatarBase64" to ""), SetOptions.merge())
                                 }
                             },
                             onSaveSelfProfile = {
@@ -6631,6 +6724,7 @@ private fun PulseChatMainHost(
                                         displayName = cleanName
                                         username = cleanUser
                                         bio = cleanBio
+                                        hasLoadedRemoteProfile = true
                                         profileStatusMessage = msg
                                         syncAccountBackupToCloud()
                                     } else {
@@ -6656,6 +6750,7 @@ private fun PulseChatMainHost(
                             emptyList()
                         } else {
                             directoryProfiles.filter { p ->
+                                if (p.uid == currentUserId) return@filter false
                                 val uClean = normalizeUsernameForLookup(p.username)
                                 val nClean = p.displayName.lowercase().replace("\\s+".toRegex(), "")
                                 val uidClean = p.uid.lowercase()
@@ -6723,6 +6818,7 @@ private fun PulseChatMainHost(
                                 )
                             } else {
                                 matchingPeople.forEach { person ->
+                                    val cleanLookup = person.username.removePrefix("@").trim().ifBlank { person.uid }
                                     Card(
                                         modifier = Modifier.fillMaxWidth(),
                                         shape = RoundedCornerShape(14.dp),
@@ -6735,26 +6831,42 @@ private fun PulseChatMainHost(
                                             horizontalArrangement = Arrangement.SpaceBetween,
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            UserAvatarCircle(
-                                                displayName = person.displayName,
-                                                avatarBase64 = person.avatarBase64,
-                                                colorHex = person.avatarColorHex,
-                                                sizeDp = 40
-                                            )
-                                            Spacer(modifier = Modifier.width(10.dp))
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(person.displayName, fontWeight = FontWeight.SemiBold)
-                                                Text(
-                                                    text = person.lastSeenLabel,
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .clickable {
+                                                        inspectedPeerProfile = person
+                                                        profileStatusMessage = null
+                                                        activeScreen = "profile"
+                                                    }
+                                            ) {
+                                                UserAvatarCircle(
+                                                    displayName = person.displayName,
+                                                    avatarBase64 = person.avatarBase64,
+                                                    colorHex = person.avatarColorHex,
+                                                    sizeDp = 42
                                                 )
+                                                Spacer(modifier = Modifier.width(10.dp))
+                                                Column {
+                                                    Text(
+                                                        text = person.displayName,
+                                                        style = MaterialTheme.typography.titleSmall,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        maxLines = 1
+                                                    )
+                                                    Text(
+                                                        text = person.username.ifBlank { "@user" },
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.primary,
+                                                        maxLines = 1
+                                                    )
+                                                }
                                             }
-                                            TextButton(
+                                            OutlinedButton(
                                                 onClick = {
-                                                    val lookupKey = person.username.removePrefix("@").trim().ifBlank { person.uid }
                                                     launchPrivateChat(
-                                                        rawTarget = lookupKey,
+                                                        rawTarget = cleanLookup,
                                                         secretMode = false,
                                                         fallbackUid = person.uid,
                                                         fallbackDisplayName = person.displayName
@@ -6767,6 +6879,9 @@ private fun PulseChatMainHost(
                                     }
                                 }
                             }
+                            OutlinedButton(onClick = { navigateBackToRooms() }) {
+                                Text("Back to Rooms")
+                            }
                         }
                     }
 
@@ -6775,117 +6890,43 @@ private fun PulseChatMainHost(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .verticalScroll(rememberScrollState())
-                                .padding(14.dp),
+                                .padding(16.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             Text(
-                                text = "Notifications & Appearance",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.primary
+                                text = "Phone Number & Privacy",
+                                style = MaterialTheme.typography.headlineSmall,
+                                fontWeight = FontWeight.Bold
                             )
-                            Card(
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(14.dp),
-                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-                            ) {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(14.dp),
-                                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = "Message Notifications (In-App & System)",
-                                                fontWeight = FontWeight.SemiBold
-                                            )
-                                            Text(
-                                                text = if (notificationsEnabled) "Enabled for new messages" else "Muted",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.primary
-                                            )
-                                        }
-                                        Switch(
-                                            checked = notificationsEnabled,
-                                            onCheckedChange = { enabled ->
-                                                notificationsEnabled = enabled
-                                                prefs.edit().putBoolean("notifications_enabled", enabled).apply()
-                                                if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                                                }
-                                                privacyNotice = if (enabled) "Notifications enabled" else "Notifications turned off"
-                                            }
-                                        )
-                                    }
-
-                                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
-
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = if (isDarkMode) "Dark Mode" else "Light Mode",
-                                                fontWeight = FontWeight.SemiBold
-                                            )
-                                            Text(
-                                                text = "Switch between Dark and Light theme anytime",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
-                                        Switch(
-                                            checked = isDarkMode,
-                                            onCheckedChange = { enabled ->
-                                                onToggleDarkMode(enabled)
-                                                privacyNotice = if (enabled) "Switched to Dark Mode" else "Switched to Light Mode"
-                                            }
-                                        )
-                                    }
-                                }
-                            }
-
                             Text(
-                                text = "Phone Number",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.primary
+                                text = "Control who can see your phone number, find you by phone number, and view your online status.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+
                             Card(
                                 modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(14.dp),
                                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
                             ) {
                                 Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(14.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     Text(
                                         text = "Who can see my phone number?",
-                                        style = MaterialTheme.typography.titleMedium,
+                                        style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.SemiBold
                                     )
                                     PhoneVisibilityMode.entries.forEach { mode ->
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .clip(RoundedCornerShape(10.dp))
                                                 .clickable {
                                                     phoneVisibility = mode
                                                     persistPhonePrivacySettings()
-                                                    privacyNotice = "Phone number visibility: ${mode.label}"
-                                                }
-                                                .padding(vertical = 4.dp),
+                                                    privacyNotice = "Phone visibility set to ${mode.label}"
+                                                },
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             RadioButton(
@@ -6893,32 +6934,38 @@ private fun PulseChatMainHost(
                                                 onClick = {
                                                     phoneVisibility = mode
                                                     persistPhonePrivacySettings()
-                                                    privacyNotice = "Phone number visibility: ${mode.label}"
+                                                    privacyNotice = "Phone visibility set to ${mode.label}"
                                                 }
                                             )
-                                            Spacer(modifier = Modifier.width(6.dp))
-                                            Text(mode.label, style = MaterialTheme.typography.bodyLarge)
+                                            Text(mode.label, style = MaterialTheme.typography.bodyMedium)
                                         }
                                     }
+                                }
+                            }
 
-                                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
-
+                            Card(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(14.dp),
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
                                     Text(
-                                        text = "Who can find me by my number?",
-                                        style = MaterialTheme.typography.titleMedium,
+                                        text = "Who can find me by my phone number?",
+                                        style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.SemiBold
                                     )
                                     PhoneFindabilityMode.entries.forEach { mode ->
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .clip(RoundedCornerShape(10.dp))
                                                 .clickable {
                                                     phoneFindability = mode
                                                     persistPhonePrivacySettings()
-                                                    privacyNotice = "Phone number searchability: ${mode.label}"
-                                                }
-                                                .padding(vertical = 4.dp),
+                                                    privacyNotice = "Phone search findability set to ${mode.label}"
+                                                },
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             RadioButton(
@@ -6926,21 +6973,33 @@ private fun PulseChatMainHost(
                                                 onClick = {
                                                     phoneFindability = mode
                                                     persistPhonePrivacySettings()
-                                                    privacyNotice = "Phone number searchability: ${mode.label}"
+                                                    privacyNotice = "Phone search findability set to ${mode.label}"
                                                 }
                                             )
-                                            Spacer(modifier = Modifier.width(6.dp))
-                                            Text(mode.label, style = MaterialTheme.typography.bodyLarge)
+                                            Text(mode.label, style = MaterialTheme.typography.bodyMedium)
                                         }
                                     }
+                                }
+                            }
 
-                                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
-
+                            Card(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(14.dp),
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
                                     Text(
-                                        text = "Always Allow",
+                                        text = "Always Allow (Phone Exceptions)",
                                         style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.primary
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        text = "Users added here can always see your phone number even when set to Nobody or My Contacts.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
@@ -6950,17 +7009,19 @@ private fun PulseChatMainHost(
                                         OutlinedTextField(
                                             value = allowExceptionInput,
                                             onValueChange = { allowExceptionInput = it },
-                                            placeholder = { Text("Add @username") },
+                                            label = { Text("@username or ID") },
                                             singleLine = true,
                                             modifier = Modifier.weight(1f)
                                         )
                                         Button(
                                             onClick = {
                                                 val norm = normalizeUserKey(allowExceptionInput)
-                                                if (norm.isNotBlank() && !alwaysAllowPhoneUsers.contains(norm)) {
-                                                    alwaysAllowPhoneUsers.add(norm)
+                                                if (norm.isNotBlank()) {
+                                                    if (!alwaysAllowPhoneUsers.contains(norm)) {
+                                                        alwaysAllowPhoneUsers.add(norm)
+                                                        persistPhonePrivacySettings()
+                                                    }
                                                     allowExceptionInput = ""
-                                                    persistPhonePrivacySettings()
                                                     privacyNotice = "Added @$norm to Always Allow"
                                                 }
                                             }
@@ -6970,23 +7031,23 @@ private fun PulseChatMainHost(
                                     }
                                     if (alwaysAllowPhoneUsers.isEmpty()) {
                                         Text(
-                                            text = "No exception users added.",
+                                            text = "No phone exceptions added yet.",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     } else {
-                                        alwaysAllowPhoneUsers.forEach { allowedKey ->
+                                        alwaysAllowPhoneUsers.forEach { entry ->
                                             Row(
                                                 modifier = Modifier.fillMaxWidth(),
                                                 horizontalArrangement = Arrangement.SpaceBetween,
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
-                                                Text("@$allowedKey", style = MaterialTheme.typography.bodyMedium)
+                                                Text("@$entry", style = MaterialTheme.typography.bodyMedium)
                                                 TextButton(
                                                     onClick = {
-                                                        alwaysAllowPhoneUsers.remove(allowedKey)
+                                                        alwaysAllowPhoneUsers.remove(entry)
                                                         persistPhonePrivacySettings()
-                                                        privacyNotice = "Removed @$allowedKey from Always Allow"
+                                                        privacyNotice = "Removed @$entry from Always Allow"
                                                     }
                                                 ) {
                                                     Text("Remove", color = MaterialTheme.colorScheme.error)
@@ -6997,214 +7058,239 @@ private fun PulseChatMainHost(
                                 }
                             }
 
-                            Card(
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(14.dp),
-                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(14.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text("Show Online / Last Seen Status", fontWeight = FontWeight.SemiBold)
-                                        Text(
-                                            text = if (showLastSeenToOthers) "Visible to others" else "Hidden from others",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                    Switch(
-                                        checked = showLastSeenToOthers,
-                                        onCheckedChange = { enabled ->
-                                            showLastSeenToOthers = enabled
-                                            prefs.edit().putBoolean("show_last_seen_to_others", enabled).apply()
-                                            if (currentUserId.isNotBlank() && currentUserId != "user_local") {
-                                                db.collection("users").document(currentUserId)
-                                                    .set(mapOf("showLastSeenToOthers" to enabled), SetOptions.merge())
-                                            }
-                                            privacyNotice = if (enabled) "Last seen status shown" else "Last seen status hidden"
-                                        }
-                                    )
-                                }
-                            }
+                            HorizontalDivider()
+                            Text(
+                                text = "Appearance & Notifications",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
 
-                            Card(
+                            Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(14.dp),
-                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(14.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Text("Passcode Lock", fontWeight = FontWeight.SemiBold)
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Dark Theme", style = MaterialTheme.typography.titleSmall)
                                     Text(
-                                        text = if (passcodeEnabled && savedPasscode.isNotBlank()) "Enabled" else "Disabled",
+                                        text = if (isDarkMode) "Dark mode active" else "Light mode active",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
-                                    OutlinedTextField(
-                                        value = passcodeInput,
-                                        onValueChange = { passcodeInput = it },
-                                        label = { Text("Set 4+ digit passcode") },
-                                        singleLine = true,
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Button(
-                                            onClick = {
-                                                val code = passcodeInput.trim()
-                                                if (code.length >= 4) {
-                                                    savedPasscode = code
-                                                    passcodeEnabled = true
-                                                    passcodeInput = ""
-                                                    prefs.edit()
-                                                        .putBoolean("passcode_enabled", true)
-                                                        .putString("passcode_value", code)
-                                                        .apply()
-                                                    privacyNotice = "Passcode lock enabled"
-                                                } else {
-                                                    privacyNotice = "Enter at least 4 digits"
-                                                }
-                                            }
-                                        ) {
-                                            Text("Save Passcode")
-                                        }
-                                        if (passcodeEnabled) {
-                                            OutlinedButton(
-                                                onClick = {
-                                                    passcodeEnabled = false
-                                                    savedPasscode = ""
-                                                    isPasscodeLocked = false
-                                                    prefs.edit()
-                                                        .putBoolean("passcode_enabled", false)
-                                                        .putString("passcode_value", "")
-                                                        .apply()
-                                                    privacyNotice = "Passcode lock disabled"
-                                                }
-                                            ) {
-                                                Text("Disable")
-                                            }
-                                        }
-                                    }
                                 }
+                                Switch(
+                                    checked = isDarkMode,
+                                    onCheckedChange = { onToggleDarkMode(it) }
+                                )
                             }
 
-                            Card(
+                            Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(14.dp),
-                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(14.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Text("Auto-Delete Messages Timer", fontWeight = FontWeight.SemiBold)
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Push & In-App Notifications", style = MaterialTheme.typography.titleSmall)
                                     Text(
-                                        text = "Current: $autoDeleteMode",
+                                        text = "Notify on new messages in unmuted chats",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
-                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        listOf("OFF", "24H", "7D", "30D").forEach { mode ->
-                                            if (autoDeleteMode == mode) {
-                                                Button(
-                                                    onClick = {
-                                                        autoDeleteMode = mode
-                                                        prefs.edit().putString("auto_delete_mode", mode).apply()
-                                                        privacyNotice = "Auto-delete timer: $mode"
-                                                    },
-                                                    contentPadding = PaddingValues(horizontal = 10.dp)
-                                                ) {
-                                                    Text(mode)
-                                                }
-                                            } else {
-                                                OutlinedButton(
-                                                    onClick = {
-                                                        autoDeleteMode = mode
-                                                        prefs.edit().putString("auto_delete_mode", mode).apply()
-                                                        privacyNotice = "Auto-delete timer: $mode"
-                                                    },
-                                                    contentPadding = PaddingValues(horizontal = 10.dp)
-                                                ) {
-                                                    Text(mode)
-                                                }
-                                            }
+                                }
+                                Switch(
+                                    checked = notificationsEnabled,
+                                    onCheckedChange = { enabled ->
+                                        notificationsEnabled = enabled
+                                        prefs.edit().putBoolean("notifications_enabled", enabled).apply()
+                                        privacyNotice = if (enabled) "Notifications enabled" else "Notifications muted"
+                                    }
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Show Last Seen & Online Status", style = MaterialTheme.typography.titleSmall)
+                                    Text(
+                                        text = "Let contacts see when you were last active",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Switch(
+                                    checked = showLastSeenToOthers,
+                                    onCheckedChange = { checked ->
+                                        showLastSeenToOthers = checked
+                                        prefs.edit().putBoolean("show_last_seen_to_others", checked).apply()
+                                        if (auth.currentUser?.uid == currentUserId && currentUserId != "user_local") {
+                                            db.collection("users").document(currentUserId)
+                                                .set(
+                                                    mapOf("uid" to currentUserId, "showLastSeenToOthers" to checked),
+                                                    SetOptions.merge()
+                                                )
+                                        }
+                                        privacyNotice = if (checked) "Last seen visible" else "Last seen hidden"
+                                    }
+                                )
+                            }
+
+                            HorizontalDivider()
+                            Text(
+                                text = "Passcode Lock",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Enable App Passcode", style = MaterialTheme.typography.bodyMedium)
+                                Switch(
+                                    checked = passcodeEnabled,
+                                    onCheckedChange = { enabled ->
+                                        if (!enabled) {
+                                            passcodeEnabled = false
+                                            savedPasscode = ""
+                                            isPasscodeLocked = false
+                                            prefs.edit()
+                                                .putBoolean("passcode_enabled", false)
+                                                .putString("passcode_value", "")
+                                                .apply()
+                                            privacyNotice = "Passcode disabled"
+                                        } else if (savedPasscode.isNotBlank()) {
+                                            passcodeEnabled = true
+                                            prefs.edit().putBoolean("passcode_enabled", true).apply()
+                                            privacyNotice = "Passcode enabled"
+                                        } else {
+                                            privacyNotice = "Enter a passcode (4+ digits) below and tap Save Passcode"
+                                        }
+                                    }
+                                )
+                            }
+                            OutlinedTextField(
+                                value = passcodeInput,
+                                onValueChange = { passcodeInput = it },
+                                label = { Text("Set or change passcode (4+ characters)") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    onClick = {
+                                        val cleanCode = passcodeInput.trim()
+                                        if (cleanCode.length >= 4) {
+                                            savedPasscode = cleanCode
+                                            passcodeEnabled = true
+                                            passcodeInput = ""
+                                            prefs.edit()
+                                                .putBoolean("passcode_enabled", true)
+                                                .putString("passcode_value", cleanCode)
+                                                .apply()
+                                            privacyNotice = "Passcode saved"
+                                        } else {
+                                            privacyNotice = "Passcode must be at least 4 characters"
+                                        }
+                                    }
+                                ) {
+                                    Text("Save Passcode")
+                                }
+                                if (passcodeEnabled && savedPasscode.isNotBlank()) {
+                                    OutlinedButton(onClick = { isPasscodeLocked = true }) {
+                                        Text("Lock Now")
+                                    }
+                                }
+                            }
+
+                            HorizontalDivider()
+                            Text(
+                                text = "Auto-Delete Messages Timer",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                listOf("OFF", "24H", "7D", "30D").forEach { mode ->
+                                    val selected = autoDeleteMode == mode
+                                    if (selected) {
+                                        Button(onClick = {
+                                            autoDeleteMode = mode
+                                            prefs.edit().putString("auto_delete_mode", mode).apply()
+                                            privacyNotice = "Auto-delete set to $mode"
+                                        }) {
+                                            Text(mode)
+                                        }
+                                    } else {
+                                        OutlinedButton(onClick = {
+                                            autoDeleteMode = mode
+                                            prefs.edit().putString("auto_delete_mode", mode).apply()
+                                            privacyNotice = "Auto-delete set to $mode"
+                                        }) {
+                                            Text(mode)
                                         }
                                     }
                                 }
                             }
 
-                            Card(
+                            HorizontalDivider()
+                            Text(
+                                text = "Blocked Users (${blockedUsers.size})",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(14.dp),
-                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(14.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                OutlinedTextField(
+                                    value = blockInput,
+                                    onValueChange = { blockInput = it },
+                                    label = { Text("Block user ID or @username") },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Button(
+                                    onClick = {
+                                        val norm = normalizeUserKey(blockInput)
+                                        if (norm.isNotBlank()) {
+                                            if (!blockedUsers.contains(norm)) {
+                                                blockedUsers.add(norm)
+                                                persistBlockedUsers()
+                                            }
+                                            blockInput = ""
+                                            privacyNotice = "Blocked $norm (history preserved)"
+                                        }
+                                    }
                                 ) {
-                                    Text("Blocked Users", fontWeight = FontWeight.SemiBold)
+                                    Text("Block")
+                                }
+                            }
+
+                            if (blockedUsers.isEmpty()) {
+                                Text(
+                                    text = "No blocked users.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            } else {
+                                blockedUsers.forEach { blockedId ->
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        OutlinedTextField(
-                                            value = blockInput,
-                                            onValueChange = { blockInput = it },
-                                            placeholder = { Text("@username") },
-                                            singleLine = true,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        Button(
+                                        Text(blockedId, style = MaterialTheme.typography.bodyMedium)
+                                        TextButton(
                                             onClick = {
-                                                val norm = normalizeUserKey(blockInput)
-                                                if (norm.isNotBlank() && !blockedUsers.contains(norm)) {
-                                                    blockedUsers.add(norm)
-                                                    blockInput = ""
-                                                    persistBlockedUsers()
-                                                    privacyNotice = "Blocked @$norm (history kept)"
-                                                }
+                                                blockedUsers.remove(blockedId)
+                                                persistBlockedUsers()
+                                                privacyNotice = "Unblocked $blockedId (history restored)"
                                             }
                                         ) {
-                                            Text("Block")
-                                        }
-                                    }
-                                    if (blockedUsers.isEmpty()) {
-                                        Text(
-                                            text = "No blocked users.",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    } else {
-                                        blockedUsers.forEach { blockedKey ->
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.SpaceBetween,
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                Text("@$blockedKey", style = MaterialTheme.typography.bodyMedium)
-                                                TextButton(
-                                                    onClick = {
-                                                        blockedUsers.remove(blockedKey)
-                                                        persistBlockedUsers()
-                                                        privacyNotice = "Unblocked @$blockedKey (history restored)"
-                                                    }
-                                                ) {
-                                                    Text("Unblock")
-                                                }
-                                            }
+                                            Text("Unblock")
                                         }
                                     }
                                 }
@@ -7217,176 +7303,131 @@ private fun PulseChatMainHost(
                                     color = MaterialTheme.colorScheme.primary
                                 )
                             }
+
+                            OutlinedButton(
+                                onClick = { navigateBackToRooms() },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Back to Rooms")
+                            }
                         }
                     }
 
                     else -> {
-                        val allUniqueRooms = remember(rooms.toList(), currentUserId, username) {
-                            deduplicateRoomList(rooms.toList(), currentUserId, username)
-                        }
-                        val sortedRooms = remember(allUniqueRooms, pinnedRooms.toList(), roomMetaMap.toMap(), currentUserId) {
-                            allUniqueRooms.sortedWith { a, b ->
-                                val aPinned = pinnedRooms.contains(a)
-                                val bPinned = pinnedRooms.contains(b)
-                                if (aPinned != bPinned) {
-                                    return@sortedWith if (aPinned) -1 else 1
+                        val safeRooms = deduplicateRoomList(rooms.toList(), currentUserId, username)
+                        val orderedRooms = remember(safeRooms, pinnedRooms.toList(), roomMetaMap.toMap()) {
+                            val pinnedSet = pinnedRooms.toSet()
+                            val pinnedList = safeRooms.filter { pinnedSet.contains(it) }
+                            val unpinnedList = safeRooms
+                                .filterNot { pinnedSet.contains(it) }
+                                .sortedByDescending { rId ->
+                                    if (isFileSaverRoomId(rId)) Long.MAX_VALUE - 1000L
+                                    else if (rId == GENERAL_PULSE_ROOM_ID) Long.MAX_VALUE - 2000L
+                                    else roomMetaMap[rId]?.lastActivityMillis ?: 0L
                                 }
-                                val aMillis = roomMetaMap[a]?.lastActivityMillis ?: 0L
-                                val bMillis = roomMetaMap[b]?.lastActivityMillis ?: 0L
-                                if (aMillis != bMillis) {
-                                    return@sortedWith bMillis.compareTo(aMillis)
-                                }
-                                a.compareTo(b)
-                            }
+                            pinnedList + unpinnedList
                         }
-                        val myStory = visibleStories.firstOrNull { it.ownerUid == currentUserId }
-                        val friendStories = visibleStories.filter { it.ownerUid != currentUserId }
+
+                        val myActiveStory = remember(visibleStories.toList(), currentUserId) {
+                            visibleStories.firstOrNull { it.ownerUid == currentUserId }
+                        }
+                        val friendStories = remember(visibleStories.toList(), currentUserId) {
+                            visibleStories
+                                .filter { it.ownerUid != currentUserId }
+                                .distinctBy { it.ownerUid }
+                        }
 
                         Column(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Button(
-                                    onClick = { showCreateRoomDialog = true },
-                                    modifier = Modifier.weight(1f),
-                                    shape = RoundedCornerShape(22.dp),
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp)
-                                ) {
-                                    Text(
-                                        text = "+ Room",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        maxLines = 1
-                                    )
-                                }
-
-                                OutlinedButton(
-                                    onClick = { showJoinCodeDialog = true },
-                                    modifier = Modifier.weight(1f),
-                                    shape = RoundedCornerShape(22.dp),
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp)
-                                ) {
-                                    Text(
-                                        text = "Join",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        maxLines = 1
-                                    )
-                                }
-
-                                OutlinedButton(
-                                    onClick = {
-                                        dmStatusMessage = null
-                                        createSecretChatFlag = false
-                                        showDirectChatDialog = true
-                                    },
-                                    modifier = Modifier.weight(1f),
-                                    shape = RoundedCornerShape(22.dp),
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp)
-                                ) {
-                                    Text(
-                                        text = "Chat",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        maxLines = 1
-                                    )
-                                }
-                            }
-
-                            Spacer(modifier = Modifier.height(10.dp))
+                            Text(
+                                text = "Channels & Groups",
+                                style = MaterialTheme.typography.headlineSmall,
+                                fontWeight = FontWeight.Bold
+                            )
 
                             LazyRow(
-                                modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                contentPadding = PaddingValues(horizontal = 2.dp)
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth()
                             ) {
-                                item(key = "story_add_24h") {
+                                item(key = "my_24h_story_tile") {
                                     Column(
                                         horizontalAlignment = Alignment.CenterHorizontally,
-                                        modifier = Modifier
-                                            .width(66.dp)
-                                            .clickable {
-                                                editingStoryItem = null
-                                                storyPhotoPickerLauncher.launch("image/*")
-                                            }
+                                        modifier = Modifier.width(72.dp)
                                     ) {
                                         Box(
                                             modifier = Modifier
                                                 .size(56.dp)
-                                                .clip(CircleShape)
-                                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f))
-                                                .border(1.5.dp, MaterialTheme.colorScheme.primary, CircleShape),
-                                            contentAlignment = Alignment.Center
+                                                .clickable {
+                                                    if (myActiveStory != null) {
+                                                        viewingStory = myActiveStory
+                                                    } else {
+                                                        editingStoryItem = null
+                                                        storyPhotoPickerLauncher.launch("image/*")
+                                                    }
+                                                }
                                         ) {
-                                            Text(
-                                                text = "+",
-                                                style = MaterialTheme.typography.headlineSmall,
-                                                fontWeight = FontWeight.Bold,
-                                                color = MaterialTheme.colorScheme.primary
+                                            UserAvatarCircle(
+                                                displayName = activeSenderName,
+                                                avatarBase64 = avatarBase64,
+                                                colorHex = avatarColorHex,
+                                                sizeDp = 56,
+                                                hasActiveStory = myActiveStory != null
                                             )
+                                            Surface(
+                                                shape = CircleShape,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier
+                                                    .size(20.dp)
+                                                    .align(Alignment.BottomEnd)
+                                                    .clickable {
+                                                        editingStoryItem = null
+                                                        storyPhotoPickerLauncher.launch("image/*")
+                                                    }
+                                            ) {
+                                                Box(contentAlignment = Alignment.Center) {
+                                                    Text(
+                                                        text = "+",
+                                                        color = Color.White,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.Bold
+                                                    )
+                                                }
+                                            }
                                         }
                                         Spacer(modifier = Modifier.height(4.dp))
                                         Text(
-                                            text = "24h Story",
+                                            text = if (myActiveStory != null) "Your Story" else "Add Story",
                                             style = MaterialTheme.typography.labelSmall,
                                             maxLines = 1
                                         )
                                     }
                                 }
 
-                                if (myStory != null) {
-                                    item(key = "story_mine_${myStory.id}") {
-                                        Column(
-                                            horizontalAlignment = Alignment.CenterHorizontally,
-                                            modifier = Modifier
-                                                .width(66.dp)
-                                                .clickable { viewingStory = myStory }
-                                        ) {
-                                            UserAvatarCircle(
-                                                displayName = "Your Story",
-                                                avatarBase64 = myStory.storyImageBase64,
-                                                colorHex = avatarColorHex,
-                                                sizeDp = 56,
-                                                hasActiveStory = true
-                                            )
-                                            Spacer(modifier = Modifier.height(4.dp))
-                                            Text(
-                                                text = "Your Story",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                maxLines = 1
-                                            )
-                                        }
-                                    }
-                                }
-
-                                items(friendStories, key = { it.id }) { fStory ->
+                                items(friendStories, key = { it.ownerUid }) { st ->
                                     Column(
                                         horizontalAlignment = Alignment.CenterHorizontally,
                                         modifier = Modifier
-                                            .width(66.dp)
+                                            .width(72.dp)
                                             .clickable {
-                                                recordStoryView(
-                                                    db = db,
-                                                    story = fStory,
-                                                    viewerUid = currentUserId,
-                                                    viewerName = activeSenderName
-                                                )
-                                                viewingStory = fStory
+                                                recordStoryView(db, st, currentUserId, activeSenderName)
+                                                viewingStory = st
                                             }
                                     ) {
                                         UserAvatarCircle(
-                                            displayName = fStory.ownerName,
-                                            avatarBase64 = fStory.storyImageBase64,
-                                            colorHex = 0xFF22C55E,
+                                            displayName = st.ownerName,
+                                            avatarBase64 = st.ownerAvatarBase64,
+                                            colorHex = 0xFF3B82F6,
                                             sizeDp = 56,
                                             hasActiveStory = true
                                         )
                                         Spacer(modifier = Modifier.height(4.dp))
                                         Text(
-                                            text = fStory.ownerName.ifBlank { "Story" },
+                                            text = st.ownerName,
                                             style = MaterialTheme.typography.labelSmall,
                                             maxLines = 1
                                         )
@@ -7394,17 +7435,56 @@ private fun PulseChatMainHost(
                                 }
                             }
 
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Button(
+                                    onClick = {
+                                        selectedRoomKind = ChatRoomKind.GROUP
+                                        searchQuery = ""
+                                        newRoomDescriptionInput = ""
+                                        newRoomRulesInput = defaultRulesText()
+                                        roomStatusMessage = null
+                                        showCreateRoomDialog = true
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp)
+                                ) {
+                                    Text("Create", maxLines = 1, style = MaterialTheme.typography.labelLarge)
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        discoverQuery = ""
+                                        showJoinCodeDialog = true
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp)
+                                ) {
+                                    Text("Join Code", maxLines = 1, style = MaterialTheme.typography.labelLarge)
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        recipientQuery = ""
+                                        createSecretChatFlag = false
+                                        dmStatusMessage = null
+                                        showDirectChatDialog = true
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp)
+                                ) {
+                                    Text("Chat", maxLines = 1, style = MaterialTheme.typography.labelLarge)
+                                }
+                            }
+
                             if (!roomStatusMessage.isNullOrBlank()) {
-                                Spacer(modifier = Modifier.height(6.dp))
                                 Text(
                                     text = roomStatusMessage.orEmpty(),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.error
                                 )
                             }
-
                             if (!dmStatusMessage.isNullOrBlank()) {
-                                Spacer(modifier = Modifier.height(6.dp))
                                 Text(
                                     text = dmStatusMessage.orEmpty(),
                                     style = MaterialTheme.typography.bodySmall,
@@ -7412,41 +7492,46 @@ private fun PulseChatMainHost(
                                 )
                             }
 
-                            Spacer(modifier = Modifier.height(8.dp))
-
                             LazyColumn(
                                 modifier = Modifier
                                     .weight(1f)
                                     .fillMaxWidth(),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                items(sortedRooms, key = { it }) { roomId ->
+                                items(orderedRooms, key = { it }) { roomId ->
+                                    val isSaver = isFileSaverRoomId(roomId)
                                     val meta = roomMetaMap[roomId]
-                                    val isSaverRoom = isFileSaverRoomId(roomId)
-                                    val isDirect = !isSaverRoom && (roomId.startsWith("dm_") || roomId.startsWith("secret_"))
-                                    val kind = meta?.roomKind ?: ChatRoomKind.GROUP
                                     val isPinned = pinnedRooms.contains(roomId)
                                     val isMuted = mutedRooms.contains(roomId)
+                                    val isDirect = !isSaver && (roomId.startsWith("dm_") || roomId.startsWith("secret_"))
                                     val titleText = formatRoomDisplayLabel(
                                         roomId = roomId,
                                         myUid = currentUserId,
                                         resolvedPeerLabel = meta?.peerLabel,
                                         customTitle = meta?.roomTitle.orEmpty()
                                     )
-                                    val subtitleText = meta?.lastText.orEmpty().ifBlank {
-                                        if (isSaverRoom) "Save photos, notes & files"
-                                        else if (isDirect) "Direct message"
-                                        else if (kind == ChatRoomKind.CHANNEL) "Channel updates"
-                                        else "Group chat"
+                                    val kindBadge = when {
+                                        isSaver -> "💾"
+                                        isDirect -> "💬"
+                                        meta?.roomKind == ChatRoomKind.CHANNEL -> "📢"
+                                        else -> "👥"
                                     }
-                                    val timeText = meta?.lastTime.orEmpty()
+                                    val subtitleText = when {
+                                        isSaver -> meta?.lastText?.ifBlank { "Save photos, notes & files" } ?: "Save photos, notes & files"
+                                        !meta?.lastText.isNullOrBlank() -> meta!!.lastText
+                                        isDirect -> "1-to-1 chat"
+                                        meta?.roomKind == ChatRoomKind.CHANNEL -> "Channel • ${meta.memberCount} subs"
+                                        else -> "Group • ${meta?.memberCount ?: 1} members"
+                                    }
+                                    val avatar64 = if (isSaver) avatarBase64 else meta?.peerAvatarBase64.orEmpty()
+                                    val avatarHex = if (isSaver) avatarColorHex else if (isDirect) 0xFF3B82F6 else 0xFF22C55E
                                     var rowMenuExpanded by remember(roomId) { mutableStateOf(false) }
 
                                     Card(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .clickable {
-                                                if (isSaverRoom) {
+                                                if (isSaver) {
                                                     ensureFileSaverRoom(db, currentUserId)
                                                     activeRoomId = roomId
                                                     targetRoomId = roomId
@@ -7457,12 +7542,13 @@ private fun PulseChatMainHost(
                                                         roomId = roomId,
                                                         currentUid = currentUserId,
                                                         partnerUid = partnerUid,
-                                                        onAllowed = { allowedId ->
-                                                            activeRoomId = allowedId
-                                                            targetRoomId = allowedId
+                                                        onAllowed = { allowedRoomId ->
+                                                            dmStatusMessage = null
+                                                            activeRoomId = allowedRoomId
+                                                            targetRoomId = allowedRoomId
                                                         },
                                                         onDenied = { reason ->
-                                                            roomStatusMessage = reason
+                                                            dmStatusMessage = reason
                                                         }
                                                     )
                                                 }
@@ -7475,57 +7561,37 @@ private fun PulseChatMainHost(
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            if (isSaverRoom) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(44.dp)
-                                                        .clip(CircleShape)
-                                                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.20f)),
-                                                    contentAlignment = Alignment.Center
-                                                ) {
-                                                    Text(
-                                                        text = "💾",
-                                                        style = MaterialTheme.typography.titleMedium
-                                                    )
-                                                }
-                                            } else {
-                                                UserAvatarCircle(
-                                                    displayName = titleText,
-                                                    avatarBase64 = if (isDirect) meta?.peerAvatarBase64.orEmpty() else "",
-                                                    colorHex = if (isDirect) 0xFF3B82F6 else 0xFF22C55E,
-                                                    sizeDp = 44
-                                                )
-                                            }
-
+                                            UserAvatarCircle(
+                                                displayName = titleText,
+                                                avatarBase64 = avatar64,
+                                                colorHex = avatarHex,
+                                                sizeDp = 44
+                                            )
                                             Spacer(modifier = Modifier.width(12.dp))
-
                                             Column(modifier = Modifier.weight(1f)) {
                                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                                    if (isPinned) {
-                                                        Text(
-                                                            text = "📌 ",
-                                                            style = MaterialTheme.typography.bodyMedium
-                                                        )
-                                                    }
-                                                    if (!isDirect && !isSaverRoom) {
-                                                        Text(
-                                                            text = "${kind.badgeSymbol} ",
-                                                            style = MaterialTheme.typography.bodyMedium
-                                                        )
-                                                    }
                                                     Text(
-                                                        text = titleText,
+                                                        text = "$kindBadge $titleText",
                                                         style = MaterialTheme.typography.titleMedium,
                                                         fontWeight = FontWeight.SemiBold,
                                                         maxLines = 1
                                                     )
-                                                    if (isMuted) {
+                                                    if (isPinned) {
+                                                        Spacer(modifier = Modifier.width(6.dp))
                                                         Text(
-                                                            text = " 🔇",
-                                                            style = MaterialTheme.typography.bodySmall
+                                                            text = "📌",
+                                                            style = MaterialTheme.typography.labelSmall
+                                                        )
+                                                    }
+                                                    if (isMuted && !isSaver) {
+                                                        Spacer(modifier = Modifier.width(4.dp))
+                                                        Text(
+                                                            text = "🔇",
+                                                            style = MaterialTheme.typography.labelSmall
                                                         )
                                                     }
                                                 }
@@ -7537,24 +7603,25 @@ private fun PulseChatMainHost(
                                                     maxLines = 1
                                                 )
                                             }
-
                                             Spacer(modifier = Modifier.width(8.dp))
-
                                             Column(horizontalAlignment = Alignment.End) {
-                                                if (timeText.isNotBlank()) {
+                                                if (!meta?.lastTime.isNullOrBlank()) {
                                                     Text(
-                                                        text = timeText,
+                                                        text = meta!!.lastTime,
                                                         style = MaterialTheme.typography.labelSmall,
                                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                                     )
                                                 }
                                                 Box {
-                                                    TextButton(
-                                                        onClick = { rowMenuExpanded = true },
-                                                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
-                                                    ) {
-                                                        Text("⋮", style = MaterialTheme.typography.titleMedium)
-                                                    }
+                                                    Text(
+                                                        text = "⋮",
+                                                        style = MaterialTheme.typography.titleMedium,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        modifier = Modifier
+                                                            .clip(RoundedCornerShape(8.dp))
+                                                            .clickable { rowMenuExpanded = true }
+                                                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                                                    )
                                                     DropdownMenu(
                                                         expanded = rowMenuExpanded,
                                                         onDismissRequest = { rowMenuExpanded = false }
@@ -7566,7 +7633,7 @@ private fun PulseChatMainHost(
                                                                 togglePinRoom(roomId)
                                                             }
                                                         )
-                                                        if (!isSaverRoom) {
+                                                        if (!isSaver) {
                                                             DropdownMenuItem(
                                                                 text = { Text(if (isMuted) "🔔 Unmute" else "🔇 Mute") },
                                                                 onClick = {
@@ -7574,19 +7641,10 @@ private fun PulseChatMainHost(
                                                                     toggleMuteRoom(roomId)
                                                                 }
                                                             )
-                                                        }
-                                                        DropdownMenuItem(
-                                                            text = { Text("🧹 Clear History") },
-                                                            onClick = {
-                                                                rowMenuExpanded = false
-                                                                clearRoomHistory(roomId)
-                                                            }
-                                                        )
-                                                        if (!isSaverRoom) {
                                                             DropdownMenuItem(
                                                                 text = {
                                                                     Text(
-                                                                        text = "🗑 Delete Chat",
+                                                                        "🗑 Delete Chat",
                                                                         color = MaterialTheme.colorScheme.error
                                                                     )
                                                                 },
