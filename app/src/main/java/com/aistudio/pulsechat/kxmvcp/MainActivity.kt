@@ -42,6 +42,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -91,6 +94,9 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
@@ -107,9 +113,15 @@ import java.util.Date
 import java.util.Locale
 import kotlin.random.Random
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
+
+private data class RoomMessage(
+    val id: String,
+    val senderId: String,
+    val senderName: String,
+    val text: String,
+    val createdAt: Timestamp?
+)
 
 object AuthPasswordValidator {
     fun validate(password: String): String? {
@@ -427,6 +439,96 @@ private fun UserAvatarCircle(
                 fontWeight = FontWeight.Bold,
                 color = activeColor
             )
+        }
+    }
+}
+
+@Composable
+private fun ProfilePhotoFullscreenDialog(
+    displayName: String,
+    username: String,
+    avatarBase64: String,
+    colorHex: Long,
+    onDismiss: () -> Unit
+) {
+    val bmp = remember(avatarBase64) { base64ToBitmap(avatarBase64) }
+    val activeColor = Color(colorHex)
+    val initial = displayName
+        .trim()
+        .removePrefix("@")
+        .firstOrNull()
+        ?.uppercaseChar()
+        ?.toString()
+        ?: "U"
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.96f))
+                .clickable { onDismiss() }
+                .padding(16.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .statusBarsPadding()
+                    .fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = displayName.ifBlank { "Profile Photo" },
+                        color = Color.White,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    if (username.isNotBlank()) {
+                        Text(
+                            text = if (username.startsWith("@")) username else "@$username",
+                            color = Color.White.copy(alpha = 0.7f),
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                }
+                TextButton(onClick = onDismiss) {
+                    Text("✕ Close", color = Color.White, fontWeight = FontWeight.SemiBold)
+                }
+            }
+
+            if (bmp != null) {
+                Image(
+                    bitmap = bmp.asImageBitmap(),
+                    contentDescription = displayName,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 240.dp, max = 520.dp)
+                        .clip(RoundedCornerShape(18.dp))
+                        .clickable(enabled = false) {}
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(220.dp)
+                        .clip(CircleShape)
+                        .background(activeColor.copy(alpha = 0.25f))
+                        .border(2.dp, activeColor, CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = initial,
+                        color = activeColor,
+                        fontSize = 84.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
         }
     }
 }
@@ -2086,7 +2188,7 @@ private fun EnhancedRoomMessagesView(
     val context = LocalContext.current
     val clipboardManager = LocalClipboardManager.current
     val isOneToOneDirect = roomId.startsWith("dm_") || roomId.startsWith("secret_")
-    val messagesScrollState = rememberScrollState()
+    val messagesListState = rememberLazyListState()
     var replyingTo by remember { mutableStateOf<RoomMessage?>(null) }
     var editingMessage by remember { mutableStateOf<RoomMessage?>(null) }
     var forwardingMessage by remember { mutableStateOf<RoomMessage?>(null) }
@@ -2100,7 +2202,6 @@ private fun EnhancedRoomMessagesView(
         contract = ActivityResultContracts.GetContent()
     ) { uri: Uri? ->
         if (uri != null) {
-            // ~250 KB Base64 budget (safe inside Firestore 1MB document limit)
             val compressedBase64 = uriToCompressedBase64(
                 context = context,
                 uri = uri,
@@ -2131,9 +2232,9 @@ private fun EnhancedRoomMessagesView(
         }
     }
 
-    LaunchedEffect(roomId, filteredMessages.size, messagesScrollState.maxValue) {
-        if (filteredMessages.isNotEmpty() && chatSearchQuery.isBlank() && messagesScrollState.maxValue > 0) {
-            messagesScrollState.scrollTo(messagesScrollState.maxValue)
+    LaunchedEffect(roomId, filteredMessages.size, chatSearchQuery) {
+        if (filteredMessages.isNotEmpty() && chatSearchQuery.isBlank()) {
+            messagesListState.scrollToItem(filteredMessages.lastIndex)
         }
     }
 
@@ -2390,14 +2491,12 @@ private fun EnhancedRoomMessagesView(
 
         HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
 
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .verticalScroll(messagesScrollState),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            if (filteredMessages.isEmpty()) {
+        if (filteredMessages.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+            ) {
                 Text(
                     text = if (chatSearchQuery.isNotBlank()) {
                         "No matching messages found."
@@ -2411,214 +2510,223 @@ private fun EnhancedRoomMessagesView(
                     modifier = Modifier.padding(vertical = 16.dp)
                 )
             }
+        } else {
+            LazyColumn(
+                state = messagesListState,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                contentPadding = PaddingValues(vertical = 4.dp)
+            ) {
+                items(filteredMessages, key = { it.id }) { msg ->
+                    val isMine = msg.senderId == currentUserId
+                    val msgSeenBy = seenByMap[msg.id].orEmpty()
+                    val isSeenByOther = msgSeenBy.any { it != currentUserId }
+                    val msgReactions = reactionsMap[msg.id].orEmpty()
+                    val isEdited = editedIds.contains(msg.id)
+                    val replyPair = replyMap[msg.id]
+                    val isExpandedActions = selectedMessageId == msg.id
+                    val timeStr = formatTimestampTime(msg.createdAt)
+                    val imgBase64 = imageMap[msg.id].orEmpty()
+                    val msgBitmap = remember(imgBase64) { base64ToBitmap(imgBase64) }
 
-            filteredMessages.forEach { msg ->
-                val isMine = msg.senderId == currentUserId
-                val msgSeenBy = seenByMap[msg.id].orEmpty()
-                val isSeenByOther = msgSeenBy.any { it != currentUserId }
-                val msgReactions = reactionsMap[msg.id].orEmpty()
-                val isEdited = editedIds.contains(msg.id)
-                val replyPair = replyMap[msg.id]
-                val isExpandedActions = selectedMessageId == msg.id
-                val timeStr = formatTimestampTime(msg.createdAt)
-                val imgBase64 = imageMap[msg.id].orEmpty()
-                val msgBitmap = remember(imgBase64) { base64ToBitmap(imgBase64) }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = if (isMine) Arrangement.End else Arrangement.Start
-                ) {
-                    Surface(
-                        modifier = Modifier
-                            .widthIn(min = 96.dp, max = 296.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .clickable {
-                                selectedMessageId = if (isExpandedActions) null else msg.id
-                            },
-                        shape = RoundedCornerShape(14.dp),
-                        color = if (isMine) {
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
-                        } else {
-                            MaterialTheme.colorScheme.surface
-                        }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = if (isMine) Arrangement.End else Arrangement.Start
                     ) {
-                        Column(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                        Surface(
+                            modifier = Modifier
+                                .widthIn(min = 96.dp, max = 296.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable {
+                                    selectedMessageId = if (isExpandedActions) null else msg.id
+                                },
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (isMine) {
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
+                            } else {
+                                MaterialTheme.colorScheme.surface
+                            }
                         ) {
-                            if (!isMine && !isOneToOneDirect) {
-                                Text(
-                                    text = msg.senderName,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    maxLines = 1
-                                )
-                                Spacer(modifier = Modifier.height(2.dp))
-                            }
-
-                            if (replyPair != null && replyPair.second.isNotBlank()) {
-                                Surface(
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(bottom = 4.dp)
-                                ) {
-                                    Text(
-                                        text = "${replyPair.first}: ${replyPair.second}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 2,
-                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
-                                    )
-                                }
-                            }
-
-                            if (msgBitmap != null) {
-                                Image(
-                                    bitmap = msgBitmap.asImageBitmap(),
-                                    contentDescription = "Photo message",
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(min = 130.dp, max = 220.dp)
-                                        .clip(RoundedCornerShape(10.dp))
-                                )
-                                if (msg.text.isNotBlank()) {
-                                    Spacer(modifier = Modifier.height(6.dp))
-                                }
-                            }
-
-                            if (msg.text.isNotBlank()) {
-                                Text(
-                                    text = msg.text,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                            }
-
-                            MessageReactionsRow(
-                                messageId = msg.id,
-                                reactions = msgReactions,
-                                currentUserId = currentUserId,
-                                onToggleReaction = onToggleReaction
-                            )
-
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(top = 2.dp),
-                                horizontalArrangement = Arrangement.End,
-                                verticalAlignment = Alignment.CenterVertically
+                            Column(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
                             ) {
-                                if (isEdited) {
+                                if (!isMine && !isOneToOneDirect) {
                                     Text(
-                                        text = "edited ",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                if (timeStr.isNotBlank()) {
-                                    Text(
-                                        text = timeStr,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                if (isMine) {
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text(
-                                        text = if (isSeenByOther) "✓✓" else "✓",
+                                        text = msg.senderName,
                                         style = MaterialTheme.typography.labelSmall,
                                         fontWeight = FontWeight.Bold,
-                                        color = if (isSeenByOther) {
-                                            Color(0xFF38BDF8)
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurfaceVariant
-                                        }
+                                        color = MaterialTheme.colorScheme.primary,
+                                        maxLines = 1
+                                    )
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                }
+
+                                if (replyPair != null && replyPair.second.isNotBlank()) {
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(bottom = 4.dp)
+                                    ) {
+                                        Text(
+                                            text = "${replyPair.first}: ${replyPair.second}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 2,
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                        )
+                                    }
+                                }
+
+                                if (msgBitmap != null) {
+                                    Image(
+                                        bitmap = msgBitmap.asImageBitmap(),
+                                        contentDescription = "Photo message",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 130.dp, max = 220.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                    )
+                                    if (msg.text.isNotBlank()) {
+                                        Spacer(modifier = Modifier.height(6.dp))
+                                    }
+                                }
+
+                                if (msg.text.isNotBlank()) {
+                                    Text(
+                                        text = msg.text,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurface
                                     )
                                 }
-                            }
 
-                            if (isExpandedActions) {
-                                HorizontalDivider(
-                                    modifier = Modifier.padding(vertical = 4.dp),
-                                    color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)
+                                MessageReactionsRow(
+                                    messageId = msg.id,
+                                    reactions = msgReactions,
+                                    currentUserId = currentUserId,
+                                    onToggleReaction = onToggleReaction
                                 )
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 2.dp),
+                                    horizontalArrangement = Arrangement.End,
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    if (canSendInRoom) {
-                                        TextButton(
-                                            onClick = {
-                                                onPinMessage(msg)
-                                                selectedMessageId = null
-                                            },
-                                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
-                                        ) {
-                                            Text("Pin", style = MaterialTheme.typography.labelSmall)
-                                        }
+                                    if (isEdited) {
+                                        Text(
+                                            text = "edited ",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
                                     }
-                                    if (msg.text.isNotBlank()) {
-                                        TextButton(
-                                            onClick = {
-                                                clipboardManager.setText(AnnotatedString(msg.text))
-                                                copiedNotice = "Copied to clipboard"
-                                                selectedMessageId = null
-                                            },
-                                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
-                                        ) {
-                                            Text("Copy", style = MaterialTheme.typography.labelSmall)
-                                        }
+                                    if (timeStr.isNotBlank()) {
+                                        Text(
+                                            text = timeStr,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
                                     }
-                                    TextButton(
-                                        onClick = {
-                                            forwardingMessage = msg
-                                            selectedMessageId = null
-                                        },
-                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                                    if (isMine) {
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text(
+                                            text = if (isSeenByOther) "✓✓" else "✓",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (isSeenByOther) {
+                                                Color(0xFF38BDF8)
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            }
+                                        )
+                                    }
+                                }
+
+                                if (isExpandedActions) {
+                                    HorizontalDivider(
+                                        modifier = Modifier.padding(vertical = 4.dp),
+                                        color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)
+                                    )
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
                                     ) {
-                                        Text("Forward", style = MaterialTheme.typography.labelSmall)
-                                    }
-                                    if (canSendInRoom) {
-                                        TextButton(
-                                            onClick = {
-                                                editingMessage = null
-                                                replyingTo = msg
-                                                selectedMessageId = null
-                                            },
-                                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
-                                        ) {
-                                            Text("Reply", style = MaterialTheme.typography.labelSmall)
-                                        }
-                                    }
-                                    if (isMine && canSendInRoom) {
-                                        if (msg.text.isNotBlank()) {
+                                        if (canSendInRoom) {
                                             TextButton(
                                                 onClick = {
-                                                    replyingTo = null
-                                                    editingMessage = msg
-                                                    onComposerTextChanged(msg.text)
+                                                    onPinMessage(msg)
                                                     selectedMessageId = null
                                                 },
                                                 contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
                                             ) {
-                                                Text("Edit", style = MaterialTheme.typography.labelSmall)
+                                                Text("Pin", style = MaterialTheme.typography.labelSmall)
+                                            }
+                                        }
+                                        if (msg.text.isNotBlank()) {
+                                            TextButton(
+                                                onClick = {
+                                                    clipboardManager.setText(AnnotatedString(msg.text))
+                                                    copiedNotice = "Copied to clipboard"
+                                                    selectedMessageId = null
+                                                },
+                                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                                            ) {
+                                                Text("Copy", style = MaterialTheme.typography.labelSmall)
                                             }
                                         }
                                         TextButton(
                                             onClick = {
-                                                onDeleteMessage(msg.id)
+                                                forwardingMessage = msg
                                                 selectedMessageId = null
                                             },
                                             contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
                                         ) {
-                                            Text(
-                                                "Delete",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.error
-                                            )
+                                            Text("Forward", style = MaterialTheme.typography.labelSmall)
+                                        }
+                                        if (canSendInRoom) {
+                                            TextButton(
+                                                onClick = {
+                                                    editingMessage = null
+                                                    replyingTo = msg
+                                                    selectedMessageId = null
+                                                },
+                                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                                            ) {
+                                                Text("Reply", style = MaterialTheme.typography.labelSmall)
+                                            }
+                                        }
+                                        if (isMine && canSendInRoom) {
+                                            if (msg.text.isNotBlank()) {
+                                                TextButton(
+                                                    onClick = {
+                                                        replyingTo = null
+                                                        editingMessage = msg
+                                                        onComposerTextChanged(msg.text)
+                                                        selectedMessageId = null
+                                                    },
+                                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                                                ) {
+                                                    Text("Edit", style = MaterialTheme.typography.labelSmall)
+                                                }
+                                            }
+                                            TextButton(
+                                                onClick = {
+                                                    onDeleteMessage(msg.id)
+                                                    selectedMessageId = null
+                                                },
+                                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                                            ) {
+                                                Text(
+                                                    "Delete",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.error
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -2780,6 +2888,7 @@ private fun TelegramStyleProfileScreen(
     val clipboardManager = LocalClipboardManager.current
     val activeAvatar64 = if (profile.isCurrentUser) editableAvatarBase64 else profile.avatarBase64
     val activeColorHex = if (profile.isCurrentUser) editableAvatarColorHex else profile.avatarColorHex
+    var showFullPhotoPreview by remember { mutableStateOf(false) }
 
     val normalizedUsername = if (profile.username.startsWith("@")) {
         profile.username
@@ -2787,6 +2896,16 @@ private fun TelegramStyleProfileScreen(
         "@${profile.username}"
     } else {
         "@not_set"
+    }
+
+    if (showFullPhotoPreview) {
+        ProfilePhotoFullscreenDialog(
+            displayName = profile.displayName.ifBlank { "User" },
+            username = normalizedUsername,
+            avatarBase64 = activeAvatar64,
+            colorHex = activeColorHex,
+            onDismiss = { showFullPhotoPreview = false }
+        )
     }
 
     Column(
@@ -2807,19 +2926,17 @@ private fun TelegramStyleProfileScreen(
                 displayName = profile.displayName.ifBlank { "U" },
                 avatarBase64 = activeAvatar64,
                 colorHex = activeColorHex,
-                sizeDp = 84,
-                modifier = Modifier.clickable(enabled = profile.isCurrentUser) {
-                    onPickProfilePhoto()
-                }
+                sizeDp = 96,
+                modifier = Modifier
+                    .border(2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f), CircleShape)
+                    .clickable { showFullPhotoPreview = true }
             )
-            if (profile.isCurrentUser) {
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    text = "Tap photo to change profile picture",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary
-                )
-            }
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = "Tap photo to view full size",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary
+            )
             Spacer(modifier = Modifier.height(10.dp))
             Text(
                 text = profile.displayName.ifBlank { "Set your name below" },
@@ -3087,132 +3204,6 @@ private fun PulseChatMainHost(
         }
     }
 
-    val repository = remember {
-        object : ChatRepository {
-            override fun observeUserProfile(uid: String): Flow<UserProfile?> = flowOf(null)
-            override fun observeContacts(uid: String): Flow<List<SavedContact>> = flowOf(emptyList())
-            override fun observeRooms(uid: String): Flow<List<ChatRoom>> = flowOf(emptyList())
-            override fun observeRoom(roomId: String): Flow<ChatRoom?> = flowOf(null)
-            override fun observeMessages(roomId: String, uid: String): Flow<List<RoomMessage>> =
-                flowOf(emptyList())
-
-            override suspend fun syncCurrentUserProfile(
-                uid: String,
-                displayName: String,
-                photoUrl: String?,
-                phoneNumber: String?
-            ): Result<Unit> = Result.success(Unit)
-
-            override suspend fun updateUserProfile(
-                uid: String,
-                displayName: String,
-                username: String,
-                statusBio: String,
-                phoneNumber: String,
-                avatarBase64: String
-            ): Result<Unit> = Result.success(Unit)
-
-            override suspend fun updateUsername(uid: String, newUsername: String): Result<String> =
-                Result.success(newUsername)
-
-            override suspend fun claimBonusCoins(uid: String, amount: Long): Result<Unit> =
-                Result.success(Unit)
-
-            override suspend fun resolveRecipient(query: String): Result<DirectoryEntry?> =
-                Result.success(null)
-
-            override suspend fun saveContact(
-                uid: String,
-                contactId: String?,
-                name: String,
-                phoneNumber: String,
-                username: String
-            ): Result<Unit> = Result.success(Unit)
-
-            override suspend fun deleteContact(uid: String, contactId: String): Result<Unit> =
-                Result.success(Unit)
-
-            override suspend fun ensureDefaultRoom(
-                uid: String,
-                senderName: String,
-                defaultRoomName: String,
-                welcomeMessage: String
-            ): Result<Unit> = Result.success(Unit)
-
-            override suspend fun openOrCreateDirectRoom(
-                uid: String,
-                senderName: String,
-                recipientUid: String,
-                recipientName: String
-            ): Result<String> {
-                val pair = listOf(uid.trim(), recipientUid.trim()).sorted()
-                return Result.success("dm_${pair[0]}_${pair[1]}")
-            }
-
-            override suspend fun addMemberToRoom(
-                uid: String,
-                roomId: String,
-                phoneOrUsername: String
-            ): Result<String> = Result.success(phoneOrUsername.trim())
-
-            override suspend fun joinRoomByCode(uid: String, rawCode: String): Result<String> {
-                val cleanCode = rawCode.trim().lowercase()
-                    .replace(Regex("[^a-z0-9_]+"), "_")
-                    .trim('_')
-                    .ifBlank { "room_general" }
-                return Result.success(cleanCode)
-            }
-
-            override suspend fun renameRoom(uid: String, roomId: String, newName: String): Result<Unit> =
-                Result.success(Unit)
-
-            override suspend fun leaveRoom(uid: String, roomId: String): Result<Unit> =
-                Result.success(Unit)
-
-            override suspend fun sendMessage(
-                roomId: String,
-                uid: String,
-                senderName: String,
-                text: String,
-                memberUids: List<String>
-            ): Result<Unit> = Result.success(Unit)
-
-            override suspend fun sendGift(
-                roomId: String,
-                uid: String,
-                senderName: String,
-                gift: PulseGift,
-                memberUids: List<String>,
-                currentCoins: Long
-            ): Result<Unit> = Result.success(Unit)
-
-            override suspend fun deleteMessage(roomId: String, messageId: String): Result<Unit> =
-                Result.success(Unit)
-
-            override suspend fun toggleReaction(
-                roomId: String,
-                messageId: String,
-                uid: String,
-                emoji: String,
-                currentReactions: Map<String, List<String>>
-            ): Result<Unit> = Result.success(Unit)
-
-            override suspend fun createRoom(
-                uid: String,
-                senderName: String,
-                roomName: String,
-                welcomeMessage: String
-            ): Result<String> {
-                val generatedId = roomName.trim().ifBlank { "room_general" }
-                    .lowercase()
-                    .replace(Regex("[^a-z0-9_]+"), "_")
-                    .trim('_')
-                    .ifBlank { "room_general" }
-                return Result.success(generatedId)
-            }
-        }
-    }
-
     var isSignedIn by remember {
         mutableStateOf(auth.currentUser != null && auth.currentUser?.isEmailVerified == true)
     }
@@ -3286,7 +3277,6 @@ private fun PulseChatMainHost(
         contract = ActivityResultContracts.GetContent()
     ) { uri: Uri? ->
         if (uri != null) {
-            // ~25 KB profile avatar in Base64
             val compressed = uriToCompressedBase64(
                 context = context,
                 uri = uri,
@@ -5981,7 +5971,7 @@ private fun PulseChatMainHost(
                         } else {
                             directoryProfiles.filter { p ->
                                 val matchesUsername = p.username.lowercase().removePrefix("@").contains(filterLower)
-                                val matchesName = p.displayName.lowercase().contains(filterLower)
+                                val matchesName = p.displayName.lowercase().contains(qLower)
                                 val matchesUid = p.uid.lowercase().contains(filterLower)
                                 matchesUsername || matchesName || matchesUid
                             }
