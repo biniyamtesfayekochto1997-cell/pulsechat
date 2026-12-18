@@ -7,8 +7,12 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.util.Base64
 import android.util.Patterns
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -17,6 +21,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -31,6 +36,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -77,6 +83,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
@@ -93,6 +101,7 @@ import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.SetOptions
+import java.io.ByteArrayOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -331,6 +340,97 @@ private const val GENERAL_PULSE_WELCOME =
     "Welcome to PulseChat! Real-time cloud sync, Pulse Gifts, and low-data messaging are ready."
 private const val PULSE_NOTIFICATION_CHANNEL_ID = "pulsechat_messages_channel"
 
+private fun uriToCompressedBase64(
+    context: Context,
+    uri: Uri,
+    maxDimension: Int,
+    quality: Int,
+    maxBase64Chars: Int
+): String? {
+    return try {
+        val inputStream = context.contentResolver.openInputStream(uri) ?: return null
+        val original = BitmapFactory.decodeStream(inputStream) ?: return null
+        inputStream.close()
+
+        val ratio = minOf(
+            maxDimension.toFloat() / original.width,
+            maxDimension.toFloat() / original.height,
+            1f
+        )
+        val width = (original.width * ratio).toInt().coerceAtLeast(1)
+        val height = (original.height * ratio).toInt().coerceAtLeast(1)
+        val scaled = Bitmap.createScaledBitmap(original, width, height, true)
+
+        var currentQuality = quality.coerceIn(20, 85)
+        var encoded = ""
+        while (currentQuality >= 20) {
+            val out = ByteArrayOutputStream()
+            scaled.compress(Bitmap.CompressFormat.JPEG, currentQuality, out)
+            encoded = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+            if (encoded.length <= maxBase64Chars) {
+                return encoded
+            }
+            currentQuality -= 15
+        }
+        encoded.takeIf { it.length <= maxBase64Chars }
+    } catch (_: Exception) {
+        null
+    }
+}
+
+private fun base64ToBitmap(raw: String?): Bitmap? {
+    if (raw.isNullOrBlank()) return null
+    return try {
+        val bytes = Base64.decode(raw, Base64.DEFAULT)
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+    } catch (_: Exception) {
+        null
+    }
+}
+
+@Composable
+private fun UserAvatarCircle(
+    displayName: String,
+    avatarBase64: String,
+    colorHex: Long,
+    sizeDp: Int,
+    modifier: Modifier = Modifier
+) {
+    val bmp = remember(avatarBase64) { base64ToBitmap(avatarBase64) }
+    val activeColor = Color(colorHex)
+    val initial = displayName
+        .trim()
+        .removePrefix("@")
+        .firstOrNull()
+        ?.uppercaseChar()
+        ?.toString()
+        ?: "U"
+
+    Box(
+        modifier = modifier
+            .size(sizeDp.dp)
+            .clip(CircleShape)
+            .background(activeColor.copy(alpha = 0.20f)),
+        contentAlignment = Alignment.Center
+    ) {
+        if (bmp != null) {
+            Image(
+                bitmap = bmp.asImageBitmap(),
+                contentDescription = displayName,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            Text(
+                text = initial,
+                style = if (sizeDp >= 64) MaterialTheme.typography.headlineMedium else MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = activeColor
+            )
+        }
+    }
+}
+
 private fun isAppOwner(uid: String?): Boolean {
     val cleanUid = uid?.trim().orEmpty()
     return cleanUid.isNotBlank() && cleanUid == GENERAL_PULSE_OWNER_ADMIN_UID
@@ -552,6 +652,7 @@ private data class TelegramProfileInfo(
     val bio: String,
     val coins: Int? = null,
     val avatarColorHex: Long = 0xFF22C55E,
+    val avatarBase64: String = "",
     val isCurrentUser: Boolean = false,
     val lastSeenLabel: String = "PulseChat member",
     val showPhoneToOthers: Boolean = true,
@@ -571,6 +672,7 @@ private data class RoomSummaryMeta(
     val lastTime: String = "",
     val lastActivityMillis: Long = 0L,
     val peerLabel: String? = null,
+    val peerAvatarBase64: String = "",
     val roomKind: ChatRoomKind = ChatRoomKind.GROUP,
     val ownerUid: String = "",
     val admins: List<String> = emptyList(),
@@ -879,10 +981,7 @@ fun EmailAuthGate(
     }
 }
 
-// Screenshots are allowed across all chats and rooms.
-private fun isSecretRoomId(roomId: String): Boolean {
-    return false
-}
+private fun isSecretRoomId(roomId: String): Boolean = false
 
 private fun setSecretScreenCaptureProtection(activity: ComponentActivity?, enabled: Boolean) {
     val window = activity?.window ?: return
@@ -1101,15 +1200,19 @@ private fun sendPulseMessage(
     senderId: String,
     senderName: String,
     text: String,
+    imageBase64: String? = null,
     replyToMessageId: String? = null,
     replyToSender: String? = null,
     replyToText: String? = null
 ) {
-    if (roomId.isBlank() || text.isBlank()) return
+    val cleanImg = imageBase64?.trim().orEmpty()
+    if (roomId.isBlank() || (text.isBlank() && cleanImg.isBlank())) return
+    val previewText = if (cleanImg.isNotBlank() && text.isBlank()) "📷 Photo" else text
     val payload = hashMapOf<String, Any?>(
         "senderId" to senderId,
         "senderName" to senderName,
         "text" to text,
+        "imageBase64" to cleanImg,
         "seenBy" to listOf(senderId),
         "reactions" to emptyMap<String, List<String>>(),
         "edited" to false,
@@ -1128,7 +1231,7 @@ private fun sendPulseMessage(
         .document(roomId)
         .set(
             mapOf(
-                "lastMessage" to text,
+                "lastMessage" to previewText,
                 "lastSenderId" to senderId,
                 "lastSenderName" to senderName,
                 "updatedAt" to FieldValue.serverTimestamp()
@@ -1181,6 +1284,7 @@ private fun ensureGeneralPulseRoom(
                         "senderId" to "pulsechat_core",
                         "senderName" to "PulseChat Core",
                         "text" to GENERAL_PULSE_WELCOME,
+                        "imageBase64" to "",
                         "seenBy" to emptyList<String>(),
                         "reactions" to emptyMap<String, List<String>>(),
                         "edited" to false,
@@ -1201,6 +1305,7 @@ private fun saveUniqueUsername(
     displayName: String,
     bio: String,
     avatarColorHex: Long,
+    avatarBase64: String,
     phoneVisibility: PhoneVisibilityMode,
     phoneFindability: PhoneFindabilityMode,
     alwaysAllowPhoneUsers: List<String>,
@@ -1251,6 +1356,7 @@ private fun saveUniqueUsername(
                 "usernameLower" to cleanUsername,
                 "bio" to bio.trim(),
                 "avatarColorHex" to avatarColorHex,
+                "avatarBase64" to avatarBase64,
                 "phoneVisibility" to phoneVisibility.wireValue,
                 "phoneFindability" to phoneFindability.wireValue,
                 "alwaysAllowPhoneUsers" to cleanAllowList,
@@ -1284,6 +1390,7 @@ private fun loadPeerProfileFromFirestore(
         bio = "PulseChat Member",
         coins = null,
         avatarColorHex = 0xFF3B82F6,
+        avatarBase64 = "",
         isCurrentUser = false,
         lastSeenLabel = "recently active"
     )
@@ -1320,6 +1427,7 @@ private fun loadPeerProfileFromFirestore(
                     }
                     val userBio = userDoc.getString("bio").orEmpty().ifBlank { "PulseChat Member" }
                     val colorHex = userDoc.getLong("avatarColorHex") ?: 0xFF3B82F6
+                    val pAvatar64 = userDoc.getString("avatarBase64").orEmpty()
                     onLoaded(
                         TelegramProfileInfo(
                             uid = targetUid,
@@ -1329,6 +1437,7 @@ private fun loadPeerProfileFromFirestore(
                             bio = userBio,
                             coins = null,
                             avatarColorHex = colorHex,
+                            avatarBase64 = pAvatar64,
                             isCurrentUser = false,
                             lastSeenLabel = lastSeenText,
                             showPhoneToOthers = allowedToSee,
@@ -1523,37 +1632,6 @@ private fun openPrivateRoomSafely(
         .addOnFailureListener { e ->
             onDenied(e.message ?: "Unable to verify room access")
         }
-}
-
-private fun resolveTwoWayDmRoom(
-    db: FirebaseFirestore,
-    currentUid: String,
-    rawRecipient: String,
-    onResolved: (roomId: String, partnerUid: String, labelName: String) -> Unit,
-    onError: (String) -> Unit
-) {
-    val cleanQuery = normalizeUserKey(rawRecipient)
-    if (cleanQuery.isBlank()) {
-        onError("Enter a friend @username")
-        return
-    }
-
-    resolveUserByUsernameOnly(
-        db = db,
-        rawUsername = rawRecipient,
-        onFound = { resolvedPartnerUid, displayName, cleanUsername ->
-            if (resolvedPartnerUid == currentUid.trim()) {
-                onError("You cannot start a private chat with yourself.")
-                return@resolveUserByUsernameOnly
-            }
-            val pair = listOf(currentUid.trim(), resolvedPartnerUid).sorted()
-            val label = if (cleanUsername.isNotBlank()) "$displayName (@$cleanUsername)" else displayName
-            onResolved("dm_${pair[0]}_${pair[1]}", resolvedPartnerUid, label)
-        },
-        onNotFound = { err ->
-            onError(err)
-        }
-    )
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -1986,6 +2064,7 @@ private fun EnhancedRoomMessagesView(
     availableTargetRooms: List<String>,
     roomMetaMap: Map<String, RoomSummaryMeta>,
     messages: List<RoomMessage>,
+    imageMap: Map<String, String>,
     typingUsers: List<String>,
     seenByMap: Map<String, List<String>>,
     reactionsMap: Map<String, Map<String, List<String>>>,
@@ -1998,11 +2077,13 @@ private fun EnhancedRoomMessagesView(
     onPinMessage: (RoomMessage?) -> Unit,
     onComposerTextChanged: (String) -> Unit,
     onSendMessage: (String, RoomMessage?) -> Unit,
+    onSendPhoto: (String, String, RoomMessage?) -> Unit,
     onForwardMessage: (String, RoomMessage) -> Unit,
     onToggleReaction: (String, String) -> Unit,
     onEditMessage: (String, String) -> Unit,
     onDeleteMessage: (String) -> Unit
 ) {
+    val context = LocalContext.current
     val clipboardManager = LocalClipboardManager.current
     val isOneToOneDirect = roomId.startsWith("dm_") || roomId.startsWith("secret_")
     val messagesScrollState = rememberScrollState()
@@ -2014,6 +2095,30 @@ private fun EnhancedRoomMessagesView(
     var chatSearchQuery by remember { mutableStateOf("") }
     var showSearchBar by remember { mutableStateOf(false) }
     var showRulesDialog by remember { mutableStateOf(false) }
+
+    val chatPhotoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            // ~250 KB Base64 budget (safe inside Firestore 1MB document limit)
+            val compressedBase64 = uriToCompressedBase64(
+                context = context,
+                uri = uri,
+                maxDimension = 720,
+                quality = 62,
+                maxBase64Chars = 340_000
+            )
+            if (compressedBase64 != null) {
+                val activeReply = replyingTo
+                onSendPhoto(compressedBase64, composerText.trim(), activeReply)
+                replyingTo = null
+                onComposerTextChanged("")
+                copiedNotice = "Photo sent (${(compressedBase64.length * 3 / 4) / 1024} KB)"
+            } else {
+                copiedNotice = "Photo could not be processed or is too large"
+            }
+        }
+    }
 
     val filteredMessages = remember(messages, chatSearchQuery) {
         val q = chatSearchQuery.trim().lowercase()
@@ -2049,7 +2154,7 @@ private fun EnhancedRoomMessagesView(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "\"${targetMsg.text}\"",
+                        text = "\"${targetMsg.text.ifBlank { "📷 Photo" }}\"",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -2316,6 +2421,8 @@ private fun EnhancedRoomMessagesView(
                 val replyPair = replyMap[msg.id]
                 val isExpandedActions = selectedMessageId == msg.id
                 val timeStr = formatTimestampTime(msg.createdAt)
+                val imgBase64 = imageMap[msg.id].orEmpty()
+                val msgBitmap = remember(imgBase64) { base64ToBitmap(imgBase64) }
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -2367,11 +2474,28 @@ private fun EnhancedRoomMessagesView(
                                 }
                             }
 
-                            Text(
-                                text = msg.text,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
+                            if (msgBitmap != null) {
+                                Image(
+                                    bitmap = msgBitmap.asImageBitmap(),
+                                    contentDescription = "Photo message",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 130.dp, max = 220.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                )
+                                if (msg.text.isNotBlank()) {
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                }
+                            }
+
+                            if (msg.text.isNotBlank()) {
+                                Text(
+                                    text = msg.text,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
 
                             MessageReactionsRow(
                                 messageId = msg.id,
@@ -2436,15 +2560,17 @@ private fun EnhancedRoomMessagesView(
                                             Text("Pin", style = MaterialTheme.typography.labelSmall)
                                         }
                                     }
-                                    TextButton(
-                                        onClick = {
-                                            clipboardManager.setText(AnnotatedString(msg.text))
-                                            copiedNotice = "Copied to clipboard"
-                                            selectedMessageId = null
-                                        },
-                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
-                                    ) {
-                                        Text("Copy", style = MaterialTheme.typography.labelSmall)
+                                    if (msg.text.isNotBlank()) {
+                                        TextButton(
+                                            onClick = {
+                                                clipboardManager.setText(AnnotatedString(msg.text))
+                                                copiedNotice = "Copied to clipboard"
+                                                selectedMessageId = null
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                                        ) {
+                                            Text("Copy", style = MaterialTheme.typography.labelSmall)
+                                        }
                                     }
                                     TextButton(
                                         onClick = {
@@ -2468,16 +2594,18 @@ private fun EnhancedRoomMessagesView(
                                         }
                                     }
                                     if (isMine && canSendInRoom) {
-                                        TextButton(
-                                            onClick = {
-                                                replyingTo = null
-                                                editingMessage = msg
-                                                onComposerTextChanged(msg.text)
-                                                selectedMessageId = null
-                                            },
-                                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
-                                        ) {
-                                            Text("Edit", style = MaterialTheme.typography.labelSmall)
+                                        if (msg.text.isNotBlank()) {
+                                            TextButton(
+                                                onClick = {
+                                                    replyingTo = null
+                                                    editingMessage = msg
+                                                    onComposerTextChanged(msg.text)
+                                                    selectedMessageId = null
+                                                },
+                                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                                            ) {
+                                                Text("Edit", style = MaterialTheme.typography.labelSmall)
+                                            }
                                         }
                                         TextButton(
                                             onClick = {
@@ -2538,7 +2666,7 @@ private fun EnhancedRoomMessagesView(
                         text = if (editingMessage != null) {
                             "Editing: ${editingMessage?.text}"
                         } else {
-                            "Replying to ${replyingTo?.senderName}: ${replyingTo?.text}"
+                            "Replying to ${replyingTo?.senderName}: ${replyingTo?.text.orEmpty().ifBlank { "📷 Photo" }}"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         maxLines = 1,
@@ -2562,8 +2690,14 @@ private fun EnhancedRoomMessagesView(
                 .fillMaxWidth()
                 .padding(top = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
+            OutlinedButton(
+                onClick = { chatPhotoPickerLauncher.launch("image/*") },
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+            ) {
+                Text("📷", style = MaterialTheme.typography.titleMedium)
+            }
             OutlinedTextField(
                 value = composerText,
                 onValueChange = onComposerTextChanged,
@@ -2629,29 +2763,23 @@ private fun TelegramStyleProfileScreen(
     editableUsername: String,
     editableBio: String,
     editableAvatarColorHex: Long,
+    editableAvatarBase64: String,
     statusMessage: String?,
     onDisplayNameChange: (String) -> Unit,
     onUsernameChange: (String) -> Unit,
     onGenerateNewUsername: () -> Unit,
     onBioChange: (String) -> Unit,
     onAvatarColorChange: (Long) -> Unit,
+    onPickProfilePhoto: () -> Unit,
+    onRemoveProfilePhoto: () -> Unit,
     onSaveSelfProfile: () -> Unit,
     onBackToRooms: () -> Unit,
     onStartChatWithUser: (String, String?, String?) -> Unit,
     onStartSecretChatWithUser: (String, String?, String?) -> Unit
 ) {
     val clipboardManager = LocalClipboardManager.current
-    val activeColor = Color(
-        if (profile.isCurrentUser) editableAvatarColorHex else profile.avatarColorHex
-    )
-
-    val avatarLetter = profile.displayName
-        .trim()
-        .removePrefix("@")
-        .firstOrNull()
-        ?.uppercaseChar()
-        ?.toString()
-        ?: "U"
+    val activeAvatar64 = if (profile.isCurrentUser) editableAvatarBase64 else profile.avatarBase64
+    val activeColorHex = if (profile.isCurrentUser) editableAvatarColorHex else profile.avatarColorHex
 
     val normalizedUsername = if (profile.username.startsWith("@")) {
         profile.username
@@ -2675,21 +2803,24 @@ private fun TelegramStyleProfileScreen(
                 .padding(top = 20.dp, bottom = 20.dp, start = 16.dp, end = 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Box(
-                modifier = Modifier
-                    .size(80.dp)
-                    .clip(CircleShape)
-                    .background(activeColor.copy(alpha = 0.24f)),
-                contentAlignment = Alignment.Center
-            ) {
+            UserAvatarCircle(
+                displayName = profile.displayName.ifBlank { "U" },
+                avatarBase64 = activeAvatar64,
+                colorHex = activeColorHex,
+                sizeDp = 84,
+                modifier = Modifier.clickable(enabled = profile.isCurrentUser) {
+                    onPickProfilePhoto()
+                }
+            )
+            if (profile.isCurrentUser) {
+                Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = avatarLetter,
-                    style = MaterialTheme.typography.headlineMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = activeColor
+                    text = "Tap photo to change profile picture",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary
                 )
             }
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(10.dp))
             Text(
                 text = profile.displayName.ifBlank { "Set your name below" },
                 style = MaterialTheme.typography.headlineSmall,
@@ -2786,6 +2917,25 @@ private fun TelegramStyleProfileScreen(
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold
                     )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = onPickProfilePhoto,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("📷 Choose Photo")
+                        }
+                        if (editableAvatarBase64.isNotBlank()) {
+                            OutlinedButton(
+                                onClick = onRemoveProfilePhoto,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Remove Photo", color = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                    }
                     Text(
                         text = "Avatar Badge Color",
                         style = MaterialTheme.typography.bodySmall,
@@ -3105,6 +3255,9 @@ private fun PulseChatMainHost(
     var avatarColorHex by remember {
         mutableStateOf(prefs.getLong("avatar_color_hex", 0xFF22C55E))
     }
+    var avatarBase64 by remember {
+        mutableStateOf(prefs.getString("avatar_base64", "") ?: "")
+    }
     var profileStatusMessage by remember { mutableStateOf<String?>(null) }
     var roomStatusMessage by remember { mutableStateOf<String?>(null) }
     var dmStatusMessage by remember { mutableStateOf<String?>(null) }
@@ -3128,6 +3281,32 @@ private fun PulseChatMainHost(
     }
     var inAppBanner by remember { mutableStateOf<InAppNotificationBanner?>(null) }
     val seenNotifiedSignatures = remember { mutableStateListOf<String>() }
+
+    val profilePhotoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            // ~25 KB profile avatar in Base64
+            val compressed = uriToCompressedBase64(
+                context = context,
+                uri = uri,
+                maxDimension = 256,
+                quality = 62,
+                maxBase64Chars = 40_000
+            )
+            if (compressed != null) {
+                avatarBase64 = compressed
+                prefs.edit().putString("avatar_base64", compressed).apply()
+                profileStatusMessage = "Profile photo updated (${(compressed.length * 3 / 4) / 1024} KB)"
+                if (currentUserId.isNotBlank() && currentUserId != "user_local" && auth.currentUser != null) {
+                    db.collection("users").document(currentUserId)
+                        .set(mapOf("avatarBase64" to compressed), SetOptions.merge())
+                }
+            } else {
+                profileStatusMessage = "Could not load selected photo"
+            }
+        }
+    }
 
     LaunchedEffect(inAppBanner?.id) {
         if (inAppBanner != null) {
@@ -3236,6 +3415,7 @@ private fun PulseChatMainHost(
                     "usernameLower" to normalizeUsernameForLookup(username),
                     "bio" to bio.trim(),
                     "avatarColorHex" to avatarColorHex,
+                    "avatarBase64" to avatarBase64,
                     "savedRooms" to cleanRooms,
                     "pinnedRooms" to cleanPinned,
                     "mutedRooms" to cleanMuted,
@@ -3327,6 +3507,7 @@ private fun PulseChatMainHost(
     }
 
     val messagesByRoom = remember { mutableStateMapOf<String, MutableList<RoomMessage>>() }
+    val imageByMessageId = remember { mutableStateMapOf<String, String>() }
 
     fun persistRoomsList() {
         val cleanUnique = rooms.map { it.trim() }.filter { it.isNotBlank() }.distinct()
@@ -3438,6 +3619,7 @@ private fun PulseChatMainHost(
                         val remoteBio = doc.getString("bio").orEmpty()
                         val remoteColor = doc.getLong("avatarColorHex")
                         val remotePhone = doc.getString("phoneNumber").orEmpty()
+                        val remoteAvatar64 = doc.getString("avatarBase64").orEmpty()
                         if (remotePhone.isNotBlank()) {
                             phoneNumber = remotePhone
                             prefs.edit().putString("phone_number", remotePhone).apply()
@@ -3464,6 +3646,10 @@ private fun PulseChatMainHost(
                         if (remoteColor != null) {
                             avatarColorHex = remoteColor
                             prefs.edit().putLong("avatar_color_hex", remoteColor).apply()
+                        }
+                        if (remoteAvatar64.isNotBlank()) {
+                            avatarBase64 = remoteAvatar64
+                            prefs.edit().putString("avatar_base64", remoteAvatar64).apply()
                         }
 
                         val remoteVisibility = doc.getString("phoneVisibility")
@@ -3656,6 +3842,7 @@ private fun PulseChatMainHost(
                         }
                         val uBio = doc.getString("bio").orEmpty().ifBlank { "PulseChat user" }
                         val colorHex = doc.getLong("avatarColorHex") ?: 0xFF3B82F6
+                        val pAvatar64 = doc.getString("avatarBase64").orEmpty()
                         TelegramProfileInfo(
                             uid = uid,
                             displayName = dName,
@@ -3664,6 +3851,7 @@ private fun PulseChatMainHost(
                             bio = uBio,
                             coins = null,
                             avatarColorHex = colorHex,
+                            avatarBase64 = pAvatar64,
                             isCurrentUser = false,
                             lastSeenLabel = lastSeenText,
                             showPhoneToOthers = canSeePhone,
@@ -3689,6 +3877,7 @@ private fun PulseChatMainHost(
                     .addOnSuccessListener { uDoc ->
                         val pName = uDoc.getString("displayName").orEmpty()
                         val pUser = uDoc.getString("username").orEmpty()
+                        val pAvatar = uDoc.getString("avatarBase64").orEmpty()
                         val label = when {
                             pName.isNotBlank() && pUser.isNotBlank() -> "$pName ($pUser)"
                             pName.isNotBlank() -> pName
@@ -3696,7 +3885,7 @@ private fun PulseChatMainHost(
                             else -> "Chat ($partnerId)"
                         }
                         val prev = roomMetaMap[rId] ?: RoomSummaryMeta()
-                        roomMetaMap[rId] = prev.copy(peerLabel = label)
+                        roomMetaMap[rId] = prev.copy(peerLabel = label, peerAvatarBase64 = pAvatar)
                     }
             }
             db.collection("rooms").document(rId).get()
@@ -3760,11 +3949,13 @@ private fun PulseChatMainHost(
                     val latest = snap.documents.firstOrNull()
                     if (latest != null) {
                         val lastMsgText = latest.getString("text").orEmpty()
+                        val lastImg = latest.getString("imageBase64").orEmpty()
+                        val preview = if (lastMsgText.isBlank() && lastImg.isNotBlank()) "📷 Photo" else lastMsgText
                         val latestTs = latest.getTimestamp("createdAt")
                         val lastMsgTime = formatTimestampTime(latestTs)
                         val prev = roomMetaMap[rId] ?: RoomSummaryMeta()
                         roomMetaMap[rId] = prev.copy(
-                            lastText = lastMsgText,
+                            lastText = preview,
                             lastTime = lastMsgTime,
                             lastActivityMillis = maxOf(prev.lastActivityMillis, latestTs?.toDate()?.time ?: System.currentTimeMillis())
                         )
@@ -4084,7 +4275,9 @@ private fun PulseChatMainHost(
                 .addSnapshotListener { snapshot, error ->
                     if (error != null || snapshot == null) return@addSnapshotListener
                     val synced = snapshot.documents.mapNotNull { doc ->
-                        val text = doc.getString("text") ?: return@mapNotNull null
+                        val text = doc.getString("text") ?: ""
+                        val img64 = doc.getString("imageBase64") ?: ""
+                        if (text.isBlank() && img64.isBlank()) return@mapNotNull null
                         val senderId = doc.getString("senderId") ?: ""
                         if (isTargetBlocked(senderId)) return@mapNotNull null
 
@@ -4093,6 +4286,8 @@ private fun PulseChatMainHost(
                             doc.reference.delete()
                             return@mapNotNull null
                         }
+
+                        imageByMessageId[doc.id] = img64
 
                         val senderName = doc.getString("senderName") ?: "User"
                         val edited = doc.getBoolean("edited") ?: false
@@ -4142,9 +4337,12 @@ private fun PulseChatMainHost(
                     val lastDoc = snapshot.documents.lastOrNull()
                     if (lastDoc != null) {
                         val lTs = lastDoc.getTimestamp("createdAt")
+                        val lText = lastDoc.getString("text").orEmpty()
+                        val lImg = lastDoc.getString("imageBase64").orEmpty()
+                        val lPreview = if (lText.isBlank() && lImg.isNotBlank()) "📷 Photo" else lText
                         val prev = roomMetaMap[currentRoomKey] ?: RoomSummaryMeta()
                         roomMetaMap[currentRoomKey] = prev.copy(
-                            lastText = lastDoc.getString("text").orEmpty(),
+                            lastText = lPreview,
                             lastTime = formatTimestampTime(lTs),
                             lastActivityMillis = maxOf(prev.lastActivityMillis, lTs?.toDate()?.time ?: System.currentTimeMillis())
                         )
@@ -4568,18 +4766,30 @@ private fun PulseChatMainHost(
                 drawerContainerColor = MaterialTheme.colorScheme.surface
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
-                    Text(
-                        text = auth.currentUser?.email ?: formatPhoneForDisplay(phoneNumber).ifBlank { "Verified Account" },
-                        style = MaterialTheme.typography.titleLarge
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "${displayName.ifBlank { "Set name" }} • ${username.ifBlank { "@set_username" }}",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        UserAvatarCircle(
+                            displayName = displayName.ifBlank { "P" },
+                            avatarBase64 = avatarBase64,
+                            colorHex = avatarColorHex,
+                            sizeDp = 48
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = auth.currentUser?.email ?: formatPhoneForDisplay(phoneNumber).ifBlank { "Verified Account" },
+                                style = MaterialTheme.typography.titleMedium,
+                                maxLines = 1
+                            )
+                            Text(
+                                text = "${displayName.ifBlank { "Set name" }} • ${username.ifBlank { "@set_username" }}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1
+                            )
+                        }
+                    }
                     if (isAppOwner(currentUserId)) {
-                        Spacer(modifier = Modifier.height(4.dp))
+                        Spacer(modifier = Modifier.height(6.dp))
                         Text(
                             text = "👑 PulseChat Owner",
                             style = MaterialTheme.typography.labelMedium,
@@ -4757,26 +4967,19 @@ private fun PulseChatMainHost(
 
                         Spacer(modifier = Modifier.width(6.dp))
 
-                        Box(
+                        UserAvatarCircle(
+                            displayName = activeSenderName,
+                            avatarBase64 = avatarBase64,
+                            colorHex = avatarColorHex,
+                            sizeDp = 32,
                             modifier = Modifier
-                                .size(32.dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.surfaceVariant)
                                 .border(1.dp, MaterialTheme.colorScheme.outline, CircleShape)
                                 .clickable {
                                     inspectedPeerProfile = null
                                     profileStatusMessage = null
                                     activeScreen = "profile"
-                                },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = activeSenderName.firstOrNull()?.uppercaseChar()?.toString() ?: "P",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
+                                }
+                        )
                     }
                 }
             }
@@ -4868,6 +5071,7 @@ private fun PulseChatMainHost(
                             availableTargetRooms = rooms.distinct(),
                             roomMetaMap = roomMetaMap,
                             messages = currentRoomMessages,
+                            imageMap = imageByMessageId,
                             typingUsers = currentTypingUsers,
                             seenByMap = seenByMap,
                             reactionsMap = reactionsMap,
@@ -4889,7 +5093,7 @@ private fun PulseChatMainHost(
                                         db.collection("rooms").document(currentRoomKey)
                                             .set(
                                                 mapOf(
-                                                    "pinnedText" to targetPin.text,
+                                                    "pinnedText" to targetPin.text.ifBlank { "📷 Photo" },
                                                     "pinnedSender" to targetPin.senderName
                                                 ),
                                                 SetOptions.merge()
@@ -4920,13 +5124,36 @@ private fun PulseChatMainHost(
                                     composerText = ""
                                 }
                             },
+                            onSendPhoto = { photoBase64, captionText, replyTarget ->
+                                if (currentRoomKey.isNotBlank() && canSendInRoom) {
+                                    val nowMs = System.currentTimeMillis()
+                                    val prevMeta = roomMetaMap[currentRoomKey] ?: RoomSummaryMeta()
+                                    roomMetaMap[currentRoomKey] = prevMeta.copy(
+                                        lastText = captionText.ifBlank { "📷 Photo" },
+                                        lastTime = formatTimestampTime(Timestamp.now()),
+                                        lastActivityMillis = nowMs
+                                    )
+                                    sendPulseMessage(
+                                        db = db,
+                                        roomId = currentRoomKey,
+                                        senderId = currentUserId,
+                                        senderName = activeSenderName,
+                                        text = captionText,
+                                        imageBase64 = photoBase64,
+                                        replyToMessageId = replyTarget?.id,
+                                        replyToSender = replyTarget?.senderName,
+                                        replyToText = replyTarget?.text
+                                    )
+                                }
+                            },
                             onForwardMessage = { destinationRoomId, sourceMsg ->
                                 sendPulseMessage(
                                     db = db,
                                     roomId = destinationRoomId,
                                     senderId = currentUserId,
                                     senderName = activeSenderName,
-                                    text = "Forwarded (${sourceMsg.senderName}): ${sourceMsg.text}"
+                                    text = "Forwarded (${sourceMsg.senderName}): ${sourceMsg.text.ifBlank { "📷 Photo" }}",
+                                    imageBase64 = imageByMessageId[sourceMsg.id]
                                 )
                             },
                             onToggleReaction = { messageId, emoji ->
@@ -4960,6 +5187,7 @@ private fun PulseChatMainHost(
                             },
                             onDeleteMessage = { messageId ->
                                 if (currentRoomKey.isNotBlank() && messageId.isNotBlank() && canSendInRoom) {
+                                    imageByMessageId.remove(messageId)
                                     db.collection("rooms")
                                         .document(currentRoomKey)
                                         .collection("messages")
@@ -4979,6 +5207,7 @@ private fun PulseChatMainHost(
                             bio = bio,
                             coins = userCoins,
                             avatarColorHex = avatarColorHex,
+                            avatarBase64 = avatarBase64,
                             isCurrentUser = true,
                             lastSeenLabel = if (showLastSeenToOthers) "online • Verified account" else "last seen hidden",
                             showPhoneToOthers = phoneVisibility != PhoneVisibilityMode.NOBODY,
@@ -4993,6 +5222,7 @@ private fun PulseChatMainHost(
                             editableUsername = username,
                             editableBio = bio,
                             editableAvatarColorHex = avatarColorHex,
+                            editableAvatarBase64 = avatarBase64,
                             statusMessage = profileStatusMessage,
                             onDisplayNameChange = { typedName ->
                                 displayName = typedName
@@ -5023,6 +5253,18 @@ private fun PulseChatMainHost(
                                 prefs.edit().putLong("avatar_color_hex", pickedHex).apply()
                                 syncAccountBackupToCloud()
                             },
+                            onPickProfilePhoto = {
+                                profilePhotoPickerLauncher.launch("image/*")
+                            },
+                            onRemoveProfilePhoto = {
+                                avatarBase64 = ""
+                                prefs.edit().remove("avatar_base64").apply()
+                                profileStatusMessage = "Profile photo removed"
+                                if (currentUserId.isNotBlank() && currentUserId != "user_local" && auth.currentUser != null) {
+                                    db.collection("users").document(currentUserId)
+                                        .set(mapOf("avatarBase64" to ""), SetOptions.merge())
+                                }
+                            },
                             onSaveSelfProfile = {
                                 val effectiveUsername = username.trim().ifBlank {
                                     generateSuggestedUsername(displayName, currentUserId)
@@ -5035,6 +5277,7 @@ private fun PulseChatMainHost(
                                     displayName = displayName,
                                     bio = bio,
                                     avatarColorHex = avatarColorHex,
+                                    avatarBase64 = avatarBase64,
                                     phoneVisibility = phoneVisibility,
                                     phoneFindability = phoneFindability,
                                     alwaysAllowPhoneUsers = alwaysAllowPhoneUsers.toList(),
@@ -5056,6 +5299,7 @@ private fun PulseChatMainHost(
                                             .putString("display_name", cleanName)
                                             .putString("username", cleanUser)
                                             .putString("bio", cleanBio)
+                                            .putString("avatar_base64", avatarBase64)
                                             .putLong("avatar_color_hex", avatarColorHex)
                                             .apply()
                                         syncAccountBackupToCloud()
@@ -5169,6 +5413,13 @@ private fun PulseChatMainHost(
                                             horizontalArrangement = Arrangement.SpaceBetween,
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
+                                            UserAvatarCircle(
+                                                displayName = person.displayName,
+                                                avatarBase64 = person.avatarBase64,
+                                                colorHex = person.avatarColorHex,
+                                                sizeDp = 40
+                                            )
+                                            Spacer(modifier = Modifier.width(10.dp))
                                             Column(modifier = Modifier.weight(1f)) {
                                                 Text(person.displayName, fontWeight = FontWeight.SemiBold)
                                                 Text(
@@ -5882,19 +6133,28 @@ private fun PulseChatMainHost(
                                                 modifier = Modifier.fillMaxWidth(),
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(44.dp)
-                                                        .clip(CircleShape)
-                                                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)),
-                                                    contentAlignment = Alignment.Center
-                                                ) {
-                                                    Text(
-                                                        text = leadingGlyph,
-                                                        style = MaterialTheme.typography.titleMedium,
-                                                        fontWeight = FontWeight.Bold,
-                                                        color = MaterialTheme.colorScheme.primary
+                                                if (isDmRoom && !meta?.peerAvatarBase64.isNullOrBlank()) {
+                                                    UserAvatarCircle(
+                                                        displayName = displayLabel,
+                                                        avatarBase64 = meta?.peerAvatarBase64.orEmpty(),
+                                                        colorHex = 0xFF3B82F6,
+                                                        sizeDp = 44
                                                     )
+                                                } else {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(44.dp)
+                                                            .clip(CircleShape)
+                                                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)),
+                                                        contentAlignment = Alignment.Center
+                                                    ) {
+                                                        Text(
+                                                            text = leadingGlyph,
+                                                            style = MaterialTheme.typography.titleMedium,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = MaterialTheme.colorScheme.primary
+                                                        )
+                                                    }
                                                 }
                                                 Spacer(modifier = Modifier.width(12.dp))
                                                 Column(modifier = Modifier.weight(1f)) {
@@ -6053,14 +6313,6 @@ private fun PulseChatMainHost(
                                     }
                                 } else {
                                     searchMatchedUsers.forEach { person ->
-                                        val badgeColor = Color(person.avatarColorHex)
-                                        val initial = person.displayName
-                                            .trim()
-                                            .removePrefix("@")
-                                            .firstOrNull()
-                                            ?.uppercaseChar()
-                                            ?.toString()
-                                            ?: "U"
                                         val blockedNow = isTargetBlocked(person.uid) || isTargetBlocked(person.username)
                                         Card(
                                             modifier = Modifier
@@ -6081,20 +6333,12 @@ private fun PulseChatMainHost(
                                                     .padding(horizontal = 12.dp, vertical = 10.dp),
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(42.dp)
-                                                        .clip(CircleShape)
-                                                        .background(badgeColor.copy(alpha = 0.22f)),
-                                                    contentAlignment = Alignment.Center
-                                                ) {
-                                                    Text(
-                                                        text = initial,
-                                                        style = MaterialTheme.typography.titleMedium,
-                                                        fontWeight = FontWeight.Bold,
-                                                        color = badgeColor
-                                                    )
-                                                }
+                                                UserAvatarCircle(
+                                                    displayName = person.displayName,
+                                                    avatarBase64 = person.avatarBase64,
+                                                    colorHex = person.avatarColorHex,
+                                                    sizeDp = 42
+                                                )
                                                 Spacer(modifier = Modifier.width(12.dp))
                                                 Column(modifier = Modifier.weight(1f)) {
                                                     Text(
