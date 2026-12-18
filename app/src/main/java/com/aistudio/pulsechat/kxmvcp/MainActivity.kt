@@ -115,14 +115,6 @@ import kotlin.random.Random
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-private data class RoomMessage(
-    val id: String,
-    val senderId: String,
-    val senderName: String,
-    val text: String,
-    val createdAt: Timestamp?
-)
-
 object AuthPasswordValidator {
     fun validate(password: String): String? {
         if (password.length < 8) {
@@ -5971,7 +5963,7 @@ private fun PulseChatMainHost(
                         } else {
                             directoryProfiles.filter { p ->
                                 val matchesUsername = p.username.lowercase().removePrefix("@").contains(filterLower)
-                                val matchesName = p.displayName.lowercase().contains(qLower)
+                                val matchesName = p.displayName.lowercase().contains(filterLower)
                                 val matchesUid = p.uid.lowercase().contains(filterLower)
                                 matchesUsername || matchesName || matchesUid
                             }
