@@ -631,7 +631,7 @@ private fun ActiveCallOverlayDialog(
                 delay(1000L)
                 elapsedSec += 1
             }
-        } else if (call.status == "ringing" && !isOutgoing) {
+        } else if (call.status == "ringing") {
             PulseRtcCallManager.playCallTone(ToneGenerator.TONE_PROP_BEEP)
         }
     }
@@ -684,39 +684,46 @@ private fun ActiveCallOverlayDialog(
                 Text(
                     text = when {
                         call.status == "accepted" -> "Connected • $durationFormatted"
-                        isOutgoing -> "Calling..."
+                        isOutgoing -> "Calling (Ringing)..."
                         else -> "Incoming ${if (isVideo) "Video" else "Voice"} Call..."
                     },
                     color = Color.White.copy(alpha = 0.78f),
                     style = MaterialTheme.typography.bodyMedium
                 )
 
-                if (call.status == "accepted") {
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        OutlinedButton(onClick = { micMuted = !micMuted }) {
-                            Text(
-                                text = if (micMuted) "🔇 Unmute" else "🎤 Mic On",
-                                color = Color.White
-                            )
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    OutlinedButton(onClick = { micMuted = !micMuted }) {
+                        Text(
+                            text = if (micMuted) "🔇 Unmute" else "🎤 Mic On",
+                            color = Color.White
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            speakerOn = !speakerOn
+                            PulseRtcCallManager.configureCallAudioSession(context, isVideo, speakerOn)
                         }
-                        OutlinedButton(
-                            onClick = {
-                                speakerOn = !speakerOn
-                                PulseRtcCallManager.configureCallAudioSession(context, isVideo, speakerOn)
-                            }
-                        ) {
-                            Text(
-                                text = if (speakerOn) "🔊 Speaker" else "🔈 Earpiece",
-                                color = Color.White
-                            )
-                        }
+                    ) {
+                        Text(
+                            text = if (speakerOn) "🔊 Speaker" else "🔈 Earpiece",
+                            color = Color.White
+                        )
                     }
                 }
 
                 Spacer(modifier = Modifier.height(12.dp))
 
-                Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-                    if (call.status == "ringing" && !isOutgoing) {
+                Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    if (isOutgoing && call.status == "ringing") {
+                        Button(
+                            onClick = onAcceptCall,
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF22C55E)),
+                            shape = CircleShape,
+                            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 14.dp)
+                        ) {
+                            Text("Answer", color = Color.White, fontWeight = FontWeight.Bold)
+                        }
+                    } else if (call.status == "ringing" && !isOutgoing) {
                         Button(
                             onClick = onAcceptCall,
                             colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF22C55E)),
@@ -1672,7 +1679,9 @@ private fun publishPhotoStory(
     db.collection("stories")
         .add(payload)
         .addOnSuccessListener { onComplete(true, "24h Photo Story posted!") }
-        .addOnFailureListener { e -> onComplete(false, e.localizedMessage ?: "Failed to post story.") }
+        .addOnFailureListener { e ->
+            onComplete(false, e.localizedMessage ?: "Failed to post story.")
+        }
 }
 
 private fun startRoomCall(
@@ -1681,10 +1690,21 @@ private fun startRoomCall(
     callerUid: String,
     callerName: String,
     calleeUid: String,
-    callType: String
+    callType: String,
+    onStarted: (ActiveCallSession) -> Unit = {}
 ) {
     if (roomId.isBlank() || callerUid.isBlank()) return
     val nowMs = System.currentTimeMillis()
+    val session = ActiveCallSession(
+        roomId = roomId,
+        callerUid = callerUid,
+        callerName = callerName.ifBlank { "PulseChat User" },
+        calleeUid = calleeUid,
+        callType = callType,
+        status = "ringing",
+        startedAtMillis = nowMs
+    )
+    onStarted(session)
     db.collection("rooms")
         .document(roomId)
         .collection("calls")
@@ -1693,7 +1713,7 @@ private fun startRoomCall(
             mapOf(
                 "roomId" to roomId,
                 "callerUid" to callerUid,
-                "callerName" to callerName.ifBlank { "PulseChat User" },
+                "callerName" to session.callerName,
                 "calleeUid" to calleeUid,
                 "callType" to callType,
                 "status" to "ringing",
@@ -3759,7 +3779,7 @@ private fun PulseChatMainHost(
     var inAppBanner by remember { mutableStateOf<InAppNotificationBanner?>(null) }
     val seenNotifiedSignatures = remember { mutableStateListOf<String>() }
 
-    val storiesList = remember { mutableStateListOf<PhotoStoryItem>() }
+    val allFetchedStories = remember { mutableStateListOf<PhotoStoryItem>() }
     var viewingStory by remember { mutableStateOf<PhotoStoryItem?>(null) }
     var showCreateStoryDialog by remember { mutableStateOf(false) }
     var pendingStoryPhotoBase64 by remember { mutableStateOf("") }
@@ -4016,7 +4036,7 @@ private fun PulseChatMainHost(
                         val expiresMs = doc.getLong("expiresAtMillis") ?: (createdMs + TWENTY_FOUR_HOURS_MS)
                         if (img64.isBlank() || ownerId.isBlank()) return@mapNotNull null
                         if (nowMs > expiresMs) {
-                            doc.reference.delete()
+                            try { doc.reference.delete() } catch (_: Exception) {}
                             return@mapNotNull null
                         }
                         if (isUserInBlockedSet(ownerId, blockedUsers)) return@mapNotNull null
@@ -4032,8 +4052,8 @@ private fun PulseChatMainHost(
                             expiresAtMillis = expiresMs
                         )
                     }.sortedByDescending { it.createdAtMillis }
-                    storiesList.clear()
-                    storiesList.addAll(activeStories)
+                    allFetchedStories.clear()
+                    allFetchedStories.addAll(activeStories)
                 }
             onDispose { reg.remove() }
         }
@@ -4058,6 +4078,20 @@ private fun PulseChatMainHost(
             if (nKey.isNotBlank()) keys.add(nKey)
         }
         keys
+    }
+
+    // Only show own stories + stories from users in 1-to-1 chats / contacts
+    val visibleStories = remember(allFetchedStories.toList(), knownContactKeys, currentUserId) {
+        allFetchedStories.filter { story ->
+            if (story.ownerUid == currentUserId) {
+                true
+            } else {
+                val ownerKey = normalizeUserKey(story.ownerUid)
+                val unameKey = normalizeUserKey(story.ownerUsername)
+                (ownerKey.isNotBlank() && knownContactKeys.contains(ownerKey)) ||
+                    (unameKey.isNotBlank() && knownContactKeys.contains(unameKey))
+            }
+        }
     }
 
     val activeSenderName = displayName.trim().ifBlank {
@@ -5082,6 +5116,7 @@ private fun PulseChatMainHost(
             currentUserId = currentUserId,
             peerAvatarBase64 = callPeerAvatar,
             onAcceptCall = {
+                activeCallSession = callNow.copy(status = "accepted")
                 updateRoomCallStatus(db, callNow.roomId, "accepted")
             },
             onRejectOrEndCall = {
@@ -5765,7 +5800,9 @@ private fun PulseChatMainHost(
                                     callerName = activeSenderName,
                                     calleeUid = peerUidForRoom,
                                     callType = "audio"
-                                )
+                                ) { session ->
+                                    activeCallSession = session
+                                }
                             },
                             onStartVideoCall = {
                                 startRoomCall(
@@ -5775,7 +5812,9 @@ private fun PulseChatMainHost(
                                     callerName = activeSenderName,
                                     calleeUid = peerUidForRoom,
                                     callType = "video"
-                                )
+                                ) { session ->
+                                    activeCallSession = session
+                                }
                             },
                             onOpenManageDialog = { showManageRoomDialog = true },
                             onToggleMute = { toggleMuteRoom(currentRoomKey) },
@@ -6746,7 +6785,7 @@ private fun PulseChatMainHost(
                                             color = MaterialTheme.colorScheme.primary
                                         )
                                         Text(
-                                            text = "${storiesList.size} active",
+                                            text = "${visibleStories.size} active",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
@@ -6785,7 +6824,7 @@ private fun PulseChatMainHost(
                                                 )
                                             }
                                         }
-                                        items(storiesList, key = { it.id }) { storyItem ->
+                                        items(visibleStories, key = { it.id }) { storyItem ->
                                             Column(
                                                 horizontalAlignment = Alignment.CenterHorizontally,
                                                 modifier = Modifier
@@ -6829,57 +6868,110 @@ private fun PulseChatMainHost(
                             ) {
                                 OutlinedButton(
                                     onClick = {
-                                        createSecretChatFlag = false
+                                        dmStatusMessage = null
                                         showDirectChatDialog = true
                                     },
-                                    shape = RoundedCornerShape(20.dp),
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                    shape = RoundedCornerShape(22.dp),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                                     modifier = Modifier.weight(1f)
                                 ) {
-                                    Text("💬 1-to-1", maxLines = 1)
+                                    Text(
+                                        text = "💬 1-to-1",
+                                        maxLines = 1,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
                                 }
                                 OutlinedButton(
                                     onClick = { showJoinCodeDialog = true },
-                                    shape = RoundedCornerShape(20.dp),
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                    shape = RoundedCornerShape(22.dp),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                                     modifier = Modifier.weight(1f)
                                 ) {
-                                    Text("🔑 Code", maxLines = 1)
+                                    Text(
+                                        text = "🔑 Code",
+                                        maxLines = 1,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
                                 }
                                 Button(
-                                    onClick = { showCreateRoomDialog = true },
-                                    shape = RoundedCornerShape(20.dp),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = MaterialTheme.colorScheme.primary,
-                                        contentColor = MaterialTheme.colorScheme.onPrimary
-                                    ),
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                    onClick = {
+                                        roomStatusMessage = null
+                                        selectedRoomKind = ChatRoomKind.GROUP
+                                        newRoomDescriptionInput = ""
+                                        newRoomRulesInput = defaultRulesText()
+                                        showCreateRoomDialog = true
+                                    },
+                                    shape = RoundedCornerShape(22.dp),
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                                     modifier = Modifier.weight(1.1f)
                                 ) {
-                                    Text("+ Room", fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                    Text(
+                                        text = "+ Room",
+                                        maxLines = 1,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold
+                                    )
                                 }
                             }
 
-                            if (!roomStatusMessage.isNullOrBlank() || !dmStatusMessage.isNullOrBlank()) {
+                            if (!roomStatusMessage.isNullOrBlank()) {
                                 Text(
-                                    text = roomStatusMessage ?: dmStatusMessage.orEmpty(),
+                                    text = roomStatusMessage.orEmpty(),
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = if ((roomStatusMessage ?: dmStatusMessage.orEmpty()).contains("posted", ignoreCase = true)) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.error
-                                    }
+                                    color = MaterialTheme.colorScheme.error
                                 )
                             }
 
-                            if (searchMatchedUsers.isNotEmpty()) {
+                            if (!dmStatusMessage.isNullOrBlank()) {
                                 Text(
-                                    text = "Users",
+                                    text = dmStatusMessage.orEmpty(),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            }
+
+                            if (filterLower.isNotBlank()) {
+                                Text(
+                                    text = "Search Results for \"$filterRaw\"",
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.SemiBold,
                                     color = MaterialTheme.colorScheme.primary
                                 )
-                                searchMatchedUsers.forEach { person ->
+                                Card(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(14.dp),
+                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(12.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "Open 1-to-1 chat with @${filterLower}",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                            Text(
+                                                text = "Direct private inbox",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        Button(
+                                            onClick = { launchPrivateChat(filterRaw, secretMode = false) },
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                        ) {
+                                            Text("Chat")
+                                        }
+                                    }
+                                }
+                                searchMatchedUsers.forEach { matched ->
                                     Card(
                                         modifier = Modifier.fillMaxWidth(),
                                         shape = RoundedCornerShape(14.dp),
@@ -6888,41 +6980,33 @@ private fun PulseChatMainHost(
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                                .padding(12.dp),
                                             horizontalArrangement = Arrangement.SpaceBetween,
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             UserAvatarCircle(
-                                                displayName = person.displayName,
-                                                avatarBase64 = person.avatarBase64,
-                                                colorHex = person.avatarColorHex,
+                                                displayName = matched.displayName,
+                                                avatarBase64 = matched.avatarBase64,
+                                                colorHex = matched.avatarColorHex,
                                                 sizeDp = 42
                                             )
                                             Spacer(modifier = Modifier.width(10.dp))
-                                            Column(
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .clickable {
-                                                        inspectedPeerProfile = person
-                                                        profileStatusMessage = null
-                                                        activeScreen = "profile"
-                                                    }
-                                            ) {
-                                                Text(person.displayName, fontWeight = FontWeight.SemiBold)
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(matched.displayName, fontWeight = FontWeight.SemiBold)
                                                 Text(
-                                                    text = "${person.username.ifBlank { "@user" }} • ${person.lastSeenLabel}",
+                                                    text = "${matched.username.ifBlank { "@user" }} • ${matched.lastSeenLabel}",
                                                     style = MaterialTheme.typography.bodySmall,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                                 )
                                             }
                                             TextButton(
                                                 onClick = {
-                                                    val lookupKey = person.username.removePrefix("@").trim().ifBlank { person.uid }
+                                                    val lookupKey = matched.username.removePrefix("@").trim().ifBlank { matched.uid }
                                                     launchPrivateChat(
                                                         rawTarget = lookupKey,
                                                         secretMode = false,
-                                                        fallbackUid = person.uid,
-                                                        fallbackDisplayName = person.displayName
+                                                        fallbackUid = matched.uid,
+                                                        fallbackDisplayName = matched.displayName
                                                     )
                                                 }
                                             ) {
@@ -6933,31 +7017,19 @@ private fun PulseChatMainHost(
                                 }
                             }
 
-                            if (filteredRooms.isEmpty()) {
-                                Card(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    shape = RoundedCornerShape(16.dp),
-                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-                                ) {
-                                    Column(
-                                        modifier = Modifier.padding(18.dp),
-                                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        Text(
-                                            text = "No channels or groups yet",
-                                            style = MaterialTheme.typography.titleMedium,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
-                                        Text(
-                                            text = "Tap + Room to create a group or channel, 🔑 Code to join by code, or 💬 1-to-1 to message a friend.",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                }
+                            if (filteredRooms.isEmpty() && filterLower.isBlank()) {
+                                Text(
+                                    text = "No rooms yet. Tap + Room or 1-to-1 above to start.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(vertical = 8.dp)
+                                )
                             } else {
                                 filteredRooms.forEach { rId ->
                                     val meta = roomMetaMap[rId]
+                                    val isPinned = pinnedRooms.contains(rId)
+                                    val isMuted = mutedRooms.contains(rId)
+                                    val isDirectChat = rId.startsWith("dm_") || rId.startsWith("secret_")
                                     val kind = meta?.roomKind ?: ChatRoomKind.GROUP
                                     val displayLabel = formatRoomDisplayLabel(
                                         roomId = rId,
@@ -6965,136 +7037,135 @@ private fun PulseChatMainHost(
                                         resolvedPeerLabel = meta?.peerLabel,
                                         customTitle = meta?.roomTitle.orEmpty()
                                     )
-                                    val isDirect = rId.startsWith("dm_") || rId.startsWith("secret_")
-                                    val isPinned = pinnedRooms.contains(rId)
-                                    val isMuted = mutedRooms.contains(rId)
-                                    val lastText = meta?.lastText.orEmpty().ifBlank {
-                                        if (isDirect) "1-to-1 chat ready"
-                                        else if (kind == ChatRoomKind.CHANNEL) "Channel ready"
-                                        else "Tap to open group"
-                                    }
-                                    val lastTime = meta?.lastTime.orEmpty()
-                                    val avatarColor = if (isDirect) Color(0xFF3B82F6) else Color(0xFF22C55E)
-                                    val avatarLetter = displayLabel.firstOrNull()?.uppercaseChar()?.toString() ?: "P"
-                                    val subBadge = if (isDirect) {
+                                    val subtitleText = meta?.lastText?.takeIf { it.isNotBlank() }
+                                        ?: if (isDirectChat) {
+                                            "Tap to open 1-to-1 chat"
+                                        } else if (kind == ChatRoomKind.CHANNEL) {
+                                            "Tap to open channel"
+                                        } else {
+                                            "Tap to open group"
+                                        }
+                                    val badgeText = if (isDirectChat) {
                                         "1-to-1"
+                                    } else if (kind == ChatRoomKind.CHANNEL) {
+                                        "📢 Channel • ${meta?.memberCount ?: 1}"
                                     } else {
-                                        "${kind.badgeSymbol} ${kind.label} • ${meta?.memberCount ?: 1}"
+                                        "👥 Group • ${meta?.memberCount ?: 1}"
                                     }
+                                    val rowColorHex = if (isDirectChat) 0xFF3B82F6 else 0xFF22C55E
+                                    val rowAvatarBase64 = if (isDirectChat) meta?.peerAvatarBase64.orEmpty() else ""
 
                                     Card(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .clickable {
-                                                if (isDirect) {
-                                                    val partnerUid = extractDmPartnerUid(rId, currentUserId).orEmpty()
-                                                    openPrivateRoomSafely(
-                                                        db = db,
-                                                        roomId = rId,
-                                                        currentUid = currentUserId,
-                                                        partnerUid = partnerUid,
-                                                        onAllowed = { allowedId ->
-                                                            dmStatusMessage = null
-                                                            activeRoomId = allowedId
-                                                            targetRoomId = allowedId
-                                                        },
-                                                        onDenied = { deniedMsg ->
-                                                            dmStatusMessage = deniedMsg
-                                                        }
-                                                    )
-                                                } else {
-                                                    activeRoomId = rId
-                                                    targetRoomId = rId
-                                                }
+                                                activeRoomId = rId
+                                                targetRoomId = rId
                                             },
                                         shape = RoundedCornerShape(16.dp),
                                         colors = CardDefaults.cardColors(
                                             containerColor = MaterialTheme.colorScheme.surface
-                                        )
+                                        ),
+                                        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
                                     ) {
-                                        Row(
+                                        Column(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .padding(horizontal = 14.dp, vertical = 12.dp),
-                                            verticalAlignment = Alignment.CenterVertically
+                                                .padding(horizontal = 14.dp, vertical = 12.dp)
                                         ) {
-                                            UserAvatarCircle(
-                                                displayName = displayLabel,
-                                                avatarBase64 = if (isDirect) meta?.peerAvatarBase64.orEmpty() else "",
-                                                colorHex = if (isDirect) 0xFF3B82F6 else 0xFF22C55E,
-                                                sizeDp = 46
-                                            )
-                                            Spacer(modifier = Modifier.width(12.dp))
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Row(
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                                    verticalAlignment = Alignment.CenterVertically
-                                                ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                UserAvatarCircle(
+                                                    displayName = displayLabel,
+                                                    avatarBase64 = rowAvatarBase64,
+                                                    colorHex = rowColorHex,
+                                                    sizeDp = 46
+                                                )
+                                                Spacer(modifier = Modifier.width(12.dp))
+                                                Column(modifier = Modifier.weight(1f)) {
                                                     Text(
                                                         text = displayLabel,
                                                         style = MaterialTheme.typography.titleMedium,
                                                         fontWeight = FontWeight.SemiBold,
-                                                        maxLines = 1,
-                                                        modifier = Modifier.weight(1f)
+                                                        maxLines = 1
                                                     )
-                                                    if (lastTime.isNotBlank()) {
-                                                        Spacer(modifier = Modifier.width(8.dp))
-                                                        Text(
-                                                            text = lastTime,
-                                                            style = MaterialTheme.typography.labelSmall,
-                                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                        )
-                                                    }
-                                                }
-                                                Spacer(modifier = Modifier.height(2.dp))
-                                                Row(
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                                    verticalAlignment = Alignment.CenterVertically
-                                                ) {
+                                                    Spacer(modifier = Modifier.height(2.dp))
                                                     Text(
-                                                        text = lastText,
-                                                        style = MaterialTheme.typography.bodySmall,
+                                                        text = subtitleText,
+                                                        style = MaterialTheme.typography.bodyMedium,
                                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                        maxLines = 1,
-                                                        modifier = Modifier.weight(1f)
-                                                    )
-                                                    Spacer(modifier = Modifier.width(8.dp))
-                                                    Text(
-                                                        text = if (isPinned) "📌 $subBadge" else subBadge,
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = MaterialTheme.colorScheme.primary,
                                                         maxLines = 1
                                                     )
                                                 }
-                                                Spacer(modifier = Modifier.height(6.dp))
-                                                Row(
-                                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                Spacer(modifier = Modifier.width(8.dp))
+                                                Column(horizontalAlignment = Alignment.End) {
+                                                    if (!meta?.lastTime.isNullOrBlank()) {
+                                                        Text(
+                                                            text = meta?.lastTime.orEmpty(),
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                        )
+                                                        Spacer(modifier = Modifier.height(3.dp))
+                                                    }
+                                                    Text(
+                                                        text = if (isPinned) "📌 $badgeText" else badgeText,
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = if (isDirectChat) {
+                                                            Color(0xFF3B82F6)
+                                                        } else {
+                                                            MaterialTheme.colorScheme.primary
+                                                        }
+                                                    )
+                                                }
+                                            }
+                                            Spacer(modifier = Modifier.height(6.dp))
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.End,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                TextButton(
+                                                    onClick = { togglePinRoom(rId) },
+                                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
                                                 ) {
                                                     Text(
                                                         text = if (isPinned) "Unpin" else "Pin",
                                                         style = MaterialTheme.typography.labelSmall,
-                                                        color = MaterialTheme.colorScheme.primary,
-                                                        modifier = Modifier.clickable { togglePinRoom(rId) }
+                                                        color = MaterialTheme.colorScheme.primary
                                                     )
+                                                }
+                                                TextButton(
+                                                    onClick = { toggleMuteRoom(rId) },
+                                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                                                ) {
                                                     Text(
                                                         text = if (isMuted) "Unmute" else "Mute",
                                                         style = MaterialTheme.typography.labelSmall,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                        modifier = Modifier.clickable { toggleMuteRoom(rId) }
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
                                                     )
+                                                }
+                                                TextButton(
+                                                    onClick = { clearRoomHistory(rId) },
+                                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                                                ) {
                                                     Text(
                                                         text = "Clear",
                                                         style = MaterialTheme.typography.labelSmall,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                        modifier = Modifier.clickable { clearRoomHistory(rId) }
+                                                        color = MaterialTheme.colorScheme.error
                                                     )
+                                                }
+                                                TextButton(
+                                                    onClick = { deleteChatCompletely(rId) },
+                                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                                                ) {
                                                     Text(
                                                         text = "Delete",
                                                         style = MaterialTheme.typography.labelSmall,
-                                                        color = MaterialTheme.colorScheme.error,
-                                                        modifier = Modifier.clickable { deleteChatCompletely(rId) }
+                                                        color = MaterialTheme.colorScheme.error
                                                     )
                                                 }
                                             }
