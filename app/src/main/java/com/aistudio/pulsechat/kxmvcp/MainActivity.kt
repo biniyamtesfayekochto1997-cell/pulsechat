@@ -623,7 +623,7 @@ private fun StoryViewerDialog(
     if (showViewersSheet) {
         AlertDialog(
             onDismissRequest = { showViewersSheet = false },
-            title = { Text("[Views] Story Views (${otherViewers.size})") },
+            title = { Text("馃憗 Story Views (${otherViewers.size})") },
             text = {
                 if (otherViewers.isEmpty()) {
                     Text(
@@ -754,7 +754,7 @@ private fun StoryViewerDialog(
                         .clickable { showViewersSheet = true }
                 ) {
                     Text(
-                        text = "[Views] Seen by ${otherViewers.size} ${if (otherViewers.size == 1) "person" else "people"} - Tap to view list",
+                        text = "馃憗 Seen by ${otherViewers.size} ${if (otherViewers.size == 1) "person" else "people"} - Tap to view list",
                         color = Color.White,
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold,
@@ -821,7 +821,7 @@ private fun ActiveCallOverlayDialog(
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
                 Text(
-                    text = if (isVideo) "[Video] Video Call" else "[Call] Voice Call",
+                    text = if (isVideo) "馃摴 Video Call" else "馃摓 Voice Call",
                     color = MaterialTheme.colorScheme.primary,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold
@@ -851,7 +851,7 @@ private fun ActiveCallOverlayDialog(
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     OutlinedButton(onClick = { micMuted = !micMuted }) {
                         Text(
-                            text = if (micMuted) "[Muted] Unmute" else "[Mic] Mic On",
+                            text = if (micMuted) "馃攪 Unmute" else "馃帳 Mic On",
                             color = Color.White
                         )
                     }
@@ -862,7 +862,7 @@ private fun ActiveCallOverlayDialog(
                         }
                     ) {
                         Text(
-                            text = if (speakerOn) "[Speaker] Speaker" else "[Earpiece] Earpiece",
+                            text = if (speakerOn) "馃攰 Speaker" else "馃攬 Earpiece",
                             color = Color.White
                         )
                     }
@@ -1271,8 +1271,8 @@ private enum class GroupRole(val label: String, val rank: Int) {
 }
 
 private enum class ChatRoomKind(val wireValue: String, val label: String, val badgeSymbol: String) {
-    GROUP("group", "Group", "[Group]"),
-    CHANNEL("channel", "Channel", "[Channel]");
+    GROUP("group", "Group", "馃懃"),
+    CHANNEL("channel", "Channel", "馃摙");
 
     companion object {
         fun fromWire(raw: String?): ChatRoomKind {
@@ -1866,7 +1866,7 @@ private fun sendPulseMessage(
 ) {
     val cleanImg = imageBase64?.trim().orEmpty()
     if (roomId.isBlank() || (text.isBlank() && cleanImg.isBlank())) return
-    val previewText = if (cleanImg.isNotBlank() && text.isBlank()) "[Photo] Photo" else text
+    val previewText = if (cleanImg.isNotBlank() && text.isBlank()) "馃摲 Photo" else text
     val payload = hashMapOf<String, Any?>(
         "senderId" to senderId,
         "senderName" to senderName,
@@ -2595,7 +2595,7 @@ private fun GroupRulesDialog(
     }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("[Rules] Group Rules - $roomDisplayTitle") },
+        title = { Text("馃摐 Group Rules - $roomDisplayTitle") },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
@@ -3047,7 +3047,7 @@ private fun EnhancedRoomMessagesView(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "\"${targetMsg.text.ifBlank { "[Photo] Photo" }}\"",
+                        text = "\"${targetMsg.text.ifBlank { "馃摲 Photo" }}\"",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -3055,7 +3055,7 @@ private fun EnhancedRoomMessagesView(
                         val isDestSaver = isFileSaverRoomId(destRoom)
                         val destMeta = roomMetaMap[destRoom]
                         val destLabel = if (isDestSaver) {
-                            "[Saved] File Saver (Saved Messages)"
+                            "馃捑 File Saver (Saved Messages)"
                         } else {
                             formatRoomDisplayLabel(
                                 roomId = destRoom,
@@ -3101,7 +3101,7 @@ private fun EnhancedRoomMessagesView(
                 contentPadding = PaddingValues(horizontal = 4.dp)
             ) {
                 Text(
-                    text = "<-",
+                    text = "鈫�",
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.primary
@@ -3114,7 +3114,7 @@ private fun EnhancedRoomMessagesView(
                         .padding(horizontal = 6.dp)
                 ) {
                     Text(
-                        text = "[Saved] File Saver",
+                        text = "馃捑 File Saver",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1
@@ -3162,13 +3162,13 @@ private fun EnhancedRoomMessagesView(
                     onClick = onStartVoiceCall,
                     contentPadding = PaddingValues(horizontal = 4.dp)
                 ) {
-                    Text("[Call]", style = MaterialTheme.typography.titleMedium)
+                    Text("馃摓", style = MaterialTheme.typography.titleMedium)
                 }
                 TextButton(
                     onClick = onStartVideoCall,
                     contentPadding = PaddingValues(horizontal = 4.dp)
                 ) {
-                    Text("[Video]", style = MaterialTheme.typography.titleMedium)
+                    Text("馃摴", style = MaterialTheme.typography.titleMedium)
                 }
             } else {
                 Column(
@@ -3197,13 +3197,13 @@ private fun EnhancedRoomMessagesView(
                         )
                     } else if (roomKind == ChatRoomKind.CHANNEL) {
                         Text(
-                            text = "[Channel] Channel - $countSuffix",
+                            text = "馃摙 Channel - $countSuffix",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.primary
                         )
                     } else {
                         Text(
-                            text = "[Group] Group - $countSuffix - ${myRole.label}",
+                            text = "馃懃 Group - $countSuffix - ${myRole.label}",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -3237,7 +3237,7 @@ private fun EnhancedRoomMessagesView(
                     contentPadding = PaddingValues(horizontal = 6.dp)
                 ) {
                     Text(
-                        text = "...",
+                        text = "鈰�",
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold
                     )
@@ -3247,7 +3247,7 @@ private fun EnhancedRoomMessagesView(
                     onDismissRequest = { showOverflowMenu = false }
                 ) {
                     DropdownMenuItem(
-                        text = { Text(if (isPinned) "[Pin] Unpin Chat" else "[Pin] Pin Chat") },
+                        text = { Text(if (isPinned) "馃搶 Unpin Chat" else "馃搶 Pin Chat") },
                         onClick = {
                             showOverflowMenu = false
                             onTogglePin()
@@ -3256,7 +3256,7 @@ private fun EnhancedRoomMessagesView(
                     )
                     if (!isSaverRoom) {
                         DropdownMenuItem(
-                            text = { Text(if (isMuted) "[Alert] Unmute" else "[Muted] Mute") },
+                            text = { Text(if (isMuted) "馃敂 Unmute" else "馃攪 Mute") },
                             onClick = {
                                 showOverflowMenu = false
                                 onToggleMute()
@@ -3265,7 +3265,7 @@ private fun EnhancedRoomMessagesView(
                         )
                     }
                     DropdownMenuItem(
-                        text = { Text("[Clear] Clear History") },
+                        text = { Text("馃Ч Clear History") },
                         onClick = {
                             showOverflowMenu = false
                             onClearChatHistory()
@@ -3276,7 +3276,7 @@ private fun EnhancedRoomMessagesView(
                         DropdownMenuItem(
                             text = {
                                 Text(
-                                    text = "[Block] Block User (Keep History)",
+                                    text = "馃毇 Block User (Keep History)",
                                     color = MaterialTheme.colorScheme.error
                                 )
                             },
@@ -3290,7 +3290,7 @@ private fun EnhancedRoomMessagesView(
                         DropdownMenuItem(
                             text = {
                                 Text(
-                                    text = "[Delete] Delete Chat",
+                                    text = "馃棏 Delete Chat",
                                     color = MaterialTheme.colorScheme.error
                                 )
                             },
@@ -3330,7 +3330,7 @@ private fun EnhancedRoomMessagesView(
                             )
                         }
                         Text(
-                            text = "[Rules] Rules & Guidelines - Created $createdDateLabel - Tap to view all 10 rules",
+                            text = "馃摐 Rules & Guidelines - Created $createdDateLabel - Tap to view all 10 rules",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.primary,
                             maxLines = 1
@@ -3357,7 +3357,7 @@ private fun EnhancedRoomMessagesView(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "[Pin] Pinned${if (pinnedSender.isNotBlank()) " by $pinnedSender" else ""}",
+                            text = "馃搶 Pinned${if (pinnedSender.isNotBlank()) " by $pinnedSender" else ""}",
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.primary
@@ -3463,13 +3463,13 @@ private fun EnhancedRoomMessagesView(
                                     onClick = onStartVoiceCall,
                                     shape = RoundedCornerShape(20.dp)
                                 ) {
-                                    Text("[Call] Call")
+                                    Text("馃摓 Call")
                                 }
                                 OutlinedButton(
                                     onClick = onStartVideoCall,
                                     shape = RoundedCornerShape(20.dp)
                                 ) {
-                                    Text("[Video] Video")
+                                    Text("馃摴 Video")
                                 }
                             }
                         }
@@ -3624,7 +3624,7 @@ private fun EnhancedRoomMessagesView(
                                     if (isMine && !isSaverRoom) {
                                         Spacer(modifier = Modifier.width(4.dp))
                                         Text(
-                                            text = if (isSeenByOther) "vv" else "v",
+                                            text = if (isSeenByOther) "鉁撯湏" else "鉁�",
                                             style = MaterialTheme.typography.labelSmall,
                                             fontWeight = FontWeight.Bold,
                                             color = if (isSeenByOther) {
@@ -3758,7 +3758,7 @@ private fun EnhancedRoomMessagesView(
                     .padding(top = 6.dp)
             ) {
                 Text(
-                    text = "[Channel] Only channel owner/admins/moderators can post in this channel.",
+                    text = "馃摙 Only channel owner/admins/moderators can post in this channel.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(12.dp)
@@ -3786,7 +3786,7 @@ private fun EnhancedRoomMessagesView(
                         text = if (editingMessage != null) {
                             "Editing: ${editingMessage?.text}"
                         } else {
-                            "Replying to ${replyingTo?.senderName}: ${replyingTo?.text.orEmpty().ifBlank { "[Photo] Photo" }}"
+                            "Replying to ${replyingTo?.senderName}: ${replyingTo?.text.orEmpty().ifBlank { "馃摲 Photo" }}"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         maxLines = 1,
@@ -3816,7 +3816,7 @@ private fun EnhancedRoomMessagesView(
                 onClick = { chatPhotoPickerLauncher.launch("image/*") },
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
             ) {
-                Text("[Photo]", style = MaterialTheme.typography.titleMedium)
+                Text("馃摲", style = MaterialTheme.typography.titleMedium)
             }
             OutlinedTextField(
                 value = composerText,
@@ -4057,7 +4057,7 @@ private fun TelegramStyleProfileScreen(
                             onClick = onPickProfilePhoto,
                             modifier = Modifier.weight(1f)
                         ) {
-                            Text("[Photo] Choose Photo")
+                            Text("馃摲 Choose Photo")
                         }
                         if (editableAvatarBase64.isNotBlank()) {
                             OutlinedButton(
@@ -4086,7 +4086,7 @@ private fun TelegramStyleProfileScreen(
                             ) {
                                 if (selected) {
                                     Text(
-                                        text = "v",
+                                        text = "鉁�",
                                         color = Color.White,
                                         fontWeight = FontWeight.Bold
                                     )
@@ -5086,7 +5086,7 @@ private fun PulseChatMainHost(
                     if (latest != null) {
                         val lastMsgText = latest.getString("text").orEmpty()
                         val lastImg = latest.getString("imageBase64").orEmpty()
-                        val preview = if (lastMsgText.isBlank() && lastImg.isNotBlank()) "[Photo] Photo" else lastMsgText
+                        val preview = if (lastMsgText.isBlank() && lastImg.isNotBlank()) "馃摲 Photo" else lastMsgText
                         val latestTs = latest.getTimestamp("createdAt")
                         val lastMsgTime = formatTimestampTime(latestTs)
                         val prev = roomMetaMap[rId] ?: RoomSummaryMeta()
@@ -5535,7 +5535,7 @@ private fun PulseChatMainHost(
                         val lTs = lastDoc.getTimestamp("createdAt")
                         val lText = lastDoc.getString("text").orEmpty()
                         val lImg = lastDoc.getString("imageBase64").orEmpty()
-                        val lPreview = if (lText.isBlank() && lImg.isNotBlank()) "[Photo] Photo" else lText
+                        val lPreview = if (lText.isBlank() && lImg.isNotBlank()) "馃摲 Photo" else lText
                         val prev = roomMetaMap[currentRoomKey] ?: RoomSummaryMeta()
                         roomMetaMap[currentRoomKey] = prev.copy(
                             lastText = lPreview,
@@ -5575,7 +5575,7 @@ private fun PulseChatMainHost(
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text(
-                    text = "[Lock] Passcode Lock",
+                    text = "馃敀 Passcode Lock",
                     style = MaterialTheme.typography.headlineSmall,
                     fontWeight = FontWeight.Bold
                 )
@@ -5634,7 +5634,7 @@ private fun PulseChatMainHost(
                 storyCaptionInput = ""
             },
             title = {
-                Text(if (isEditingExisting) "[Edit] Edit 24h Photo Story" else "[Story] Post 24h Photo Story")
+                Text(if (isEditingExisting) "鉁� Edit 24h Photo Story" else "馃摳 Post 24h Photo Story")
             },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -5654,7 +5654,7 @@ private fun PulseChatMainHost(
                         onClick = { storyPhotoPickerLauncher.launch("image/*") },
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text("[Photo] Change Story Photo")
+                        Text("馃摲 Change Story Photo")
                     }
                     OutlinedTextField(
                         value = storyCaptionInput,
@@ -6136,7 +6136,7 @@ private fun PulseChatMainHost(
                     if (isAppOwner(currentUserId)) {
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
-                            text = "[Owner] PulseChat Owner",
+                            text = "馃憫 PulseChat Owner",
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.primary
@@ -6159,7 +6159,7 @@ private fun PulseChatMainHost(
                     }
                 )
                 NavigationDrawerItem(
-                    label = { Text("[Saved] File Saver") },
+                    label = { Text("馃捑 File Saver") },
                     selected = targetRoomId == myFileSaverRoomId,
                     onClick = {
                         ensureFileSaverRoom(db, currentUserId)
@@ -6250,7 +6250,7 @@ private fun PulseChatMainHost(
                                     contentPadding = PaddingValues(horizontal = 6.dp)
                                 ) {
                                     Text(
-                                        text = "<-",
+                                        text = "鈫�",
                                         style = MaterialTheme.typography.titleLarge,
                                         fontWeight = FontWeight.Bold,
                                         color = MaterialTheme.colorScheme.primary
@@ -6261,7 +6261,7 @@ private fun PulseChatMainHost(
                                     onClick = { scope.launch { drawerState.open() } },
                                     contentPadding = PaddingValues(horizontal = 6.dp)
                                 ) {
-                                    Text("Menu", style = MaterialTheme.typography.titleLarge)
+                                    Text("鈽�", style = MaterialTheme.typography.titleLarge)
                                 }
                             }
                             Box(
@@ -6272,8 +6272,8 @@ private fun PulseChatMainHost(
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    text = "Pulse",
-                                    style = MaterialTheme.typography.labelLarge
+                                    text = "鈿�",
+                                    fontSize = 15.sp
                                 )
                             }
                             Spacer(modifier = Modifier.width(6.dp))
@@ -6295,7 +6295,7 @@ private fun PulseChatMainHost(
                                 onClick = { isPasscodeLocked = true },
                                 contentPadding = PaddingValues(horizontal = 6.dp)
                             ) {
-                                Text("[Lock]", style = MaterialTheme.typography.titleMedium)
+                                Text("馃敀", style = MaterialTheme.typography.titleMedium)
                             }
                         }
 
@@ -6304,7 +6304,7 @@ private fun PulseChatMainHost(
                             contentPadding = PaddingValues(horizontal = 6.dp)
                         ) {
                             Text(
-                                text = if (isDarkMode) "Light" else "Dark",
+                                text = if (isDarkMode) "鈽€" else "馃寵",
                                 style = MaterialTheme.typography.titleMedium
                             )
                         }
@@ -6375,7 +6375,7 @@ private fun PulseChatMainHost(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "[Alert] ${activeBanner.title}",
+                                    text = "馃敂 ${activeBanner.title}",
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.primary,
@@ -6392,7 +6392,7 @@ private fun PulseChatMainHost(
                                 onClick = { inAppBanner = null },
                                 contentPadding = PaddingValues(horizontal = 6.dp)
                             ) {
-                                Text("x", style = MaterialTheme.typography.labelMedium)
+                                Text("鉁�", style = MaterialTheme.typography.labelMedium)
                             }
                         }
                     }
@@ -6507,7 +6507,7 @@ private fun PulseChatMainHost(
                                         db.collection("rooms").document(currentRoomKey)
                                             .set(
                                                 mapOf(
-                                                    "pinnedText" to targetPin.text.ifBlank { "[Photo] Photo" },
+                                                    "pinnedText" to targetPin.text.ifBlank { "馃摲 Photo" },
                                                     "pinnedSender" to targetPin.senderName
                                                 ),
                                                 SetOptions.merge()
@@ -6549,7 +6549,7 @@ private fun PulseChatMainHost(
                                     val nowMs = System.currentTimeMillis()
                                     val prevMeta = roomMetaMap[currentRoomKey] ?: RoomSummaryMeta()
                                     roomMetaMap[currentRoomKey] = prevMeta.copy(
-                                        lastText = captionText.ifBlank { "[Photo] Photo" },
+                                        lastText = captionText.ifBlank { "馃摲 Photo" },
                                         lastTime = formatTimestampTime(Timestamp.now()),
                                         lastActivityMillis = nowMs
                                     )
@@ -6580,9 +6580,9 @@ private fun PulseChatMainHost(
                                     senderId = currentUserId,
                                     senderName = activeSenderName,
                                     text = if (isFileSaverRoomId(destinationRoomId)) {
-                                        sourceMsg.text.ifBlank { "[Photo] Photo" }
+                                        sourceMsg.text.ifBlank { "馃摲 Photo" }
                                     } else {
-                                        "Forwarded (${sourceMsg.senderName}): ${sourceMsg.text.ifBlank { "[Photo] Photo" }}"
+                                        "Forwarded (${sourceMsg.senderName}): ${sourceMsg.text.ifBlank { "馃摲 Photo" }}"
                                     },
                                     imageBase64 = imageByMessageId[sourceMsg.id]
                                 )
@@ -7465,7 +7465,7 @@ private fun PulseChatMainHost(
                                     onValueChange = { searchQuery = it },
                                     placeholder = {
                                         Text(
-                                            text = "[Search] Search @username, group, channel or code..",
+                                            text = "馃攳 Search @username, group, channel or code..",
                                             style = MaterialTheme.typography.bodyMedium,
                                             maxLines = 1
                                         )
@@ -7572,10 +7572,10 @@ private fun PulseChatMainHost(
                                     else -> "Group - ${meta?.memberCount ?: 1} members"
                                 }
                                 val badgeIcon = when {
-                                    isSaver -> "[Saved]"
-                                    isDirect -> "[Chat]"
-                                    meta?.roomKind == ChatRoomKind.CHANNEL -> "[Channel]"
-                                    else -> "[Group]"
+                                    isSaver -> "馃捑"
+                                    isDirect -> "馃挰"
+                                    meta?.roomKind == ChatRoomKind.CHANNEL -> "馃摙"
+                                    else -> "馃懃"
                                 }
                                 var cardMenuExpanded by remember(roomId) { mutableStateOf(false) }
 
@@ -7654,7 +7654,7 @@ private fun PulseChatMainHost(
                                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                                     if (isPinned) {
                                                         Text(
-                                                            text = "[Pin] ",
+                                                            text = "馃搶 ",
                                                             style = MaterialTheme.typography.labelMedium,
                                                             color = MaterialTheme.colorScheme.primary
                                                         )
@@ -7668,7 +7668,7 @@ private fun PulseChatMainHost(
                                                     if (isMuted && !isSaver) {
                                                         Spacer(modifier = Modifier.width(6.dp))
                                                         Text(
-                                                            text = "[Muted]",
+                                                            text = "馃攪",
                                                             style = MaterialTheme.typography.labelMedium
                                                         )
                                                     }
@@ -7696,14 +7696,14 @@ private fun PulseChatMainHost(
                                                     onClick = { cardMenuExpanded = true },
                                                     contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
                                                 ) {
-                                                    Text("...", style = MaterialTheme.typography.titleMedium)
+                                                    Text("鈰�", style = MaterialTheme.typography.titleMedium)
                                                 }
                                                 DropdownMenu(
                                                     expanded = cardMenuExpanded,
                                                     onDismissRequest = { cardMenuExpanded = false }
                                                 ) {
                                                     DropdownMenuItem(
-                                                        text = { Text(if (isPinned) "[Pin] Unpin Chat" else "[Pin] Pin Chat") },
+                                                        text = { Text(if (isPinned) "馃搶 Unpin Chat" else "馃搶 Pin Chat") },
                                                         onClick = {
                                                             cardMenuExpanded = false
                                                             togglePinRoom(roomId)
@@ -7711,7 +7711,7 @@ private fun PulseChatMainHost(
                                                     )
                                                     if (!isSaver) {
                                                         DropdownMenuItem(
-                                                            text = { Text(if (isMuted) "[Alert] Unmute" else "[Muted] Mute") },
+                                                            text = { Text(if (isMuted) "馃敂 Unmute" else "馃攪 Mute") },
                                                             onClick = {
                                                                 cardMenuExpanded = false
                                                                 toggleMuteRoom(roomId)
@@ -7719,7 +7719,7 @@ private fun PulseChatMainHost(
                                                         )
                                                     }
                                                     DropdownMenuItem(
-                                                        text = { Text("[Clear] Clear History") },
+                                                        text = { Text("馃Ч Clear History") },
                                                         onClick = {
                                                             cardMenuExpanded = false
                                                             clearRoomHistory(roomId)
@@ -7729,7 +7729,7 @@ private fun PulseChatMainHost(
                                                         DropdownMenuItem(
                                                             text = {
                                                                 Text(
-                                                                    text = "[Block] Block User (Keep History)",
+                                                                    text = "馃毇 Block User (Keep History)",
                                                                     color = MaterialTheme.colorScheme.error
                                                                 )
                                                             },
@@ -7748,7 +7748,7 @@ private fun PulseChatMainHost(
                                                         DropdownMenuItem(
                                                             text = {
                                                                 Text(
-                                                                    text = "[Delete] Delete Chat",
+                                                                    text = "馃棏 Delete Chat",
                                                                     color = MaterialTheme.colorScheme.error
                                                                 )
                                                             },
