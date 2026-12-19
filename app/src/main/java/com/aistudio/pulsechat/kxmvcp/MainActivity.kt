@@ -73,8 +73,10 @@ import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CallEnd
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Lock
@@ -198,8 +200,11 @@ data class ChatRoom(
     val members: List<String> = emptyList(),
     val inviteCode: String = "",
     val lastMessageText: String = "",
+    val lastMessageSenderId: String = "",
     val lastMessageSenderName: String = "",
     val lastMessageAtMs: Long = 0L,
+    val lastMessageReadBy: List<String> = emptyList(),
+    val lastMessageDeliveredTo: List<String> = emptyList(),
     val unreadCount: Int = 0,
     val isPinned: Boolean = false,
     val isMuted: Boolean = false,
@@ -452,6 +457,8 @@ fun parseChatRoom(doc: DocumentSnapshot, currentUid: String): ChatRoom {
     val adminsRaw = doc.get("admins") as? List<*> ?: emptyList<Any>()
     val modsRaw = doc.get("moderators") as? List<*> ?: emptyList<Any>()
     val membersRaw = doc.get("members") as? List<*> ?: emptyList<Any>()
+    val readRaw = doc.get("lastMessageReadBy") as? List<*> ?: emptyList<Any>()
+    val delivRaw = doc.get("lastMessageDeliveredTo") as? List<*> ?: emptyList<Any>()
     val type = doc.getString("type") ?: "group"
     val members = membersRaw.mapNotNull { it as? String }
     val otherUid = if (type == "direct") members.firstOrNull { it != currentUid } ?: "" else ""
@@ -467,8 +474,11 @@ fun parseChatRoom(doc: DocumentSnapshot, currentUid: String): ChatRoom {
         members = members,
         inviteCode = doc.getString("inviteCode") ?: "",
         lastMessageText = doc.getString("lastMessageText") ?: "",
+        lastMessageSenderId = doc.getString("lastMessageSenderId") ?: "",
         lastMessageSenderName = doc.getString("lastMessageSenderName") ?: "",
         lastMessageAtMs = doc.getLong("lastMessageAtMs") ?: 0L,
+        lastMessageReadBy = readRaw.mapNotNull { it as? String },
+        lastMessageDeliveredTo = delivRaw.mapNotNull { it as? String },
         unreadCount = (doc.getLong("unreadCount") ?: 0L).toInt(),
         isPinned = doc.getBoolean("isPinned") ?: false,
         isMuted = doc.getBoolean("isMuted") ?: false,
@@ -574,19 +584,37 @@ fun deduplicateRoomList(rooms: List<ChatRoom>, currentUid: String): List<ChatRoo
     )
 }
 
+// Receipt state helper for outgoing messages (1 check vs 2 checks)
+// 0 = sent (1 gray check), 1 = delivered (2 gray checks), 2 = seen/read (2 colored checks)
+fun computeReceiptTier(
+    senderId: String,
+    members: List<String>,
+    deliveredTo: List<String>,
+    readBy: List<String>
+): Int {
+    val peers = members.filter { it.isNotBlank() && it != senderId }
+    if (peers.isEmpty()) return 2
+    val seenByPeer = peers.any { readBy.contains(it) }
+    if (seenByPeer) return 2
+    val deliveredToPeer = peers.any { deliveredTo.contains(it) }
+    if (deliveredToPeer) return 1
+    return 0
+}
+
 // ============================================================================
-// Audio & Call Signaling Manager
+// Audio & Call Signaling Manager (Crash-Safe)
 // ============================================================================
 
 class PulseRtcCallManager(private val context: Context) {
     private var toneGenerator: ToneGenerator? = null
     private var ringTrack: AudioTrack? = null
+    @Volatile
     private var isLoopPlaying = false
     private val mainHandler = Handler(Looper.getMainLooper())
 
     fun setSpeakerEnabled(enabled: Boolean) {
         try {
-            val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 audioManager.clearCommunicationDevice()
                 if (enabled) {
@@ -594,11 +622,6 @@ class PulseRtcCallManager(private val context: Context) {
                         it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
                     }
                     if (speaker != null) audioManager.setCommunicationDevice(speaker)
-                } else {
-                    val earpiece = audioManager.availableCommunicationDevices.firstOrNull {
-                        it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
-                    }
-                    if (earpiece != null) audioManager.setCommunicationDevice(earpiece)
                 }
             } else {
                 @Suppress("DEPRECATION")
@@ -612,7 +635,7 @@ class PulseRtcCallManager(private val context: Context) {
 
     fun setMicMuted(muted: Boolean) {
         try {
-            val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
             audioManager.isMicrophoneMute = muted
         } catch (_: Exception) {
         }
@@ -622,7 +645,7 @@ class PulseRtcCallManager(private val context: Context) {
         try {
             toneGenerator?.release()
             toneGenerator = null
-            val tg = ToneGenerator(AudioManager.STREAM_VOICE_CALL, 75)
+            val tg = ToneGenerator(AudioManager.STREAM_VOICE_CALL, 60)
             toneGenerator = tg
             tg.startTone(toneType, durationMs.toInt())
             mainHandler.postDelayed({
@@ -648,7 +671,11 @@ class PulseRtcCallManager(private val context: Context) {
                     sampleRate,
                     AudioFormat.CHANNEL_OUT_MONO,
                     AudioFormat.ENCODING_PCM_16BIT
-                ).coerceAtLeast(sampleRate)
+                )
+                if (minBuf <= 0) {
+                    isLoopPlaying = false
+                    return@Thread
+                }
 
                 val attrs = AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
@@ -664,13 +691,13 @@ class PulseRtcCallManager(private val context: Context) {
                 val track = AudioTrack.Builder()
                     .setAudioAttributes(attrs)
                     .setAudioFormat(format)
-                    .setBufferSizeInBytes(minBuf)
+                    .setBufferSizeInBytes(minBuf.coerceAtLeast(sampleRate))
                     .setTransferMode(AudioTrack.MODE_STREAM)
                     .build()
                 ringTrack = track
                 track.play()
 
-                val toneSamples = sampleRate * 1
+                val toneSamples = sampleRate
                 val silenceSamples = sampleRate * 2
                 val tonePcm = ShortArray(toneSamples) { i ->
                     val env = when {
@@ -678,7 +705,7 @@ class PulseRtcCallManager(private val context: Context) {
                         i > toneSamples - 160 -> (toneSamples - i) / 160.0
                         else -> 1.0
                     }
-                    (sin(2.0 * PI * freq * i / sampleRate) * env * 9000.0).toInt().toShort()
+                    (sin(2.0 * PI * freq * i / sampleRate) * env * 7000.0).toInt().toShort()
                 }
                 val silencePcm = ShortArray(silenceSamples)
 
@@ -689,7 +716,14 @@ class PulseRtcCallManager(private val context: Context) {
                 }
             } catch (_: Exception) {
             } finally {
-                stopRingbackLoop()
+                isLoopPlaying = false
+                try {
+                    ringTrack?.pause()
+                    ringTrack?.flush()
+                    ringTrack?.release()
+                } catch (_: Exception) {
+                }
+                ringTrack = null
             }
         }.start()
     }
@@ -714,8 +748,11 @@ class PulseRtcCallManager(private val context: Context) {
         } catch (_: Exception) {
         }
         toneGenerator = null
-        setMicMuted(false)
-        setSpeakerEnabled(false)
+        try {
+            setMicMuted(false)
+            setSpeakerEnabled(false)
+        } catch (_: Exception) {
+        }
     }
 }
 
@@ -725,39 +762,69 @@ class PulseRtcCallManager(private val context: Context) {
 
 class MainActivity : ComponentActivity() {
 
-    private val auth: FirebaseAuth by lazy { FirebaseAuth.getInstance() }
-    private val firestore: FirebaseFirestore by lazy { FirebaseFirestore.getInstance() }
+    private var auth: FirebaseAuth? = null
+    private var firestore: FirebaseFirestore? = null
     private var callManager: PulseRtcCallManager? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (FirebaseApp.getApps(this).isEmpty()) {
-            FirebaseApp.initializeApp(this)
+        try {
+            if (FirebaseApp.getApps(this).isEmpty()) {
+                FirebaseApp.initializeApp(this)
+            }
+            auth = FirebaseAuth.getInstance()
+            firestore = FirebaseFirestore.getInstance()
+        } catch (_: Exception) {
         }
         callManager = PulseRtcCallManager(applicationContext)
 
         setContent {
             MaterialTheme(colorScheme = PulseDarkColorScheme) {
-                PulseChatRootApp(
-                    auth = auth,
-                    firestore = firestore,
-                    callManager = callManager!!,
-                    onSetKeepScreenOn = { keepOn ->
-                        runOnUiThread {
-                            if (keepOn) {
-                                window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                            } else {
-                                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                val activeAuth = auth
+                val activeDb = firestore
+                val activeCallMgr = callManager
+                if (activeAuth == null || activeDb == null || activeCallMgr == null) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(MaterialTheme.colorScheme.background),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "Firebase configuration missing. Check google-services.json.",
+                            color = MaterialTheme.colorScheme.error,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(24.dp)
+                        )
+                    }
+                } else {
+                    PulseChatRootApp(
+                        auth = activeAuth,
+                        firestore = activeDb,
+                        callManager = activeCallMgr,
+                        onSetKeepScreenOn = { keepOn ->
+                            runOnUiThread {
+                                try {
+                                    if (keepOn) {
+                                        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                                    } else {
+                                        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                                    }
+                                } catch (_: Exception) {
+                                }
                             }
                         }
-                    }
-                )
+                    )
+                }
             }
         }
     }
 
     override fun onDestroy() {
-        callManager?.releaseAll()
+        try {
+            callManager?.releaseAll()
+        } catch (_: Exception) {
+        }
         callManager = null
         super.onDestroy()
     }
@@ -851,12 +918,13 @@ fun PulseChatRootApp(
                     )
                 ).await()
             } else {
-                userRef.update(
+                userRef.set(
                     mapOf(
                         "online" to true,
                         "lastSeenMs" to System.currentTimeMillis(),
                         "email" to email
-                    )
+                    ),
+                    SetOptions.merge()
                 ).await()
             }
 
@@ -877,8 +945,11 @@ fun PulseChatRootApp(
                         "members" to listOf(uid),
                         "inviteCode" to "",
                         "lastMessageText" to "",
+                        "lastMessageSenderId" to uid,
                         "lastMessageSenderName" to "",
                         "lastMessageAtMs" to System.currentTimeMillis(),
+                        "lastMessageReadBy" to listOf(uid),
+                        "lastMessageDeliveredTo" to listOf(uid),
                         "unreadCount" to 0,
                         "isPinned" to true,
                         "isMuted" to false
@@ -936,27 +1007,27 @@ fun PulseChatRootApp(
         if (uid.isNullOrBlank()) {
             onDispose {}
         } else {
-            val now = System.currentTimeMillis()
             val reg: ListenerRegistration = firestore.collection("stories")
-                .whereGreaterThan("expiresAtMs", now)
+                .orderBy("createdAtMs", Query.Direction.DESCENDING)
+                .limit(50)
                 .addSnapshotListener { snap, _ ->
                     if (snap != null) {
                         val currentTime = System.currentTimeMillis()
                         stories = snap.documents.mapNotNull { doc ->
                             val item = parseStoryItem(doc)
-                            if (item.expiresAtMs <= currentTime) return@mapNotNull null
+                            if (item.expiresAtMs > 0L && item.expiresAtMs <= currentTime) return@mapNotNull null
                             if (item.ownerId != uid && isUserInBlockedSet(item.ownerId, userProfile.blockedUsers)) {
                                 return@mapNotNull null
                             }
                             item
-                        }.sortedByDescending { it.createdAtMs }
+                        }
                     }
                 }
             onDispose { reg.remove() }
         }
     }
 
-    DisposableEffect(currentUser?.uid) {
+    DisposableEffect(currentUser?.uid, userProfile.blockedUsers) {
         val uid = currentUser?.uid
         if (uid.isNullOrBlank()) {
             onDispose {}
@@ -1002,13 +1073,13 @@ fun PulseChatRootApp(
                         "connected" -> callManager.stopRingbackLoop()
                         "ended", "declined", "missed" -> {
                             callManager.stopRingbackLoop()
-                            callManager.playCallTone(ToneGenerator.TONE_PROP_BEEP, 300L)
+                            callManager.playCallTone(ToneGenerator.TONE_PROP_BEEP, 250L)
                             Handler(Looper.getMainLooper()).postDelayed({
                                 if (activeCall?.callId == callId) {
                                     activeCall = null
                                     callElapsedSec = 0
                                 }
-                            }, 900L)
+                            }, 800L)
                         }
                     }
                 }
@@ -1041,8 +1112,10 @@ fun PulseChatRootApp(
             if (!uid.isNullOrBlank()) {
                 try {
                     firestore.collection("users").document(uid)
-                        .update(mapOf("online" to false, "lastSeenMs" to System.currentTimeMillis()))
-                        .await()
+                        .set(
+                            mapOf("online" to false, "lastSeenMs" to System.currentTimeMillis()),
+                            SetOptions.merge()
+                        ).await()
                 } catch (_: Exception) {
                 }
             }
@@ -1179,7 +1252,7 @@ fun PulseChatRootApp(
                         activeStory = story
                         if (!story.viewedBy.contains(uid)) {
                             firestore.collection("stories").document(story.id)
-                                .update("viewedBy", FieldValue.arrayUnion(uid))
+                                .set(mapOf("viewedBy" to FieldValue.arrayUnion(uid)), SetOptions.merge())
                         }
                     },
                     onShowCreateStory = { showCreateStoryDialog = true },
@@ -1200,11 +1273,12 @@ fun PulseChatRootApp(
                 onAccept = {
                     scope.launch {
                         try {
-                            firestore.collection("calls").document(inc.callId).update(
+                            firestore.collection("calls").document(inc.callId).set(
                                 mapOf(
                                     "status" to "connected",
                                     "connectedAtMs" to System.currentTimeMillis()
-                                )
+                                ),
+                                SetOptions.merge()
                             ).await()
                             incomingCall = null
                             activeCall = inc.copy(status = "connected", connectedAtMs = System.currentTimeMillis())
@@ -1215,11 +1289,12 @@ fun PulseChatRootApp(
                 onDecline = {
                     scope.launch {
                         try {
-                            firestore.collection("calls").document(inc.callId).update(
+                            firestore.collection("calls").document(inc.callId).set(
                                 mapOf(
                                     "status" to "declined",
                                     "endedAtMs" to System.currentTimeMillis()
-                                )
+                                ),
+                                SetOptions.merge()
                             ).await()
                         } catch (_: Exception) {
                         }
@@ -1236,19 +1311,22 @@ fun PulseChatRootApp(
                 currentUid = currentUser!!.uid,
                 elapsedSec = callElapsedSec,
                 onToggleMute = {
-                    firestore.collection("calls").document(curCall.callId).update("muted", !curCall.muted)
+                    firestore.collection("calls").document(curCall.callId)
+                        .set(mapOf("muted" to !curCall.muted), SetOptions.merge())
                 },
                 onToggleSpeaker = {
-                    firestore.collection("calls").document(curCall.callId).update("speakerOn", !curCall.speakerOn)
+                    firestore.collection("calls").document(curCall.callId)
+                        .set(mapOf("speakerOn" to !curCall.speakerOn), SetOptions.merge())
                 },
                 onEndCall = {
                     scope.launch {
                         try {
-                            firestore.collection("calls").document(curCall.callId).update(
+                            firestore.collection("calls").document(curCall.callId).set(
                                 mapOf(
                                     "status" to "ended",
                                     "endedAtMs" to System.currentTimeMillis()
-                                )
+                                ),
+                                SetOptions.merge()
                             ).await()
                         } catch (_: Exception) {
                         }
@@ -1602,7 +1680,7 @@ fun AuthScreen(
 }
 
 // ============================================================================
-// Home Rooms & Stories Screen
+// Home Rooms & Stories Screen (Seen / Unseen indicators in chat list)
 // ============================================================================
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -1852,7 +1930,7 @@ fun HomeRoomsScreen(
                                 scope.launch {
                                     try {
                                         firestore.collection("rooms").document(room.id)
-                                            .update("isPinned", !room.isPinned).await()
+                                            .set(mapOf("isPinned" to !room.isPinned), SetOptions.merge()).await()
                                     } catch (e: Exception) {
                                         Toast.makeText(context, e.message ?: "Failed", Toast.LENGTH_SHORT).show()
                                     }
@@ -1862,7 +1940,7 @@ fun HomeRoomsScreen(
                                 scope.launch {
                                     try {
                                         firestore.collection("rooms").document(room.id)
-                                            .update("isMuted", !room.isMuted).await()
+                                            .set(mapOf("isMuted" to !room.isMuted), SetOptions.merge()).await()
                                     } catch (e: Exception) {
                                         Toast.makeText(context, e.message ?: "Failed", Toast.LENGTH_SHORT).show()
                                     }
@@ -2042,6 +2120,24 @@ private fun RoomListItemRow(
     val titleText = if (isSaved) "Saved Messages" else room.title.ifBlank { room.otherUsername.ifBlank { "Chat" } }
     val avatarB64 = if (room.type == "direct") room.otherAvatarBase64 else room.avatarBase64
 
+    val lastMsgFromMe = !isSaved && room.lastMessageText.isNotBlank() && room.lastMessageSenderId == currentUid
+    val lastMsgFromPeer = !isSaved && room.lastMessageText.isNotBlank() && room.lastMessageSenderId.isNotBlank() && room.lastMessageSenderId != currentUid
+    val isUnseenIncoming = lastMsgFromPeer && (room.unreadCount > 0 || !room.lastMessageReadBy.contains(currentUid))
+
+    val receiptTier = remember(
+        room.lastMessageSenderId,
+        room.members,
+        room.lastMessageDeliveredTo,
+        room.lastMessageReadBy
+    ) {
+        computeReceiptTier(
+            senderId = room.lastMessageSenderId,
+            members = room.members,
+            deliveredTo = room.lastMessageDeliveredTo,
+            readBy = room.lastMessageReadBy
+        )
+    }
+
     Box {
         Row(
             modifier = Modifier
@@ -2062,7 +2158,7 @@ private fun RoomListItemRow(
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                     Text(
                         text = titleText,
-                        fontWeight = FontWeight.SemiBold,
+                        fontWeight = if (isUnseenIncoming) FontWeight.ExtraBold else FontWeight.SemiBold,
                         fontSize = 15.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -2088,14 +2184,19 @@ private fun RoomListItemRow(
                     Text(
                         text = formatTimestampShort(room.lastMessageAtMs),
                         fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        fontWeight = if (isUnseenIncoming) FontWeight.Bold else FontWeight.Normal,
+                        color = if (isUnseenIncoming) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
                 Spacer(modifier = Modifier.height(3.dp))
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    if (lastMsgFromMe) {
+                        ReceiptCheckIcon(tier = receiptTier)
+                        Spacer(modifier = Modifier.width(4.dp))
+                    }
                     val subtitle = when {
                         room.lastMessageText.isNotBlank() -> {
-                            if (room.type != "direct" && !isSaved && room.lastMessageSenderName.isNotBlank()) {
+                            if (room.type != "direct" && !isSaved && room.lastMessageSenderName.isNotBlank() && !lastMsgFromMe) {
                                 "${room.lastMessageSenderName}: ${room.lastMessageText}"
                             } else {
                                 room.lastMessageText
@@ -2108,7 +2209,8 @@ private fun RoomListItemRow(
                     Text(
                         text = subtitle,
                         fontSize = 13.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontWeight = if (isUnseenIncoming) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (isUnseenIncoming) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
@@ -2122,7 +2224,8 @@ private fun RoomListItemRow(
                             modifier = Modifier.size(14.dp)
                         )
                     }
-                    if (room.unreadCount > 0) {
+                    if (isUnseenIncoming) {
+                        val badgeText = if (room.unreadCount > 0) room.unreadCount.toString() else "1"
                         Spacer(modifier = Modifier.width(6.dp))
                         Box(
                             modifier = Modifier
@@ -2132,7 +2235,7 @@ private fun RoomListItemRow(
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                text = room.unreadCount.toString(),
+                                text = badgeText,
                                 color = MaterialTheme.colorScheme.onPrimary,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold
@@ -2160,6 +2263,29 @@ private fun RoomListItemRow(
             )
         }
     }
+}
+
+@Composable
+fun ReceiptCheckIcon(tier: Int, modifier: Modifier = Modifier) {
+    // tier 0: 1 gray check (sent)
+    // tier 1: 2 gray checks (delivered)
+    // tier 2: 2 cyan/teal checks (seen/read)
+    val iconVector = if (tier == 0) Icons.Filled.Check else Icons.Filled.DoneAll
+    val tint = when (tier) {
+        2 -> Color(0xFF38BDF8)
+        1 -> MaterialTheme.colorScheme.onSurfaceVariant
+        else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
+    }
+    Icon(
+        imageVector = iconVector,
+        contentDescription = when (tier) {
+            2 -> "Seen"
+            1 -> "Delivered"
+            else -> "Sent"
+        },
+        tint = tint,
+        modifier = modifier.size(15.dp)
+    )
 }
 
 @Composable
@@ -2221,7 +2347,7 @@ fun AvatarBadge(
 }
 
 // ============================================================================
-// Chat Room Screen
+// Chat Room Screen (1 check vs 2 checks + automatic read receipts)
 // ============================================================================
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -2278,11 +2404,34 @@ fun ChatRoomScreen(
         onDispose { reg.remove() }
     }
 
-    LaunchedEffect(room.id) {
-        if (room.unreadCount > 0) {
-            try {
-                firestore.collection("rooms").document(room.id).update("unreadCount", 0).await()
-            } catch (_: Exception) {
+    // Mark unread incoming messages as delivered + read when viewing the room
+    LaunchedEffect(room.id, messages) {
+        if (messages.isEmpty()) return@LaunchedEffect
+        val unreadIncoming = messages.filter { msg ->
+            msg.senderId != uid && (!msg.readBy.contains(uid) || !msg.deliveredTo.contains(uid))
+        }
+        if (unreadIncoming.isNotEmpty() || room.unreadCount > 0) {
+            scope.launch {
+                try {
+                    val roomRef = firestore.collection("rooms").document(room.id)
+                    for (msg in unreadIncoming.takeLast(30)) {
+                        roomRef.collection("messages").document(msg.id).set(
+                            mapOf(
+                                "deliveredTo" to FieldValue.arrayUnion(uid),
+                                "readBy" to FieldValue.arrayUnion(uid)
+                            ),
+                            SetOptions.merge()
+                        )
+                    }
+                    val lastMsg = messages.lastOrNull()
+                    val roomUpdate = mutableMapOf<String, Any>("unreadCount" to 0)
+                    if (lastMsg != null && lastMsg.senderId != uid) {
+                        roomUpdate["lastMessageReadBy"] = FieldValue.arrayUnion(uid)
+                        roomUpdate["lastMessageDeliveredTo"] = FieldValue.arrayUnion(uid)
+                    }
+                    roomRef.set(roomUpdate, SetOptions.merge())
+                } catch (_: Exception) {
+                }
             }
         }
     }
@@ -2763,7 +2912,7 @@ fun ChatRoomScreen(
                                                 try {
                                                     firestore.collection("rooms").document(room.id)
                                                         .collection("messages").document(ed.id)
-                                                        .update(mapOf("text" to txt, "edited" to true)).await()
+                                                        .set(mapOf("text" to txt, "edited" to true), SetOptions.merge()).await()
                                                     editingMessage = null
                                                     draftText = ""
                                                 } catch (e: Exception) {
@@ -2836,10 +2985,21 @@ fun ChatRoomScreen(
         ) {
             items(items = messages, key = { it.id }) { msg ->
                 val isMine = msg.senderId == uid
+                val receiptTier = if (isMine && !isSaved) {
+                    computeReceiptTier(
+                        senderId = msg.senderId,
+                        members = room.members,
+                        deliveredTo = msg.deliveredTo,
+                        readBy = msg.readBy
+                    )
+                } else {
+                    -1
+                }
                 MessageBubbleCard(
                     message = msg,
                     isMine = isMine,
                     showSenderName = !isMine && !isSaved && room.type != "direct",
+                    receiptTier = receiptTier,
                     isPlayingAudio = playingMessageId == msg.id,
                     onToggleAudio = { togglePlayAudio(msg) },
                     onOpenPhoto = { b64 -> onOpenPhoto(b64) },
@@ -2962,12 +3122,13 @@ fun ChatRoomScreen(
                                 try {
                                     firestore.collection("rooms").document(room.id)
                                         .collection("messages").document(actionMsg.id)
-                                        .update(
+                                        .set(
                                             mapOf(
                                                 "deleted" to true,
                                                 "text" to "Message deleted",
                                                 "mediaBase64" to ""
-                                            )
+                                            ),
+                                            SetOptions.merge()
                                         ).await()
                                 } catch (_: Exception) {
                                 }
@@ -3034,8 +3195,11 @@ private suspend fun sendStructuredMessage(
     roomRef.set(
         mapOf(
             "lastMessageText" to previewText,
+            "lastMessageSenderId" to senderProfile.uid,
             "lastMessageSenderName" to senderDisplay,
-            "lastMessageAtMs" to now
+            "lastMessageAtMs" to now,
+            "lastMessageDeliveredTo" to listOf(senderProfile.uid),
+            "lastMessageReadBy" to listOf(senderProfile.uid)
         ),
         SetOptions.merge()
     ).await()
@@ -3046,6 +3210,7 @@ private fun MessageBubbleCard(
     message: ChatMessage,
     isMine: Boolean,
     showSenderName: Boolean,
+    receiptTier: Int,
     isPlayingAudio: Boolean,
     onToggleAudio: () -> Unit,
     onOpenPhoto: (String) -> Unit,
@@ -3250,6 +3415,10 @@ private fun MessageBubbleCard(
                         fontSize = 10.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    if (isMine && receiptTier >= 0) {
+                        Spacer(modifier = Modifier.width(4.dp))
+                        ReceiptCheckIcon(tier = receiptTier)
+                    }
                 }
             }
         }
@@ -3656,8 +3825,11 @@ fun CreateRoomDialog(
                                     "members" to listOf(currentUid),
                                     "inviteCode" to code,
                                     "lastMessageText" to "",
+                                    "lastMessageSenderId" to "",
                                     "lastMessageSenderName" to "",
                                     "lastMessageAtMs" to now,
+                                    "lastMessageReadBy" to emptyList<String>(),
+                                    "lastMessageDeliveredTo" to emptyList<String>(),
                                     "unreadCount" to 0,
                                     "isPinned" to false,
                                     "isMuted" to false
@@ -3836,8 +4008,11 @@ fun DirectChatSearchDialog(
                                                             "members" to listOf(currentProfile.uid, peer.uid),
                                                             "inviteCode" to "",
                                                             "lastMessageText" to "",
+                                                            "lastMessageSenderId" to "",
                                                             "lastMessageSenderName" to "",
                                                             "lastMessageAtMs" to System.currentTimeMillis(),
+                                                            "lastMessageReadBy" to emptyList<String>(),
+                                                            "lastMessageDeliveredTo" to emptyList<String>(),
                                                             "unreadCount" to 0,
                                                             "isPinned" to false,
                                                             "isMuted" to false,
@@ -4195,12 +4370,13 @@ fun ProfileAndAccountSettingsDialog(
                                     isSavingProfile = true
                                     try {
                                         firestore.collection("users").document(currentUser.uid)
-                                            .update(
+                                            .set(
                                                 mapOf(
                                                     "displayName" to displayName.trim(),
                                                     "bio" to bio.trim(),
                                                     "avatarBase64" to avatarBase64
-                                                )
+                                                ),
+                                                SetOptions.merge()
                                             ).await()
                                         Toast.makeText(context, "Profile updated", Toast.LENGTH_SHORT).show()
                                     } catch (e: Exception) {
@@ -4265,7 +4441,7 @@ fun ProfileAndAccountSettingsDialog(
                                         reauthenticateUser(currentPassForEmail)
                                         currentUser.verifyBeforeUpdateEmail(targetEmail).await()
                                         firestore.collection("users").document(currentUser.uid)
-                                            .update("email", targetEmail).await()
+                                            .set(mapOf("email" to targetEmail), SetOptions.merge()).await()
                                         currentPassForEmail = ""
                                         emailStatusMessage = "Verification sent to $targetEmail. Confirm via your inbox to complete the change."
                                     } catch (e: Exception) {
