@@ -1,5 +1,7 @@
 package com.aistudio.pulsechat.kxmvcp
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.BitmapFactory
 import android.media.AudioManager
@@ -14,6 +16,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -37,6 +40,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -45,13 +49,18 @@ import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Forward
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PhotoCamera
+import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
@@ -110,7 +119,12 @@ private data class LiveChatBubble(
     val text: String,
     val imageBase64: String,
     val seenBy: List<String>,
-    val timeLabel: String
+    val timeLabel: String,
+    val reactions: Map<String, List<String>> = emptyMap(),
+    val replyToText: String = "",
+    val replyToSender: String = "",
+    val edited: Boolean = false,
+    val pinned: Boolean = false
 )
 
 private data class RoomReceiptInfo(
@@ -118,6 +132,8 @@ private data class RoomReceiptInfo(
     val lastSenderId: String = "",
     val lastSeenBy: List<String> = emptyList()
 )
+
+private val QUICK_REACTIONS = listOf("❤️", "😂", "👍", "🔥", "😮", "😢")
 
 internal fun formatMessageTimestamp(timestampMillis: Long): String {
     if (timestampMillis <= 0L) return ""
@@ -564,6 +580,174 @@ private fun TelegramStyleProfileModal(
 }
 
 @Composable
+private fun MessageActionSheetDialog(
+    bubble: LiveChatBubble,
+    isMine: Boolean,
+    onReact: (String) -> Unit,
+    onReply: () -> Unit,
+    onCopy: () -> Unit,
+    onForward: () -> Unit,
+    onPin: () -> Unit,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 6.dp,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(14.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceEvenly
+                ) {
+                    QUICK_REACTIONS.forEach { emoji ->
+                        val reactedByMe = bubble.reactions[emoji]?.isNotEmpty() == true
+                        Surface(
+                            shape = CircleShape,
+                            color = if (reactedByMe) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clickable {
+                                    onReact(emoji)
+                                    onDismiss()
+                                }
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(emoji, style = MaterialTheme.typography.titleMedium)
+                            }
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+                HorizontalDivider()
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onReply(); onDismiss() }
+                        .padding(horizontal = 10.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.AutoMirrored.Rounded.Reply, contentDescription = null)
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Text("Reply", style = MaterialTheme.typography.bodyLarge)
+                }
+
+                if (bubble.text.isNotBlank()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onCopy(); onDismiss() }
+                            .padding(horizontal = 10.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Rounded.ContentCopy, contentDescription = null)
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Text("Copy", style = MaterialTheme.typography.bodyLarge)
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onForward(); onDismiss() }
+                        .padding(horizontal = 10.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Rounded.Forward, contentDescription = null)
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Text("Forward", style = MaterialTheme.typography.bodyLarge)
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onPin(); onDismiss() }
+                        .padding(horizontal = 10.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Rounded.PushPin, contentDescription = null)
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Text(if (bubble.pinned) "Unpin" else "Pin", style = MaterialTheme.typography.bodyLarge)
+                }
+
+                if (isMine && bubble.text.isNotBlank()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onEdit(); onDismiss() }
+                            .padding(horizontal = 10.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Rounded.Edit, contentDescription = null)
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Text("Edit", style = MaterialTheme.typography.bodyLarge)
+                    }
+                }
+
+                if (isMine) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onDelete(); onDismiss() }
+                            .padding(horizontal = 10.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Rounded.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error)
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Text("Delete", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ForwardRoomPickerDialog(
+    rooms: List<Pair<String, String>>,
+    onSelectTargetRoom: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Forward to...") },
+        text = {
+            LazyColumn(modifier = Modifier.height(260.dp)) {
+                items(rooms, key = { it.first }) { (rId, title) ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                onSelectTargetRoom(rId)
+                                onDismiss()
+                            }
+                            .padding(vertical = 10.dp, horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.bodyLarge,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    HorizontalDivider()
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Close") }
+        }
+    )
+}
+
+@Composable
 private fun InternalChatRoomView(
     roomTitle: String,
     peerSubtitle: String,
@@ -571,13 +755,23 @@ private fun InternalChatRoomView(
     currentUserId: String,
     bubbles: List<LiveChatBubble>,
     composerText: String,
+    replyingTo: LiveChatBubble?,
+    editingBubble: LiveChatBubble?,
+    onCancelReplyOrEdit: () -> Unit,
     onBackClick: () -> Unit,
     onAudioCallClick: () -> Unit,
     onVideoCallClick: () -> Unit,
     onPickPhotoClick: () -> Unit,
     onPhotoClick: (String, String) -> Unit,
     onComposerTextChanged: (String) -> Unit,
-    onSendMessage: (String) -> Unit
+    onSendMessage: (String) -> Unit,
+    onToggleReaction: (LiveChatBubble, String) -> Unit,
+    onSelectReply: (LiveChatBubble) -> Unit,
+    onCopyText: (String) -> Unit,
+    onSelectForward: (LiveChatBubble) -> Unit,
+    onTogglePin: (LiveChatBubble) -> Unit,
+    onSelectEdit: (LiveChatBubble) -> Unit,
+    onDeleteMessage: (LiveChatBubble) -> Unit
 ) {
     val peerBitmap = remember(peerAvatarBase64) {
         if (peerAvatarBase64.isBlank()) null
@@ -588,6 +782,8 @@ private fun InternalChatRoomView(
         }.getOrNull()
     }
     val listState = rememberLazyListState()
+    var actionTarget by remember { mutableStateOf<LiveChatBubble?>(null) }
+    val pinnedBubble = remember(bubbles) { bubbles.lastOrNull { it.pinned } }
 
     LaunchedEffect(bubbles.size) {
         if (bubbles.isNotEmpty()) {
@@ -676,6 +872,43 @@ private fun InternalChatRoomView(
             }
         }
 
+        pinnedBubble?.let { pMsg ->
+            Surface(
+                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onTogglePin(pMsg) }
+                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.PushPin,
+                        contentDescription = "Pinned",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Pinned message",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = pMsg.text.ifBlank { "Photo" },
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+
         LazyColumn(
             state = listState,
             modifier = Modifier
@@ -695,10 +928,11 @@ private fun InternalChatRoomView(
                         BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
                     }.getOrNull()
                 }
+                val activeReactions = msg.reactions.filterValues { it.isNotEmpty() }
 
-                Row(
+                Column(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = if (isMine) Arrangement.End else Arrangement.Start
+                    horizontalAlignment = if (isMine) Alignment.End else Alignment.Start
                 ) {
                     Surface(
                         shape = RoundedCornerShape(
@@ -713,7 +947,12 @@ private fun InternalChatRoomView(
                             MaterialTheme.colorScheme.surfaceVariant
                         },
                         tonalElevation = 1.dp,
-                        modifier = Modifier.widthIn(max = 290.dp)
+                        modifier = Modifier
+                            .widthIn(max = 290.dp)
+                            .combinedClickable(
+                                onClick = { actionTarget = msg },
+                                onLongClick = { actionTarget = msg }
+                            )
                     ) {
                         Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
                             if (!isMine && msg.senderName.isNotBlank()) {
@@ -724,6 +963,33 @@ private fun InternalChatRoomView(
                                     color = MaterialTheme.colorScheme.primary
                                 )
                                 Spacer(modifier = Modifier.height(2.dp))
+                            }
+                            if (msg.replyToText.isNotBlank()) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.65f),
+                                    shape = RoundedCornerShape(8.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
+                                        if (msg.replyToSender.isNotBlank()) {
+                                            Text(
+                                                text = msg.replyToSender,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        Text(
+                                            text = msg.replyToText,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.height(4.dp))
                             }
                             if (photoBitmap != null) {
                                 Image(
@@ -757,6 +1023,21 @@ private fun InternalChatRoomView(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
+                                if (msg.pinned) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.PushPin,
+                                        contentDescription = "Pinned",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                }
+                                if (msg.edited) {
+                                    Text(
+                                        text = "edited",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                                 if (msg.timeLabel.isNotBlank()) {
                                     Text(
                                         text = msg.timeLabel,
@@ -774,6 +1055,57 @@ private fun InternalChatRoomView(
                                 }
                             }
                         }
+                    }
+
+                    if (activeReactions.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(3.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            activeReactions.forEach { (emoji, users) ->
+                                Surface(
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.surfaceVariant,
+                                    modifier = Modifier.clickable { onToggleReaction(msg, emoji) }
+                                ) {
+                                    Text(
+                                        text = if (users.size > 1) "$emoji ${users.size}" else emoji,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (replyingTo != null || editingBubble != null) {
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (editingBubble != null) "Editing message" else "Replying to ${replyingTo?.senderName.orEmpty().ifBlank { "Message" }}",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = (editingBubble?.text ?: replyingTo?.text).orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    IconButton(onClick = onCancelReplyOrEdit, modifier = Modifier.size(28.dp)) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Cancel")
                     }
                 }
             }
@@ -820,6 +1152,21 @@ private fun InternalChatRoomView(
                 }
             }
         }
+    }
+
+    actionTarget?.let { targetMsg ->
+        MessageActionSheetDialog(
+            bubble = targetMsg,
+            isMine = targetMsg.senderId == currentUserId,
+            onReact = { emoji -> onToggleReaction(targetMsg, emoji) },
+            onReply = { onSelectReply(targetMsg) },
+            onCopy = { onCopyText(targetMsg.text) },
+            onForward = { onSelectForward(targetMsg) },
+            onPin = { onTogglePin(targetMsg) },
+            onEdit = { onSelectEdit(targetMsg) },
+            onDelete = { onDeleteMessage(targetMsg) },
+            onDismiss = { actionTarget = null }
+        )
     }
 }
 
@@ -1002,8 +1349,9 @@ private fun PulseChatModularHost(
     val liveBubbles = remember(currentUserId, activeRoomId) { mutableStateListOf<LiveChatBubble>() }
     var draftText by remember(currentUserId) { mutableStateOf("") }
     var pendingPhotoBase64 by remember(currentUserId) { mutableStateOf("") }
-    var editingMessage by remember(currentUserId) { mutableStateOf<RoomMessage?>(null) }
-    var replyingToMessage by remember(currentUserId) { mutableStateOf<RoomMessage?>(null) }
+    var editingBubble by remember(currentUserId) { mutableStateOf<LiveChatBubble?>(null) }
+    var replyingToBubble by remember(currentUserId) { mutableStateOf<LiveChatBubble?>(null) }
+    var forwardingBubble by remember(currentUserId) { mutableStateOf<LiveChatBubble?>(null) }
 
     var searchQuery by remember(currentUserId) { mutableStateOf("") }
 
@@ -1080,15 +1428,22 @@ private fun PulseChatModularHost(
         val img: String = (overridePhotoBase64 ?: pendingPhotoBase64).trim()
         if (text.isEmpty() && img.isEmpty()) return
 
-        val editing = editingMessage
+        val editing = editingBubble
         if (editing != null) {
-            db.collection("rooms").document(rId).collection("messages").document(editing.id)
-                .set(mapOf("text" to text, "edited" to true), SetOptions.merge())
-            editingMessage = null
+            if (!editing.id.startsWith("local_")) {
+                db.collection("rooms").document(rId).collection("messages").document(editing.id)
+                    .set(mapOf("text" to text, "edited" to true), SetOptions.merge())
+            }
+            val idx = liveBubbles.indexOfFirst { it.id == editing.id }
+            if (idx >= 0) {
+                liveBubbles[idx] = liveBubbles[idx].copy(text = text, edited = true)
+            }
+            editingBubble = null
             draftText = ""
             return
         }
 
+        val replyRef = replyingToBubble
         val nowMillis = System.currentTimeMillis()
         liveBubbles.add(
             LiveChatBubble(
@@ -1098,7 +1453,9 @@ private fun PulseChatModularHost(
                 text = text,
                 imageBase64 = img,
                 seenBy = listOf(currentUserId),
-                timeLabel = formatMessageTimestamp(nowMillis)
+                timeLabel = formatMessageTimestamp(nowMillis),
+                replyToText = replyRef?.text.orEmpty(),
+                replyToSender = replyRef?.senderName.orEmpty()
             )
         )
         val previewLabel: String = when {
@@ -1108,7 +1465,7 @@ private fun PulseChatModularHost(
         }
         draftText = ""
         pendingPhotoBase64 = ""
-        replyingToMessage = null
+        replyingToBubble = null
 
         val payload = hashMapOf<String, Any>(
             "senderId" to currentUserId,
@@ -1118,14 +1475,87 @@ private fun PulseChatModularHost(
             "seenBy" to listOf(currentUserId),
             "reactions" to emptyMap<String, List<String>>(),
             "edited" to false,
-            "replyToMessageId" to (replyingToMessage?.id ?: ""),
-            "replyToSenderName" to (replyingToMessage?.senderName ?: ""),
-            "replyToText" to (replyingToMessage?.text ?: ""),
             "pinned" to false,
+            "replyToMessageId" to (replyRef?.id ?: ""),
+            "replyToSenderName" to (replyRef?.senderName ?: ""),
+            "replyToText" to (replyRef?.text ?: ""),
             "createdAt" to FieldValue.serverTimestamp()
         )
         db.collection("rooms").document(rId).collection("messages").add(payload)
         db.collection("rooms").document(rId).set(
+            mapOf(
+                "lastMessage" to previewLabel,
+                "lastSenderName" to currentUserName,
+                "lastSenderId" to currentUserId,
+                "updatedAt" to FieldValue.serverTimestamp()
+            ),
+            SetOptions.merge()
+        )
+    }
+
+    fun toggleMessageReaction(bubble: LiveChatBubble, emoji: String) {
+        val rId = activeRoomId ?: return
+        val currentMap = bubble.reactions.mapValues { it.value.toMutableList() }.toMutableMap()
+        val listForEmoji = currentMap[emoji] ?: mutableListOf()
+        if (listForEmoji.contains(currentUserId)) {
+            listForEmoji.remove(currentUserId)
+        } else {
+            listForEmoji.add(currentUserId)
+        }
+        if (listForEmoji.isEmpty()) currentMap.remove(emoji) else currentMap[emoji] = listForEmoji
+
+        val idx = liveBubbles.indexOfFirst { it.id == bubble.id }
+        if (idx >= 0) {
+            liveBubbles[idx] = liveBubbles[idx].copy(reactions = currentMap)
+        }
+        if (!bubble.id.startsWith("local_")) {
+            db.collection("rooms").document(rId).collection("messages").document(bubble.id)
+                .set(mapOf("reactions" to currentMap), SetOptions.merge())
+        }
+    }
+
+    fun toggleMessagePin(bubble: LiveChatBubble) {
+        val rId = activeRoomId ?: return
+        val nextPin = !bubble.pinned
+        for (i in liveBubbles.indices) {
+            val item = liveBubbles[i]
+            liveBubbles[i] = item.copy(pinned = if (item.id == bubble.id) nextPin else false)
+        }
+        if (!bubble.id.startsWith("local_")) {
+            db.collection("rooms").document(rId).collection("messages").document(bubble.id)
+                .set(mapOf("pinned" to nextPin), SetOptions.merge())
+        }
+    }
+
+    fun deleteSingleMessage(bubble: LiveChatBubble) {
+        val rId = activeRoomId ?: return
+        liveBubbles.removeAll { it.id == bubble.id }
+        if (!bubble.id.startsWith("local_")) {
+            db.collection("rooms").document(rId).collection("messages").document(bubble.id).delete()
+        }
+    }
+
+    fun forwardMessageToRoom(bubble: LiveChatBubble, targetRoomId: String) {
+        if (targetRoomId.isBlank() || currentUserId.isBlank()) return
+        val previewLabel = when {
+            bubble.text.isNotBlank() && bubble.imageBase64.isNotBlank() -> "${bubble.text} [Photo]"
+            bubble.imageBase64.isNotBlank() -> "Photo"
+            else -> bubble.text
+        }
+        val payload = hashMapOf<String, Any>(
+            "senderId" to currentUserId,
+            "senderName" to currentUserName,
+            "text" to bubble.text,
+            "imageBase64" to bubble.imageBase64,
+            "seenBy" to listOf(currentUserId),
+            "reactions" to emptyMap<String, List<String>>(),
+            "edited" to false,
+            "pinned" to false,
+            "forwardedFrom" to bubble.senderName,
+            "createdAt" to FieldValue.serverTimestamp()
+        )
+        db.collection("rooms").document(targetRoomId).collection("messages").add(payload)
+        db.collection("rooms").document(targetRoomId).set(
             mapOf(
                 "lastMessage" to previewLabel,
                 "lastSenderName" to currentUserName,
@@ -1348,6 +1778,12 @@ private fun PulseChatModularHost(
                         if (senderId.isNotBlank() && senderId != currentUserId && !seenList.contains(currentUserId)) {
                             d.reference.set(mapOf("seenBy" to FieldValue.arrayUnion(currentUserId)), SetOptions.merge())
                         }
+                        @Suppress("UNCHECKED_CAST")
+                        val rawReactions = (data["reactions"] as? Map<*, *>)?.entries?.associate { entry ->
+                            val k = entry.key?.toString().orEmpty()
+                            val v = (entry.value as? List<*>)?.mapNotNull { it?.toString() } ?: emptyList()
+                            k to v
+                        }?.filterKeys { it.isNotBlank() } ?: emptyMap()
                         val tsMillis = (data["createdAt"] as? Timestamp)?.toDate()?.time ?: 0L
                         LiveChatBubble(
                             id = d.id,
@@ -1356,7 +1792,12 @@ private fun PulseChatModularHost(
                             text = (data["text"] as? String).orEmpty(),
                             imageBase64 = (data["imageBase64"] as? String).orEmpty(),
                             seenBy = seenList,
-                            timeLabel = formatMessageTimestamp(tsMillis)
+                            timeLabel = formatMessageTimestamp(tsMillis),
+                            reactions = rawReactions,
+                            replyToText = (data["replyToText"] as? String).orEmpty(),
+                            replyToSender = (data["replyToSenderName"] as? String).orEmpty(),
+                            edited = (data["edited"] as? Boolean) ?: false,
+                            pinned = (data["pinned"] as? Boolean) ?: false
                         )
                     }
                     liveBubbles.clear()
@@ -1426,13 +1867,41 @@ private fun PulseChatModularHost(
                 currentUserId = currentUserId,
                 bubbles = liveBubbles.toList(),
                 composerText = draftText,
-                onBackClick = { activeRoomId = null },
+                replyingTo = replyingToBubble,
+                editingBubble = editingBubble,
+                onCancelReplyOrEdit = {
+                    replyingToBubble = null
+                    editingBubble = null
+                    draftText = ""
+                },
+                onBackClick = {
+                    replyingToBubble = null
+                    editingBubble = null
+                    activeRoomId = null
+                },
                 onAudioCallClick = { startCallInRoom(currentRoomId, "audio") },
                 onVideoCallClick = { startCallInRoom(currentRoomId, "video") },
                 onPickPhotoClick = { photoPickerLauncher.launch("image/*") },
                 onPhotoClick = { b64, sender -> fullscreenPhoto = b64 to sender },
                 onComposerTextChanged = { draftText = it },
-                onSendMessage = { sendOrSaveMessage(it) }
+                onSendMessage = { sendOrSaveMessage(it) },
+                onToggleReaction = { bubble, emoji -> toggleMessageReaction(bubble, emoji) },
+                onSelectReply = { bubble ->
+                    editingBubble = null
+                    replyingToBubble = bubble
+                },
+                onCopyText = { txt ->
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    cm?.setPrimaryClip(ClipData.newPlainText("PulseMessage", txt))
+                },
+                onSelectForward = { bubble -> forwardingBubble = bubble },
+                onTogglePin = { bubble -> toggleMessagePin(bubble) },
+                onSelectEdit = { bubble ->
+                    replyingToBubble = null
+                    editingBubble = bubble
+                    draftText = bubble.text
+                },
+                onDeleteMessage = { bubble -> deleteSingleMessage(bubble) }
             )
         } else {
             Column(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
@@ -1977,6 +2446,20 @@ private fun PulseChatModularHost(
                     if (activeRoomId == rId) activeRoomId = null
                 },
                 onDismiss = { infoRoomId = null }
+            )
+        }
+        forwardingBubble?.let { msgToForward ->
+            val selectableRooms = roomIds.distinct().map { id ->
+                val title = roomMetaMap.value[id]?.roomTitle.orEmpty().ifBlank { id }
+                id to title
+            }
+            ForwardRoomPickerDialog(
+                rooms = selectableRooms,
+                onSelectTargetRoom = { targetId ->
+                    forwardMessageToRoom(msgToForward, targetId)
+                    forwardingBubble = null
+                },
+                onDismiss = { forwardingBubble = null }
             )
         }
     }
