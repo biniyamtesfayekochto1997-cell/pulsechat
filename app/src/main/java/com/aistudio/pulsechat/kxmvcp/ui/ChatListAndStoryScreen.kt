@@ -1,442 +1,863 @@
 package com.aistudio.pulsechat.kxmvcp
 
+import android.content.Context
+import android.media.AudioManager
+import android.media.ToneGenerator
+import android.net.Uri
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.google.firebase.Timestamp
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.ListenerRegistration
+import com.google.firebase.firestore.Query
+import com.google.firebase.firestore.SetOptions
+import kotlinx.coroutines.delay
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
-@Composable
-internal fun PhotoStoryBarSection(
-    stories: List<PhotoStoryItem>,
-    currentUserId: String,
-    currentUserName: String,
-    currentUserUsername: String,
-    currentUserAvatarBase64: String,
-    onAddStoryClick: () -> Unit,
-    onOpenStory: (PhotoStoryItem) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val activeStories = remember(stories) {
-        val now = System.currentTimeMillis()
-        stories.filter { it.expiresAtMillis > now && it.storyImageBase64.isNotBlank() }
+internal fun formatMessageTimestamp(timestampMillis: Long): String {
+    if (timestampMillis <= 0L) return ""
+    return try {
+        SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(timestampMillis))
+    } catch (_: Exception) {
+        ""
     }
-    val myLatestStory = remember(activeStories, currentUserId) {
-        activeStories
-            .filter { it.ownerUid == currentUserId && currentUserId.isNotBlank() && currentUserId != "user_local" }
-            .maxByOrNull { it.createdAtMillis }
+}
+
+internal fun RoomSummaryMeta.canPostMessages(uid: String): Boolean {
+    if (uid.isBlank()) return false
+    return when (roomKind) {
+        ChatRoomKind.CHANNEL -> ownerUid == uid || admins.contains(uid)
+        else -> true
     }
-    val peerStories = remember(activeStories, currentUserId) {
-        activeStories
-            .filter { it.ownerUid != currentUserId }
-            .groupBy { it.ownerUid }
-            .mapNotNull { (_, list) -> list.maxByOrNull { it.createdAtMillis } }
-            .sortedByDescending { it.createdAtMillis }
+}
+
+internal object CallAudioController {
+    fun configureCallAudioSession(context: Context, isVideo: Boolean, speakerOn: Boolean) {
+        val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        try {
+            audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+            audioManager.isSpeakerphoneOn = isVideo || speakerOn
+            audioManager.isMicrophoneMute = false
+        } catch (_: Exception) {
+        }
     }
 
-    Surface(
-        color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 1.dp,
-        modifier = modifier.fillMaxWidth()
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier
-                    .width(68.dp)
-                    .clickable {
-                        if (myLatestStory != null) {
-                            onOpenStory(myLatestStory)
-                        } else {
-                            onAddStoryClick()
-                        }
-                    }
-            ) {
-                Box(contentAlignment = Alignment.BottomEnd) {
-                    UserAvatarCircle(
-                        displayName = currentUserName.ifBlank { "Your Story" },
-                        avatarBase64 = myLatestStory?.storyImageBase64?.takeIf { it.isNotBlank() }
-                            ?: currentUserAvatarBase64,
-                        colorHex = 0xFF22C55E,
-                        sizeDp = 54,
-                        hasActiveStory = myLatestStory != null
-                    )
-                    Surface(
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier
-                            .size(20.dp)
-                            .clickable { onAddStoryClick() }
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Text(
-                                text = "+",
-                                color = MaterialTheme.colorScheme.onPrimary,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
-                }
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = if (myLatestStory != null) "My Story" else "Add Story",
-                    style = MaterialTheme.typography.labelSmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
+    fun releaseCallAudioSession(context: Context) {
+        val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        try {
+            audioManager.isSpeakerphoneOn = false
+            audioManager.isMicrophoneMute = false
+            audioManager.mode = AudioManager.MODE_NORMAL
+        } catch (_: Exception) {
+        }
+    }
 
-            peerStories.forEach { story ->
-                val isViewed = currentUserId.isNotBlank() && story.viewedByUids.contains(currentUserId)
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier
-                        .width(68.dp)
-                        .clickable { onOpenStory(story) }
-                ) {
-                    UserAvatarCircle(
-                        displayName = story.ownerName,
-                        avatarBase64 = story.ownerAvatarBase64,
-                        colorHex = 0xFF3B82F6,
-                        sizeDp = 54,
-                        hasActiveStory = !isViewed
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = story.ownerName.substringBefore(" ").ifBlank {
-                            story.ownerUsername.removePrefix("@").ifBlank { "Story" }
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        color = if (isViewed) {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        } else {
-                            MaterialTheme.colorScheme.onSurface
-                        }
-                    )
-                }
+    fun playCallTone(toneType: Int) {
+        try {
+            val tg = ToneGenerator(AudioManager.STREAM_VOICE_CALL, 70)
+            tg.startTone(toneType, 180)
+        } catch (_: Exception) {
+        }
+    }
+}
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val db = FirebaseFirestore.getInstance()
+        val auth = FirebaseAuth.getInstance()
+
+        setContent {
+            MaterialTheme {
+                PulseChatModularHost(db = db, auth = auth)
             }
         }
     }
 }
 
 @Composable
-internal fun ChatRoomListSection(
-    roomIds: List<String>,
-    roomMetaMap: Map<String, RoomSummaryMeta>,
-    currentUserId: String,
-    currentUserUsername: String = "",
-    blockedUsers: Set<String> = emptySet(),
-    searchQuery: String,
-    selectedFilter: String,
-    onOpenRoom: (String) -> Unit,
-    onOpenRoomInfo: (String) -> Unit,
-    onLeaveRoom: (String) -> Unit,
-    onOpenPeerProfile: (roomId: String, peerLabel: String) -> Unit,
-    modifier: Modifier = Modifier
+private fun PulseChatModularHost(
+    db: FirebaseFirestore,
+    auth: FirebaseAuth
 ) {
-    val cleanQuery = searchQuery.trim().lowercase()
-    val filteredRooms = remember(
-        roomIds,
-        roomMetaMap,
-        currentUserId,
-        currentUserUsername,
-        blockedUsers,
-        cleanQuery,
-        selectedFilter
-    ) {
-        val visibleBaseRooms = deduplicateRoomList(
-            rawRooms = roomIds,
-            myUid = currentUserId,
-            myUsername = currentUserUsername
-        ).filter { rId ->
-            if (isFileSaverRoomId(rId)) return@filter true
-            val isDirect = rId.startsWith("dm_") || rId.startsWith("secret_")
-            if (!isDirect) return@filter true
-            val partnerUid = extractDmPartnerUid(rId, currentUserId).orEmpty()
-            val peerLabel = roomMetaMap[rId]?.peerLabel.orEmpty()
-            val blockedById = isUserInBlockedSet(partnerUid, blockedUsers)
-            val blockedByPeer = blockedUsers.any { b ->
-                val normB = normalizeUserKey(b)
-                normB.isNotBlank() && peerLabel.lowercase().contains(normB)
-            }
-            !blockedById && !blockedByPeer
-        }
+    val context = LocalContext.current
+    var currentUserId by remember { mutableStateOf(auth.currentUser?.uid ?: "user_local") }
+    var currentUserName by remember { mutableStateOf(auth.currentUser?.displayName ?: "PulseChat User") }
+    var currentUserUsername by remember { mutableStateOf("") }
+    var currentUserAvatarBase64 by remember { mutableStateOf("") }
+    var currentUserAvatarColor by remember { mutableStateOf(0xFF22C55E) }
+    var lowDataMode by remember { mutableStateOf(true) }
+    var darkThemeEnabled by remember { mutableStateOf(false) }
 
-        val sorted = visibleBaseRooms.sortedWith { a, b ->
-            if (isFileSaverRoomId(a) && !isFileSaverRoomId(b)) return@sortedWith -1
-            if (!isFileSaverRoomId(a) && isFileSaverRoomId(b)) return@sortedWith 1
-            if (a == GENERAL_PULSE_ROOM_ID && b != GENERAL_PULSE_ROOM_ID) return@sortedWith -1
-            if (b == GENERAL_PULSE_ROOM_ID && a != GENERAL_PULSE_ROOM_ID) return@sortedWith 1
-            val timeA = roomMetaMap[a]?.lastActivityMillis ?: 0L
-            val timeB = roomMetaMap[b]?.lastActivityMillis ?: 0L
-            timeB.compareTo(timeA)
-        }
+    val roomIds = remember { mutableStateListOf<String>() }
+    val roomMetaMap = remember { mutableStateOf(emptyMap<String, RoomSummaryMeta>()) }
+    val stories = remember { mutableStateListOf<PhotoStoryItem>() }
+    val blockedUsers = remember { mutableStateOf(emptySet<String>()) }
 
-        sorted.filter { rId ->
-            val meta = roomMetaMap[rId]
-            val title = formatRoomDisplayLabel(
-                roomId = rId,
-                myUid = currentUserId,
-                resolvedPeerLabel = meta?.peerLabel,
-                customTitle = meta?.roomTitle.orEmpty()
+    var activeRoomId by remember { mutableStateOf<String?>(null) }
+    val messages = remember { mutableStateListOf<RoomMessage>() }
+    var draftText by remember { mutableStateOf("") }
+    var pendingPhotoBase64 by remember { mutableStateOf("") }
+    var editingMessage by remember { mutableStateOf<RoomMessage?>(null) }
+    var replyingToMessage by remember { mutableStateOf<RoomMessage?>(null) }
+
+    var searchQuery by remember { mutableStateOf("") }
+    var selectedFilter by remember { mutableStateOf("ALL") }
+
+    var showCreateRoomDialog by remember { mutableStateOf(false) }
+    var showJoinCodeDialog by remember { mutableStateOf(false) }
+    var showDirectChatDialog by remember { mutableStateOf(false) }
+    var showSearchUsersDialog by remember { mutableStateOf(false) }
+    var userSearchQuery by remember { mutableStateOf("") }
+    var allUsersList by remember { mutableStateOf(emptyList<TelegramProfileInfo>()) }
+
+    var viewingStory by remember { mutableStateOf<PhotoStoryItem?>(null) }
+    var pendingStoryUri by remember { mutableStateOf<Uri?>(null) }
+    var storyCaptionInput by remember { mutableStateOf("") }
+    var showAddStoryDialog by remember { mutableStateOf(false) }
+
+    var activeCall by remember { mutableStateOf<ActiveCallSession?>(null) }
+    var fullscreenPhoto by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var viewingProfile by remember { mutableStateOf<TelegramProfileInfo?>(null) }
+    var showEditProfileDialog by remember { mutableStateOf(false) }
+    var showBlockedDialog by remember { mutableStateOf(false) }
+    var infoRoomId by remember { mutableStateOf<String?>(null) }
+
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            val encoded = uriToCompressedBase64(
+                context = context,
+                uri = uri,
+                maxDimension = if (lowDataMode) 720 else 900,
+                quality = if (lowDataMode) 60 else 70,
+                maxBase64Chars = if (lowDataMode) 220_000 else 320_000
             )
-            val isDirect = rId.startsWith("dm_") || rId.startsWith("secret_")
-            val matchesFilter = when (selectedFilter) {
-                "DIRECT" -> isDirect && !isFileSaverRoomId(rId)
-                "GROUPS" -> !isDirect && !isFileSaverRoomId(rId) && (meta?.roomKind ?: ChatRoomKind.GROUP) == ChatRoomKind.GROUP
-                "CHANNELS" -> !isDirect && !isFileSaverRoomId(rId) && (meta?.roomKind ?: ChatRoomKind.GROUP) == ChatRoomKind.CHANNEL
-                else -> true
+            if (encoded != null) {
+                pendingPhotoBase64 = encoded
             }
-            val matchesSearch = cleanQuery.isEmpty() ||
-                title.lowercase().contains(cleanQuery) ||
-                meta?.lastText?.lowercase()?.contains(cleanQuery) == true
-            matchesFilter && matchesSearch
         }
     }
 
-    if (filteredRooms.isEmpty()) {
-        Box(
-            modifier = modifier
-                .fillMaxSize()
-                .padding(24.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = if (cleanQuery.isNotEmpty()) {
-                    "No chats match \"$searchQuery\"."
-                } else {
-                    "No chats yet. Tap + to create a room, join by code, or message a user."
-                },
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+    val storyPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            pendingStoryUri = uri
+            storyCaptionInput = ""
+            showAddStoryDialog = true
         }
-    } else {
-        LazyColumn(
-            modifier = modifier.fillMaxSize(),
-            contentPadding = PaddingValues(vertical = 6.dp)
-        ) {
-            items(filteredRooms, key = { it }) { roomId ->
-                val meta = roomMetaMap[roomId] ?: RoomSummaryMeta()
-                val isSaver = isFileSaverRoomId(roomId)
-                val isDirect = roomId.startsWith("dm_") || roomId.startsWith("secret_")
-                val title = formatRoomDisplayLabel(
-                    roomId = roomId,
-                    myUid = currentUserId,
-                    resolvedPeerLabel = meta.peerLabel,
-                    customTitle = meta.roomTitle
+    }
+
+    LaunchedEffect(currentUserId) {
+        ensureGeneralPulseRoomExists(db, currentUserId)
+        ensureFileSaverRoomForUser(db, currentUserId) { saverId ->
+            if (!roomIds.contains(saverId)) {
+                roomIds.add(0, saverId)
+            }
+        }
+    }
+
+    LaunchedEffect(currentUserId) {
+        if (currentUserId.isBlank() || currentUserId == "user_local") return@LaunchedEffect
+        db.collection("users").document(currentUserId).addSnapshotListener { doc, _ ->
+            if (doc != null && doc.exists()) {
+                val data = doc.data.orEmpty()
+                val profile = buildTelegramProfileFromDoc(
+                    uid = currentUserId,
+                    data = data,
+                    isCurrentUser = true,
+                    fallbackName = currentUserName,
+                    fallbackUsername = currentUserUsername
                 )
-                val subtitle = when {
-                    isSaver -> meta.lastText.ifBlank { "Save photos, notes, and files here anytime." }
-                    meta.lastText.isNotBlank() -> {
-                        if (!isDirect && meta.lastSenderId.isNotBlank() && meta.lastSenderId != currentUserId) {
-                            meta.lastText
-                        } else {
-                            meta.lastText
-                        }
-                    }
-                    else -> "Tap to open conversation"
+                currentUserName = profile.displayName
+                currentUserUsername = profile.username
+                currentUserAvatarBase64 = profile.avatarBase64
+                currentUserAvatarColor = profile.avatarColorHex
+
+                @Suppress("UNCHECKED_CAST")
+                val joined = (data["joinedRooms"] as? List<*>)?.mapNotNull { it?.toString() } ?: emptyList()
+                (listOf(GENERAL_PULSE_ROOM_ID) + joined).distinct().forEach { rId ->
+                    if (!roomIds.contains(rId)) roomIds.add(rId)
                 }
 
-                var menuExpanded by remember(roomId) { mutableStateOf(false) }
+                @Suppress("UNCHECKED_CAST")
+                val blocked = (data["blockedUsers"] as? List<*>)?.mapNotNull { it?.toString() }?.toSet() ?: emptySet()
+                blockedUsers.value = blocked
+            }
+        }
+    }
 
-                Surface(
-                    color = MaterialTheme.colorScheme.surface,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { onOpenRoom(roomId) }
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(
-                            modifier = Modifier.clickable {
-                                if (isDirect && !meta.peerLabel.isNullOrBlank()) {
-                                    onOpenPeerProfile(roomId, meta.peerLabel)
-                                } else {
-                                    onOpenRoomInfo(roomId)
-                                }
-                            }
-                        ) {
-                            UserAvatarCircle(
-                                displayName = if (isSaver) "Saved" else title,
-                                avatarBase64 = meta.peerAvatarBase64,
-                                colorHex = if (isSaver) {
-                                    0xFF3B82F6
-                                } else {
-                                    AvatarPalette[Math.abs(roomId.hashCode()) % AvatarPalette.size]
-                                },
-                                sizeDp = 50
-                            )
-                        }
+    LaunchedEffect(Unit) {
+        db.collection("stories")
+            .orderBy("createdAtMillis", Query.Direction.DESCENDING)
+            .addSnapshotListener { snap, _ ->
+                if (snap != null) {
+                    val parsed = snap.documents.mapNotNull { d ->
+                        parsePhotoStoryDoc(d.id, d.data.orEmpty())
+                    }
+                    stories.clear()
+                    stories.addAll(parsed)
+                }
+            }
 
-                        Spacer(modifier = Modifier.width(12.dp))
+        db.collection("users").limit(100).addSnapshotListener { snap, _ ->
+            if (snap != null) {
+                allUsersList = snap.documents.mapNotNull { d ->
+                    if (d.id == currentUserId) null
+                    else buildTelegramProfileFromDoc(uid = d.id, data = d.data.orEmpty(), isCurrentUser = false)
+                }
+            }
+        }
+    }
 
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    if (!isDirect && !isSaver && meta.roomKind == ChatRoomKind.CHANNEL) {
-                                        Text(
-                                            text = "📢 ",
-                                            style = MaterialTheme.typography.bodyMedium
-                                        )
-                                    }
-                                    Text(
-                                        text = title,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = if (meta.unreadCount > 0) FontWeight.Bold else FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f, fill = false)
-                                    )
-                                }
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = meta.lastTime,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (meta.unreadCount > 0) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    }
-                                )
-                            }
+    LaunchedEffect(roomIds.toList()) {
+        roomIds.forEach { rId ->
+            db.collection("rooms").document(rId).addSnapshotListener { doc, _ ->
+                if (doc != null && doc.exists()) {
+                    val data = doc.data.orEmpty()
+                    val currentMap = roomMetaMap.value.toMutableMap()
+                    val prev = currentMap[rId] ?: RoomSummaryMeta()
+                    val kind = ChatRoomKind.fromWire(data["roomKind"] as? String)
+                    @Suppress("UNCHECKED_CAST")
+                    val admins = (data["admins"] as? List<*>)?.mapNotNull { it?.toString() } ?: emptyList()
+                    @Suppress("UNCHECKED_CAST")
+                    val moderators = (data["moderators"] as? List<*>)?.mapNotNull { it?.toString() } ?: emptyList()
+                    val lastTs = (data["updatedAt"] as? Timestamp)?.toDate()?.time ?: prev.lastActivityMillis
+                    currentMap[rId] = prev.copy(
+                        roomTitle = (data["title"] as? String).orEmpty().ifBlank { prev.roomTitle },
+                        roomKind = kind,
+                        description = (data["description"] as? String).orEmpty(),
+                        rulesText = (data["rulesText"] as? String).orEmpty(),
+                        ownerUid = (data["ownerUid"] as? String).orEmpty(),
+                        admins = admins,
+                        moderators = moderators,
+                        lastText = (data["lastMessage"] as? String).orEmpty().ifBlank { prev.lastText },
+                        lastTime = formatMessageTimestamp(lastTs),
+                        lastActivityMillis = lastTs
+                    )
+                    roomMetaMap.value = currentMap
+                }
+            }
+        }
+    }
 
-                            Spacer(modifier = Modifier.height(3.dp))
+    LaunchedEffect(activeRoomId) {
+        val rId = activeRoomId ?: return@LaunchedEffect
+        var msgReg: ListenerRegistration? = null
+        var callReg: ListenerRegistration? = null
 
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = subtitle,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                if (meta.unreadCount > 0) {
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Box(
-                                        modifier = Modifier
-                                            .background(MaterialTheme.colorScheme.primary, CircleShape)
-                                            .padding(horizontal = 7.dp, vertical = 2.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text(
-                                            text = meta.unreadCount.coerceAtMost(99).toString(),
-                                            color = MaterialTheme.colorScheme.onPrimary,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    }
-                                }
-                            }
-                        }
+        msgReg = db.collection("rooms").document(rId)
+            .collection("messages")
+            .orderBy("createdAt", Query.Direction.ASCENDING)
+            .addSnapshotListener { snap, _ ->
+                if (snap != null) {
+                    val items = snap.documents.map { d ->
+                        val data = d.data.orEmpty()
+                        RoomMessage(
+                            id = d.id,
+                            senderId = (data["senderId"] as? String).orEmpty(),
+                            senderName = (data["senderName"] as? String).orEmpty(),
+                            text = (data["text"] as? String).orEmpty(),
+                            createdAt = data["createdAt"] as? Timestamp
+                        )
+                    }
+                    messages.clear()
+                    messages.addAll(items)
+                }
+            }
 
-                        Box {
-                            Text(
-                                text = "⋮",
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier
-                                    .clickable { menuExpanded = true }
-                                    .padding(start = 8.dp, top = 4.dp, bottom = 4.dp, end = 2.dp)
-                            )
-                            DropdownMenu(
-                                expanded = menuExpanded,
-                                onDismissRequest = { menuExpanded = false }
-                            ) {
-                                DropdownMenuItem(
-                                    text = { Text("Open Chat") },
-                                    onClick = {
-                                        menuExpanded = false
-                                        onOpenRoom(roomId)
-                                    }
-                                )
-                                if (isDirect && !meta.peerLabel.isNullOrBlank()) {
-                                    DropdownMenuItem(
-                                        text = { Text("View Profile") },
-                                        onClick = {
-                                            menuExpanded = false
-                                            onOpenPeerProfile(roomId, meta.peerLabel)
-                                        }
-                                    )
-                                } else if (!isSaver) {
-                                    DropdownMenuItem(
-                                        text = { Text("${meta.roomKind.label} Info & Rules") },
-                                        onClick = {
-                                            menuExpanded = false
-                                            onOpenRoomInfo(roomId)
-                                        }
-                                    )
-                                }
-                                if (roomId != GENERAL_PULSE_ROOM_ID && !isSaver) {
-                                    DropdownMenuItem(
-                                        text = { Text("Leave / Remove", color = Color(0xFFEF4444)) },
-                                        onClick = {
-                                            menuExpanded = false
-                                            onLeaveRoom(roomId)
-                                        }
-                                    )
-                                }
-                            }
-                        }
+        callReg = db.collection("rooms").document(rId)
+            .collection("calls").document("active")
+            .addSnapshotListener { doc, _ ->
+                if (doc != null && doc.exists()) {
+                    val d = doc.data.orEmpty()
+                    val status = (d["status"] as? String).orEmpty()
+                    if (status == "ringing" || status == "accepted") {
+                        activeCall = ActiveCallSession(
+                            roomId = rId,
+                            callerUid = (d["callerUid"] as? String).orEmpty(),
+                            callerName = (d["callerName"] as? String).orEmpty(),
+                            calleeUid = (d["calleeUid"] as? String).orEmpty(),
+                            callType = (d["callType"] as? String).orEmpty().ifBlank { "audio" },
+                            status = status
+                        )
+                    } else {
+                        activeCall = null
                     }
                 }
             }
+
+        while (activeRoomId == rId) {
+            delay(500L)
+        }
+        msgReg.remove()
+        callReg.remove()
+    }
+
+    fun sendOrSaveMessage(textInput: String = draftText) {
+        val rId = activeRoomId ?: return
+        val text = textInput.trim()
+        val img = pendingPhotoBase64.trim()
+        if (text.isEmpty() && img.isEmpty()) return
+
+        val editing = editingMessage
+        if (editing != null) {
+            db.collection("rooms").document(rId)
+                .collection("messages").document(editing.id)
+                .set(mapOf("text" to text, "edited" to true), SetOptions.merge())
+            editingMessage = null
+            draftText = ""
+            return
+        }
+
+        val payload = hashMapOf<String, Any>(
+            "senderId" to currentUserId,
+            "senderName" to currentUserName,
+            "text" to text,
+            "imageBase64" to img,
+            "seenBy" to listOf(currentUserId),
+            "reactions" to emptyMap<String, List<String>>(),
+            "edited" to false,
+            "replyToMessageId" to (replyingToMessage?.id ?: ""),
+            "replyToSenderName" to (replyingToMessage?.senderName ?: ""),
+            "replyToText" to (replyingToMessage?.text ?: ""),
+            "pinned" to false,
+            "createdAt" to FieldValue.serverTimestamp()
+        )
+        db.collection("rooms").document(rId).collection("messages").add(payload)
+        db.collection("rooms").document(rId).set(
+            mapOf(
+                "lastMessage" to text.ifBlank { "Photo" },
+                "lastSenderName" to currentUserName,
+                "lastSenderId" to currentUserId,
+                "updatedAt" to FieldValue.serverTimestamp()
+            ),
+            SetOptions.merge()
+        )
+        draftText = ""
+        pendingPhotoBase64 = ""
+        replyingToMessage = null
+    }
+
+    Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        val currentRoomId = activeRoomId
+        if (currentRoomId != null) {
+            val meta = roomMetaMap.value[currentRoomId] ?: RoomSummaryMeta()
+            ChatRoomScreen(
+                currentUserId = currentUserId,
+                currentUserName = currentUserName,
+                userCoins = 100,
+                roomState = meta.roomTitle.ifBlank { currentRoomId },
+                messagesState = messages.toList(),
+                composerText = draftText,
+                onBackClick = { activeRoomId = null },
+                onComposerTextChanged = { draftText = it },
+                onSendMessage = { sendOrSaveMessage(it) },
+                onDeleteMessage = { msgId ->
+                    db.collection("rooms").document(currentRoomId)
+                        .collection("messages").document(msgId).delete()
+                },
+                onRenameRoom = { newTitle ->
+                    db.collection("rooms").document(currentRoomId)
+                        .set(mapOf("title" to newTitle, "updatedAt" to FieldValue.serverTimestamp()), SetOptions.merge())
+                },
+                onLeaveRoom = {
+                    roomIds.remove(currentRoomId)
+                    if (currentUserId.isNotBlank() && currentUserId != "user_local") {
+                        db.collection("users").document(currentUserId)
+                            .set(mapOf("joinedRooms" to FieldValue.arrayRemove(currentRoomId)), SetOptions.merge())
+                    }
+                    activeRoomId = null
+                }
+            )
+        } else {
+            var menuOpen by remember { mutableStateOf(false) }
+            Column(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
+                Surface(color = MaterialTheme.colorScheme.surface, tonalElevation = 2.dp, modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "鈽�",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = Color(0xFF16A34A),
+                            modifier = Modifier
+                                .clickable { menuOpen = true }
+                                .padding(end = 10.dp)
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .background(Color(0xFFDCFCE7), CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("鈿�", style = MaterialTheme.typography.bodyMedium)
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Pulse",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = if (darkThemeEnabled) "鈽€锔�" else "馃寵",
+                            modifier = Modifier
+                                .clickable { darkThemeEnabled = !darkThemeEnabled }
+                                .padding(horizontal = 4.dp)
+                        )
+                        Spacer(modifier = Modifier.weight(1f))
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = Color(0xFFDCFCE7),
+                            modifier = Modifier.clickable { lowDataMode = !lowDataMode }
+                        ) {
+                            Text(
+                                text = if (lowDataMode) "鈥� Online + Low Data" else "鈥� Online",
+                                color = Color(0xFF15803D),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clickable {
+                                    viewingProfile = TelegramProfileInfo(
+                                        uid = currentUserId,
+                                        displayName = currentUserName,
+                                        username = currentUserUsername,
+                                        phoneNumber = "",
+                                        bio = "",
+                                        avatarBase64 = currentUserAvatarBase64,
+                                        avatarColorHex = currentUserAvatarColor,
+                                        isCurrentUser = true,
+                                        lastSeenLabel = "online"
+                                    )
+                                }
+                        ) {
+                            UserAvatarCircle(
+                                displayName = currentUserName.ifBlank { "Me" },
+                                avatarBase64 = currentUserAvatarBase64,
+                                colorHex = currentUserAvatarColor,
+                                sizeDp = 34
+                            )
+                        }
+                        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                            DropdownMenuItem(
+                                text = { Text("Search Users") },
+                                onClick = {
+                                    menuOpen = false
+                                    showSearchUsersDialog = true
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Direct Message") },
+                                onClick = {
+                                    menuOpen = false
+                                    showDirectChatDialog = true
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Join by Code") },
+                                onClick = {
+                                    menuOpen = false
+                                    showJoinCodeDialog = true
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Blocked Users (${blockedUsers.value.size})") },
+                                onClick = {
+                                    menuOpen = false
+                                    showBlockedDialog = true
+                                }
+                            )
+                        }
+                    }
+                }
+
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    placeholder = { Text("Search chats, groups, or channels...") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)
+                )
+
+                PhotoStoryBarSection(
+                    stories = stories,
+                    currentUserId = currentUserId,
+                    currentUserName = currentUserName,
+                    currentUserUsername = currentUserUsername,
+                    currentUserAvatarBase64 = currentUserAvatarBase64,
+                    onAddStoryClick = { storyPickerLauncher.launch("image/*") },
+                    onOpenStory = { story ->
+                        viewingStory = story
+                        if (story.ownerUid != currentUserId) {
+                            markStoryViewedInFirestore(db, story.id, currentUserId, currentUserName)
+                        }
+                    }
+                )
+
+                ChatRoomListSection(
+                    roomIds = roomIds,
+                    roomMetaMap = roomMetaMap.value,
+                    currentUserId = currentUserId,
+                    currentUserUsername = currentUserUsername,
+                    blockedUsers = blockedUsers.value,
+                    searchQuery = searchQuery,
+                    selectedFilter = selectedFilter,
+                    onOpenRoom = { activeRoomId = it },
+                    onOpenRoomInfo = { infoRoomId = it },
+                    onLeaveRoom = { rId ->
+                        roomIds.remove(rId)
+                        if (currentUserId.isNotBlank() && currentUserId != "user_local") {
+                            db.collection("users").document(currentUserId)
+                                .set(mapOf("joinedRooms" to FieldValue.arrayRemove(rId)), SetOptions.merge())
+                        }
+                    },
+                    onOpenPeerProfile = { _, peer ->
+                        val matched = allUsersList.firstOrNull {
+                            it.displayName.equals(peer, true) || it.username.equals(peer, true)
+                        }
+                        if (matched != null) viewingProfile = matched
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Button(
+                        onClick = { showDirectChatDialog = true },
+                        shape = RoundedCornerShape(24.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Chat", maxLines = 1, softWrap = false)
+                    }
+                    OutlinedButton(
+                        onClick = { showCreateRoomDialog = true },
+                        shape = RoundedCornerShape(24.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("+ Room", maxLines = 1, softWrap = false)
+                    }
+                    OutlinedButton(
+                        onClick = { showJoinCodeDialog = true },
+                        shape = RoundedCornerShape(24.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Join Code", maxLines = 1, softWrap = false)
+                    }
+                }
+            }
+        }
+
+        if (showCreateRoomDialog) {
+            CreateRoomOrChannelDialog(
+                onCreate = { title, kind, desc, rules ->
+                    createRoomInFirestore(db, context, title, kind, desc, rules, currentUserId) { createdId, _ ->
+                        if (!roomIds.contains(createdId)) roomIds.add(createdId)
+                        activeRoomId = createdId
+                    }
+                },
+                onDismiss = { showCreateRoomDialog = false }
+            )
+        }
+
+        if (showJoinCodeDialog) {
+            JoinRoomByCodeDialog(
+                onJoinCode = { code ->
+                    joinRoomByCodeInFirestore(db, context, code, currentUserId) { joinedId, _ ->
+                        if (!roomIds.contains(joinedId)) roomIds.add(joinedId)
+                        activeRoomId = joinedId
+                    }
+                },
+                onDismiss = { showJoinCodeDialog = false }
+            )
+        }
+
+        if (showDirectChatDialog) {
+            DirectMessageByUsernameDialog(
+                onStartChat = { rawHandle ->
+                    val cleanKey = normalizeUserKey(rawHandle)
+                    val target = allUsersList.firstOrNull { normalizeUserKey(it.username) == cleanKey }
+                    if (target != null && target.uid.isNotBlank() && target.uid != currentUserId) {
+                        val sorted = listOf(currentUserId, target.uid).sorted()
+                        val dmId = "dm_${sorted[0]}_${sorted[1]}"
+                        if (!roomIds.contains(dmId)) roomIds.add(dmId)
+                        val map = roomMetaMap.value.toMutableMap()
+                        map[dmId] = (map[dmId] ?: RoomSummaryMeta()).copy(
+                            roomTitle = target.displayName,
+                            peerLabel = target.username.ifBlank { target.displayName },
+                            peerAvatarBase64 = target.avatarBase64
+                        )
+                        roomMetaMap.value = map
+                        activeRoomId = dmId
+                    }
+                },
+                onDismiss = { showDirectChatDialog = false }
+            )
+        }
+
+        if (showSearchUsersDialog) {
+            val filteredUsers = remember(allUsersList, userSearchQuery) {
+                val q = userSearchQuery.trim().lowercase()
+                if (q.isBlank()) allUsersList
+                else allUsersList.filter {
+                    it.displayName.lowercase().contains(q) || it.username.lowercase().contains(q)
+                }
+            }
+            SearchUsersDialog(
+                query = userSearchQuery,
+                onQueryChange = { userSearchQuery = it },
+                candidates = filteredUsers,
+                onSelectUser = { user ->
+                    showSearchUsersDialog = false
+                    viewingProfile = user
+                },
+                onDismiss = { showSearchUsersDialog = false }
+            )
+        }
+
+        if (showAddStoryDialog && pendingStoryUri != null) {
+            AlertDialog(
+                onDismissRequest = {
+                    showAddStoryDialog = false
+                    pendingStoryUri = null
+                },
+                title = { Text("New 24h Story") },
+                text = {
+                    OutlinedTextField(
+                        value = storyCaptionInput,
+                        onValueChange = { storyCaptionInput = it.take(180) },
+                        label = { Text("Caption (optional)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            val uri = pendingStoryUri ?: return@Button
+                            publishPhotoStoryToFirestore(
+                                db = db,
+                                context = context,
+                                imageUri = uri,
+                                caption = storyCaptionInput,
+                                ownerUid = currentUserId,
+                                ownerName = currentUserName,
+                                ownerUsername = currentUserUsername,
+                                ownerAvatarBase64 = currentUserAvatarBase64
+                            ) { _, _ -> }
+                            showAddStoryDialog = false
+                            pendingStoryUri = null
+                        }
+                    ) { Text("Post") }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = {
+                            showAddStoryDialog = false
+                            pendingStoryUri = null
+                        }
+                    ) { Text("Cancel") }
+                }
+            )
+        }
+
+        viewingStory?.let { story ->
+            StoryViewerDialog(
+                story = story,
+                isMine = story.ownerUid == currentUserId,
+                onEditStory = { viewingStory = null },
+                onDeleteStory = { id ->
+                    deleteExpiredOrOwnStoryInFirestore(db, id)
+                    viewingStory = null
+                },
+                onDismiss = { viewingStory = null }
+            )
+        }
+
+        activeCall?.let { call ->
+            ActiveCallOverlayDialog(
+                call = call,
+                currentUserId = currentUserId,
+                peerAvatarBase64 = "",
+                onAcceptCall = { updateCallStatusInFirestore(db, call.roomId, "accepted") },
+                onRejectOrEndCall = {
+                    updateCallStatusInFirestore(db, call.roomId, "ended")
+                    activeCall = null
+                }
+            )
+        }
+
+        fullscreenPhoto?.let { (b64, sender) ->
+            ChatPhotoFullscreenDialog(
+                photoBase64 = b64,
+                senderName = sender,
+                onDismiss = { fullscreenPhoto = null }
+            )
+        }
+
+        viewingProfile?.let { prof ->
+            val isBl = isUserInBlockedSet(prof.uid, blockedUsers.value) ||
+                isUserInBlockedSet(prof.username, blockedUsers.value)
+            TelegramUserProfileDialog(
+                profile = prof,
+                isBlocked = isBl,
+                onToggleBlock = {
+                    val key = prof.username.ifBlank { prof.uid }
+                    val updated = blockedUsers.value.toMutableSet()
+                    if (isBl) updated.remove(key) else updated.add(key)
+                    blockedUsers.value = updated
+                    if (currentUserId.isNotBlank() && currentUserId != "user_local") {
+                        db.collection("users").document(currentUserId)
+                            .set(mapOf("blockedUsers" to updated.toList()), SetOptions.merge())
+                    }
+                },
+                onSendMessageClick = {
+                    if (prof.uid.isNotBlank() && prof.uid != currentUserId) {
+                        val sorted = listOf(currentUserId, prof.uid).sorted()
+                        val dmId = "dm_${sorted[0]}_${sorted[1]}"
+                        if (!roomIds.contains(dmId)) roomIds.add(dmId)
+                        activeRoomId = dmId
+                    }
+                },
+                onEditClick = { showEditProfileDialog = true },
+                onDismiss = { viewingProfile = null }
+            )
+        }
+
+        if (showEditProfileDialog) {
+            EditTelegramProfileDialog(
+                initialProfile = TelegramProfileInfo(
+                    uid = currentUserId,
+                    displayName = currentUserName,
+                    username = currentUserUsername,
+                    phoneNumber = "",
+                    bio = "",
+                    avatarBase64 = currentUserAvatarBase64,
+                    avatarColorHex = currentUserAvatarColor,
+                    isCurrentUser = true
+                ),
+                currentUid = currentUserId,
+                onSave = { name, uname, phone, bio, color, avatarB64 ->
+                    saveUserProfileToFirestore(
+                        db = db,
+                        uid = currentUserId,
+                        displayName = name,
+                        username = uname,
+                        phoneNumber = phone,
+                        bio = bio,
+                        avatarColorHex = color,
+                        avatarBase64 = avatarB64,
+                        previousUsername = currentUserUsername
+                    ) { _, _ -> }
+                    showEditProfileDialog = false
+                },
+                onDismiss = { showEditProfileDialog = false }
+            )
+        }
+
+        if (showBlockedDialog) {
+            BlockedUsersSheetDialog(
+                blockedUsers = blockedUsers.value.toList(),
+                onUnblockUser = { entry ->
+                    val updated = blockedUsers.value.toMutableSet().apply { remove(entry) }
+                    blockedUsers.value = updated
+                    if (currentUserId.isNotBlank() && currentUserId != "user_local") {
+                        db.collection("users").document(currentUserId)
+                            .set(mapOf("blockedUsers" to updated.toList()), SetOptions.merge())
+                    }
+                },
+                onDismiss = { showBlockedDialog = false }
+            )
+        }
+
+        infoRoomId?.let { rId ->
+            val meta = roomMetaMap.value[rId] ?: RoomSummaryMeta()
+            RoomGroupInfoDialog(
+                roomId = rId,
+                meta = meta,
+                currentUid = currentUserId,
+                onSaveRoomInfo = { newTitle, newDesc, newRules ->
+                    db.collection("rooms").document(rId).set(
+                        mapOf(
+                            "title" to newTitle,
+                            "description" to newDesc,
+                            "rulesText" to newRules,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        ),
+                        SetOptions.merge()
+                    )
+                },
+                onLeaveOrDeleteRoom = {
+                    roomIds.remove(rId)
+                    if (currentUserId.isNotBlank() && currentUserId != "user_local") {
+                        db.collection("users").document(currentUserId)
+                            .set(mapOf("joinedRooms" to FieldValue.arrayRemove(rId)), SetOptions.merge())
+                    }
+                    infoRoomId = null
+                    if (activeRoomId == rId) activeRoomId = null
+                },
+                onDismiss = { infoRoomId = null }
+            )
         }
     }
 }
