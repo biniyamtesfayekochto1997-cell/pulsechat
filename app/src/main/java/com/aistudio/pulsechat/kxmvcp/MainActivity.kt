@@ -767,7 +767,7 @@ private fun PulseChatModularHost(
                             roomIds.add(dmId)
                         }
                         val prev = currentMap[dmId] ?: RoomSummaryMeta()
-                        val peerHandle = if (u.username.isNotBlank()) u.username else u.displayName
+                        val peerHandle: String = if (u.username.isNotBlank()) u.username else u.displayName
                         currentMap[dmId] = prev.copy(
                             roomTitle = if (prev.roomTitle.isNotBlank()) prev.roomTitle else u.displayName,
                             roomKind = ChatRoomKind.DIRECT,
