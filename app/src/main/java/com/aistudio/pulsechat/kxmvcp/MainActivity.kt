@@ -824,6 +824,158 @@ private fun InternalChatRoomView(
 }
 
 @Composable
+private fun PulseFrontChatList(
+    roomIds: List<String>,
+    roomMetaMap: Map<String, RoomSummaryMeta>,
+    roomReceiptMap: Map<String, RoomReceiptInfo>,
+    currentUserId: String,
+    blockedUsers: Set<String>,
+    searchQuery: String,
+    onOpenRoom: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val q = searchQuery.trim().lowercase()
+    val filteredIds = remember(roomIds.toList(), roomMetaMap, blockedUsers, q) {
+        roomIds.distinct().filter { rId ->
+            if (isUserInBlockedSet(rId, blockedUsers)) return@filter false
+            val meta = roomMetaMap[rId]
+            val title = meta?.roomTitle.orEmpty().ifBlank { rId }
+            val preview = meta?.lastText.orEmpty()
+            if (q.isBlank()) true
+            else title.lowercase().contains(q) || preview.lowercase().contains(q)
+        }.sortedByDescending { rId -> roomMetaMap[rId]?.lastActivityMillis ?: 0L }
+    }
+
+    LazyColumn(
+        modifier = modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(vertical = 4.dp)
+    ) {
+        items(filteredIds, key = { it }) { rId ->
+            val meta = roomMetaMap[rId] ?: RoomSummaryMeta()
+            val receipt = roomReceiptMap[rId] ?: RoomReceiptInfo()
+            val title = meta.roomTitle.orEmpty().ifBlank { rId }
+            val preview = meta.lastText.orEmpty()
+            val timeStr = meta.lastTime.orEmpty()
+            val isMineLast = receipt.lastSenderId.isNotBlank() && receipt.lastSenderId == currentUserId
+            val isSeenByOther = receipt.lastSeenBy.any { it.isNotBlank() && it != currentUserId }
+            val unreadCount = receipt.unreadCount
+
+            val avatarBitmap = remember(meta.peerAvatarBase64) {
+                val b64 = meta.peerAvatarBase64.orEmpty()
+                if (b64.isBlank()) null
+                else runCatching {
+                    val cleanB64 = b64.substringAfter("base64,", b64)
+                    val bytes = Base64.decode(cleanB64, Base64.DEFAULT)
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                }.getOrNull()
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onOpenRoom(rId) }
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primaryContainer),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (avatarBitmap != null) {
+                        Image(
+                            bitmap = avatarBitmap,
+                            contentDescription = title,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        Text(
+                            text = title.firstOrNull()?.uppercaseChar()?.toString() ?: "P",
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.width(12.dp))
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (timeStr.isNotBlank()) {
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = timeStr,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (unreadCount > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(3.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (isMineLast) {
+                            Icon(
+                                imageVector = if (isSeenByOther) Icons.Rounded.DoneAll else Icons.Rounded.Check,
+                                contentDescription = if (isSeenByOther) "Seen" else "Sent",
+                                tint = if (isSeenByOther) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                        }
+                        Text(
+                            text = preview,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (unreadCount > 0) {
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Surface(
+                                color = MaterialTheme.colorScheme.primary,
+                                shape = CircleShape
+                            ) {
+                                Text(
+                                    text = unreadCount.toString(),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun PulseChatModularHost(
     db: FirebaseFirestore,
     auth: FirebaseAuth,
@@ -854,7 +1006,6 @@ private fun PulseChatModularHost(
     var replyingToMessage by remember(currentUserId) { mutableStateOf<RoomMessage?>(null) }
 
     var searchQuery by remember(currentUserId) { mutableStateOf("") }
-    val selectedFilter = "ALL"
 
     var drawerOpen by remember(currentUserId) { mutableStateOf(false) }
     var showCreateRoomDialog by remember(currentUserId) { mutableStateOf(false) }
@@ -1419,29 +1570,14 @@ private fun PulseChatModularHost(
                     }
                 )
 
-                ChatRoomListSection(
+                PulseFrontChatList(
                     roomIds = roomIds,
                     roomMetaMap = roomMetaMap.value,
+                    roomReceiptMap = roomReceiptMap.value,
                     currentUserId = currentUserId,
-                    currentUserUsername = currentUserUsername,
                     blockedUsers = blockedUsers.value,
                     searchQuery = searchQuery,
-                    selectedFilter = selectedFilter,
                     onOpenRoom = { activeRoomId = it },
-                    onOpenRoomInfo = { infoRoomId = it },
-                    onLeaveRoom = { rId ->
-                        roomIds.remove(rId)
-                        if (currentUserId.isNotBlank()) {
-                            db.collection("users").document(currentUserId)
-                                .set(mapOf("joinedRooms" to FieldValue.arrayRemove(rId)), SetOptions.merge())
-                        }
-                    },
-                    onOpenPeerProfile = { _, peer ->
-                        val matched = allUsersList.firstOrNull {
-                            it.displayName.equals(peer, true) || it.username.equals(peer, true)
-                        }
-                        if (matched != null) viewingProfile = matched
-                    },
                     modifier = Modifier.weight(1f)
                 )
 
