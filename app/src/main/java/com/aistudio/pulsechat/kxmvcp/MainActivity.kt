@@ -596,7 +596,6 @@ private fun PulseChatModularHost(
         val fallbackPeer: String = if (target.username.isNotBlank()) target.username else target.displayName
         map[dmId] = (map[dmId] ?: RoomSummaryMeta()).copy(
             roomTitle = target.displayName,
-            roomKind = ChatRoomKind.DIRECT,
             peerLabel = fallbackPeer,
             peerAvatarBase64 = target.avatarBase64
         )
@@ -767,11 +766,10 @@ private fun PulseChatModularHost(
                             roomIds.add(dmId)
                         }
                         val prev = currentMap[dmId] ?: RoomSummaryMeta()
-                        val peerHandle: String = if (u.username.isNotBlank()) u.username else u.displayName
+                        val peerLabelText: String = if (u.username.isNotBlank()) u.username else u.displayName
                         currentMap[dmId] = prev.copy(
                             roomTitle = if (prev.roomTitle.isNotBlank()) prev.roomTitle else u.displayName,
-                            roomKind = ChatRoomKind.DIRECT,
-                            peerLabel = if (prev.peerLabel.isNotBlank()) prev.peerLabel else peerHandle,
+                            peerLabel = if (prev.peerLabel.isNotBlank()) prev.peerLabel else peerLabelText,
                             peerAvatarBase64 = if (prev.peerAvatarBase64.isNotBlank()) prev.peerAvatarBase64 else u.avatarBase64,
                             lastText = if (prev.lastText.isNotBlank()) prev.lastText else u.lastSeenLabel
                         )
