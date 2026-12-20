@@ -132,11 +132,11 @@ private fun PulseChatModularHost(
     val blockedUsers = remember { mutableStateOf(emptySet<String>()) }
 
     var activeRoomId by remember { mutableStateOf<String?>(null) }
-    val messages = remember { mutableStateListOf<ChatRoomMessageItem>() }
+    val messages = remember { mutableStateListOf<RoomMessage>() }
     var draftText by remember { mutableStateOf("") }
     var pendingPhotoBase64 by remember { mutableStateOf("") }
-    var editingMessage by remember { mutableStateOf<ChatRoomMessageItem?>(null) }
-    var replyingToMessage by remember { mutableStateOf<ChatRoomMessageItem?>(null) }
+    var editingMessage by remember { mutableStateOf<RoomMessage?>(null) }
+    var replyingToMessage by remember { mutableStateOf<RoomMessage?>(null) }
 
     var searchQuery by remember { mutableStateOf("") }
     var selectedFilter by remember { mutableStateOf("ALL") }
@@ -294,31 +294,12 @@ private fun PulseChatModularHost(
                 if (snap != null) {
                     val items = snap.documents.map { d ->
                         val data = d.data.orEmpty()
-                        @Suppress("UNCHECKED_CAST")
-                        val seenBy = (data["seenBy"] as? List<*>)?.mapNotNull { it?.toString() } ?: emptyList()
-                        @Suppress("UNCHECKED_CAST")
-                        val rawReactions = data["reactions"] as? Map<*, *>
-                        val reactionsMap = mutableMapOf<String, List<String>>()
-                        rawReactions?.forEach { (k, v) ->
-                            val key = k?.toString().orEmpty()
-                            val list = (v as? List<*>)?.mapNotNull { it?.toString() } ?: emptyList()
-                            if (key.isNotBlank() && list.isNotEmpty()) reactionsMap[key] = list
-                        }
-                        val ms = (data["createdAt"] as? Timestamp)?.toDate()?.time ?: System.currentTimeMillis()
-                        ChatRoomMessageItem(
+                        RoomMessage(
                             id = d.id,
                             senderId = (data["senderId"] as? String).orEmpty(),
                             senderName = (data["senderName"] as? String).orEmpty(),
                             text = (data["text"] as? String).orEmpty(),
-                            imageBase64 = (data["imageBase64"] as? String).orEmpty(),
-                            seenBy = seenBy,
-                            reactions = reactionsMap,
-                            edited = (data["edited"] as? Boolean) ?: false,
-                            replyToMessageId = (data["replyToMessageId"] as? String).orEmpty(),
-                            replyToSenderName = (data["replyToSenderName"] as? String).orEmpty(),
-                            replyToText = (data["replyToText"] as? String).orEmpty(),
-                            pinned = (data["pinned"] as? Boolean) ?: false,
-                            createdAtMillis = ms
+                            createdAt = data["createdAt"] as? Timestamp
                         )
                     }
                     messages.clear()
@@ -354,9 +335,9 @@ private fun PulseChatModularHost(
         callReg.remove()
     }
 
-    fun sendOrSaveMessage() {
+    fun sendOrSaveMessage(textInput: String = draftText) {
         val rId = activeRoomId ?: return
-        val text = draftText.trim()
+        val text = textInput.trim()
         val img = pendingPhotoBase64.trim()
         if (text.isEmpty() && img.isEmpty()) return
 
@@ -403,81 +384,33 @@ private fun PulseChatModularHost(
         val currentRoomId = activeRoomId
         if (currentRoomId != null) {
             val meta = roomMetaMap.value[currentRoomId] ?: RoomSummaryMeta()
-            Column(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
-                Surface(color = MaterialTheme.colorScheme.surface, tonalElevation = 2.dp, modifier = Modifier.fillMaxWidth()) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        TextButton(onClick = { activeRoomId = null }) {
-                            Text("鈫� Back")
-                        }
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = formatRoomDisplayLabel(currentRoomId, currentUserId, meta.peerLabel, meta.roomTitle),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.weight(1f)
-                        )
-                        if (!isFileSaverRoomId(currentRoomId) && !(currentRoomId.startsWith("dm_") || currentRoomId.startsWith("secret_"))) {
-                            TextButton(onClick = { infoRoomId = currentRoomId }) {
-                                Text("Info")
-                            }
-                        }
+            ChatRoomScreen(
+                currentUserId = currentUserId,
+                currentUserName = currentUserName,
+                userCoins = 100,
+                roomState = meta.roomTitle.ifBlank { currentRoomId },
+                messagesState = messages.toList(),
+                composerText = draftText,
+                onBackClick = { activeRoomId = null },
+                onComposerTextChanged = { draftText = it },
+                onSendMessage = { sendOrSaveMessage(it) },
+                onDeleteMessage = { msgId ->
+                    db.collection("rooms").document(currentRoomId)
+                        .collection("messages").document(msgId).delete()
+                },
+                onRenameRoom = { newTitle ->
+                    db.collection("rooms").document(currentRoomId)
+                        .set(mapOf("title" to newTitle, "updatedAt" to FieldValue.serverTimestamp()), SetOptions.merge())
+                },
+                onLeaveRoom = {
+                    roomIds.remove(currentRoomId)
+                    if (currentUserId.isNotBlank() && currentUserId != "user_local") {
+                        db.collection("users").document(currentUserId)
+                            .set(mapOf("joinedRooms" to FieldValue.arrayRemove(currentRoomId)), SetOptions.merge())
                     }
+                    activeRoomId = null
                 }
-
-                ChatRoomConversationSection(
-                    roomId = currentRoomId,
-                    meta = meta,
-                    messages = messages,
-                    currentUserId = currentUserId,
-                    currentUserName = currentUserName,
-                    draftText = draftText,
-                    pendingPhotoBase64 = pendingPhotoBase64,
-                    editingMessage = editingMessage,
-                    replyingToMessage = replyingToMessage,
-                    canSendInRoom = meta.canPostMessages(currentUserId),
-                    onDraftTextChange = { draftText = it },
-                    onPickPhotoClick = { photoPickerLauncher.launch("image/*") },
-                    onClearPendingPhoto = { pendingPhotoBase64 = "" },
-                    onCancelEditOrReply = {
-                        editingMessage = null
-                        replyingToMessage = null
-                    },
-                    onSendMessage = { sendOrSaveMessage() },
-                    onStartReply = { replyingToMessage = it },
-                    onStartEdit = {
-                        editingMessage = it
-                        draftText = it.text
-                    },
-                    onDeleteMessage = { msg ->
-                        db.collection("rooms").document(currentRoomId).collection("messages").document(msg.id).delete()
-                    },
-                    onToggleReaction = { msg, emoji ->
-                        val existing = msg.reactions[emoji].orEmpty().toMutableList()
-                        if (existing.contains(currentUserId)) existing.remove(currentUserId) else existing.add(currentUserId)
-                        db.collection("rooms").document(currentRoomId)
-                            .collection("messages").document(msg.id)
-                            .set(mapOf("reactions" to mapOf(emoji to existing)), SetOptions.merge())
-                    },
-                    onTogglePin = { msg ->
-                        db.collection("rooms").document(currentRoomId)
-                            .collection("messages").document(msg.id)
-                            .set(mapOf("pinned" to !msg.pinned), SetOptions.merge())
-                    },
-                    onOpenPhotoFullscreen = { b64, sender -> fullscreenPhoto = b64 to sender },
-                    onOpenSenderProfile = { uid, _ ->
-                        val found = allUsersList.firstOrNull { it.uid == uid }
-                        if (found != null) viewingProfile = found
-                    },
-                    onStartCall = { callType ->
-                        val partnerUid = extractDmPartnerUid(currentRoomId, currentUserId).orEmpty()
-                        startCallSessionInFirestore(db, currentRoomId, currentUserId, currentUserName, partnerUid, callType)
-                    },
-                    modifier = Modifier.weight(1f)
-                )
-            }
+            )
         } else {
             var menuOpen by remember { mutableStateOf(false) }
             Column(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
