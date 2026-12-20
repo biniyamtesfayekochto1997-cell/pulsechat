@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
@@ -153,9 +154,7 @@ private fun PulseChatRootHost(
         if (authenticatedUid.isBlank()) {
             EmailAuthGateScreen(
                 authManager = authManager,
-                onAuthenticated = { uid ->
-                    authenticatedUid = uid
-                }
+                onAuthenticated = { uid -> authenticatedUid = uid }
             )
         } else {
             key(authenticatedUid) {
@@ -194,24 +193,15 @@ private fun EmailAuthGateScreen(
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Text(
-            text = "PulseChat",
-            style = MaterialTheme.typography.headlineMedium,
-            fontWeight = FontWeight.Bold
-        )
+        Text("Pulse", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
         Spacer(modifier = Modifier.height(6.dp))
         Text(
-            text = if (isSignUpMode) {
-                "Create a secure account with email verification"
-            } else {
-                "Sign in with your verified email account"
-            },
+            text = if (isSignUpMode) "Create a secure account with email verification"
+            else "Sign in with your verified email account",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
-
         Spacer(modifier = Modifier.height(20.dp))
-
         OutlinedTextField(
             value = emailInput,
             onValueChange = { emailInput = it },
@@ -220,39 +210,24 @@ private fun EmailAuthGateScreen(
             enabled = !isLoading,
             modifier = Modifier.fillMaxWidth()
         )
-
         Spacer(modifier = Modifier.height(12.dp))
-
         OutlinedTextField(
             value = passwordInput,
             onValueChange = { passwordInput = it },
             label = { Text("Password") },
             singleLine = true,
             enabled = !isLoading,
-            visualTransformation = if (passwordVisible) {
-                VisualTransformation.None
-            } else {
-                PasswordVisualTransformation()
-            },
+            visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
             trailingIcon = {
                 IconButton(onClick = { passwordVisible = !passwordVisible }) {
                     Icon(
-                        imageVector = if (passwordVisible) {
-                            Icons.Filled.VisibilityOff
-                        } else {
-                            Icons.Filled.Visibility
-                        },
-                        contentDescription = if (passwordVisible) {
-                            "Hide password"
-                        } else {
-                            "Show password"
-                        }
+                        imageVector = if (passwordVisible) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                        contentDescription = if (passwordVisible) "Hide password" else "Show password"
                     )
                 }
             },
             modifier = Modifier.fillMaxWidth()
         )
-
         if (isSignUpMode) {
             Spacer(modifier = Modifier.height(6.dp))
             Text(
@@ -262,23 +237,16 @@ private fun EmailAuthGateScreen(
                 modifier = Modifier.fillMaxWidth()
             )
         }
-
         statusMessage?.let { msg ->
             Spacer(modifier = Modifier.height(10.dp))
             Text(
                 text = msg,
                 style = MaterialTheme.typography.bodySmall,
-                color = if (isErrorMessage) {
-                    MaterialTheme.colorScheme.error
-                } else {
-                    MaterialTheme.colorScheme.primary
-                },
+                color = if (isErrorMessage) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
                 modifier = Modifier.fillMaxWidth()
             )
         }
-
         Spacer(modifier = Modifier.height(18.dp))
-
         Button(
             onClick = {
                 isLoading = true
@@ -294,19 +262,13 @@ private fun EmailAuthGateScreen(
                         }
                     }
                 } else {
-                    authManager.signInWithEmail(
-                        email = emailInput,
-                        password = passwordInput,
-                        requireVerifiedEmail = true
-                    ) { ok, message ->
+                    authManager.signInWithEmail(emailInput, passwordInput, true) { ok, message ->
                         isLoading = false
                         isErrorMessage = !ok
                         statusMessage = message
                         if (ok) {
                             val uid = authManager.currentUser()?.uid.orEmpty()
-                            if (uid.isNotBlank()) {
-                                onAuthenticated(uid)
-                            }
+                            if (uid.isNotBlank()) onAuthenticated(uid)
                         }
                     }
                 }
@@ -315,22 +277,13 @@ private fun EmailAuthGateScreen(
             modifier = Modifier.fillMaxWidth()
         ) {
             Text(
-                text = if (isLoading) {
-                    "Please wait..."
-                } else if (isSignUpMode) {
-                    "Sign Up & Send Link"
-                } else {
-                    "Sign In"
-                }
+                if (isLoading) "Please wait..."
+                else if (isSignUpMode) "Sign Up & Send Link"
+                else "Sign In"
             )
         }
-
         Spacer(modifier = Modifier.height(8.dp))
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             TextButton(
                 onClick = {
                     isSignUpMode = !isSignUpMode
@@ -339,15 +292,8 @@ private fun EmailAuthGateScreen(
                 },
                 enabled = !isLoading
             ) {
-                Text(
-                    if (isSignUpMode) {
-                        "Already have an account? Sign In"
-                    } else {
-                        "Need an account? Sign Up"
-                    }
-                )
+                Text(if (isSignUpMode) "Already have an account? Sign In" else "Need an account? Sign Up")
             }
-
             TextButton(
                 onClick = {
                     isLoading = true
@@ -359,9 +305,7 @@ private fun EmailAuthGateScreen(
                     }
                 },
                 enabled = !isLoading
-            ) {
-                Text("Reset Password")
-            }
+            ) { Text("Reset Password") }
         }
     }
 }
@@ -429,30 +373,27 @@ private fun PulseChatModularHost(
 
         val editing = editingMessage
         if (editing != null) {
-            db.collection("rooms").document(rId)
-                .collection("messages").document(editing.id)
+            db.collection("rooms").document(rId).collection("messages").document(editing.id)
                 .set(mapOf("text" to text, "edited" to true), SetOptions.merge())
             editingMessage = null
             draftText = ""
             return
         }
 
-        val optimisticId = "local_${System.currentTimeMillis()}"
-        val optimisticMsg = RoomMessage(
-            id = optimisticId,
-            senderId = currentUserId,
-            senderName = currentUserName,
-            text = if (text.isNotBlank()) text else "Photo",
-            createdAt = Timestamp.now()
+        messages.add(
+            RoomMessage(
+                id = "local_${System.currentTimeMillis()}",
+                senderId = currentUserId,
+                senderName = currentUserName,
+                text = if (text.isNotBlank()) text else "Photo",
+                createdAt = Timestamp.now()
+            )
         )
-        messages.add(optimisticMsg)
-
         val previewLabel = when {
             text.isNotBlank() && img.isNotBlank() -> "$text [Photo]"
             img.isNotBlank() -> "Photo"
             else -> text
         }
-
         draftText = ""
         pendingPhotoBase64 = ""
         replyingToMessage = null
@@ -483,29 +424,17 @@ private fun PulseChatModularHost(
         )
     }
 
-    val photoPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent()
-    ) { uri: Uri? ->
+    val photoPickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
         if (uri != null) {
-            val encoded = uriToCompressedBase64(
-                context = context,
-                uri = uri,
-                maxDimension = 760,
-                quality = 62,
-                maxBase64Chars = 240_000
-            )
+            val encoded = uriToCompressedBase64(context, uri, maxDimension = 760, quality = 62, maxBase64Chars = 240_000)
             if (encoded != null) {
                 pendingPhotoBase64 = encoded
-                if (activeRoomId != null) {
-                    sendOrSaveMessage(textInput = draftText, overridePhotoBase64 = encoded)
-                }
+                if (activeRoomId != null) sendOrSaveMessage(textInput = draftText, overridePhotoBase64 = encoded)
             }
         }
     }
 
-    val storyPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent()
-    ) { uri: Uri? ->
+    val storyPickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
         if (uri != null) {
             pendingStoryUri = uri
             storyCaptionInput = ""
@@ -537,9 +466,7 @@ private fun PulseChatModularHost(
         }
         ensureGeneralPulseRoomExists(db, currentUserId)
         ensureFileSaverRoomForUser(db, currentUserId) { saverId ->
-            if (!roomIds.contains(saverId)) {
-                roomIds.add(0, saverId)
-            }
+            if (!roomIds.contains(saverId)) roomIds.add(0, saverId)
         }
     }
 
@@ -575,18 +502,13 @@ private fun PulseChatModularHost(
 
     LaunchedEffect(currentUserId) {
         if (currentUserId.isBlank()) return@LaunchedEffect
-        db.collection("stories")
-            .orderBy("createdAtMillis", Query.Direction.DESCENDING)
+        db.collection("stories").orderBy("createdAtMillis", Query.Direction.DESCENDING)
             .addSnapshotListener { snap, _ ->
                 if (snap != null) {
-                    val parsed = snap.documents.mapNotNull { d ->
-                        parsePhotoStoryDoc(d.id, d.data.orEmpty())
-                    }
                     stories.clear()
-                    stories.addAll(parsed)
+                    stories.addAll(snap.documents.mapNotNull { parsePhotoStoryDoc(it.id, it.data.orEmpty()) })
                 }
             }
-
         db.collection("users").limit(100).addSnapshotListener { snap, _ ->
             if (snap != null) {
                 allUsersList = snap.documents.mapNotNull { d ->
@@ -635,8 +557,7 @@ private fun PulseChatModularHost(
         var msgReg: ListenerRegistration? = null
         var callReg: ListenerRegistration? = null
 
-        msgReg = db.collection("rooms").document(rId)
-            .collection("messages")
+        msgReg = db.collection("rooms").document(rId).collection("messages")
             .orderBy("createdAt", Query.Direction.ASCENDING)
             .addSnapshotListener { snap, _ ->
                 if (snap != null) {
@@ -644,16 +565,15 @@ private fun PulseChatModularHost(
                         val data = d.data.orEmpty()
                         val rawText = (data["text"] as? String).orEmpty()
                         val rawImg = (data["imageBase64"] as? String).orEmpty()
-                        val displayText = when {
-                            rawText.isNotBlank() && rawImg.isNotBlank() -> "$rawText [Photo]"
-                            rawImg.isNotBlank() -> "Photo"
-                            else -> rawText
-                        }
                         RoomMessage(
                             id = d.id,
                             senderId = (data["senderId"] as? String).orEmpty(),
                             senderName = (data["senderName"] as? String).orEmpty(),
-                            text = displayText,
+                            text = when {
+                                rawText.isNotBlank() && rawImg.isNotBlank() -> "$rawText [Photo]"
+                                rawImg.isNotBlank() -> "Photo"
+                                else -> rawText
+                            },
                             createdAt = data["createdAt"] as? Timestamp
                         )
                     }
@@ -662,14 +582,13 @@ private fun PulseChatModularHost(
                 }
             }
 
-        callReg = db.collection("rooms").document(rId)
-            .collection("calls").document("active")
+        callReg = db.collection("rooms").document(rId).collection("calls").document("active")
             .addSnapshotListener { doc, _ ->
                 if (doc != null && doc.exists()) {
                     val d = doc.data.orEmpty()
                     val status = (d["status"] as? String).orEmpty()
-                    if (status == "ringing" || status == "accepted") {
-                        activeCall = ActiveCallSession(
+                    activeCall = if (status == "ringing" || status == "accepted") {
+                        ActiveCallSession(
                             roomId = rId,
                             callerUid = (d["callerUid"] as? String).orEmpty(),
                             callerName = (d["callerName"] as? String).orEmpty(),
@@ -677,15 +596,11 @@ private fun PulseChatModularHost(
                             callType = (d["callType"] as? String).orEmpty().ifBlank { "audio" },
                             status = status
                         )
-                    } else {
-                        activeCall = null
-                    }
+                    } else null
                 }
             }
 
-        while (activeRoomId == rId) {
-            delay(500L)
-        }
+        while (activeRoomId == rId) delay(500L)
         msgReg.remove()
         callReg.remove()
     }
@@ -696,15 +611,10 @@ private fun PulseChatModularHost(
             val meta = roomMetaMap.value[currentRoomId] ?: RoomSummaryMeta()
             Column(modifier = Modifier.fillMaxSize()) {
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .statusBarsPadding()
-                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                    modifier = Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 12.dp, vertical = 4.dp),
                     horizontalArrangement = Arrangement.End
                 ) {
-                    TextButton(onClick = { photoPickerLauncher.launch("image/*") }) {
-                        Text("Send Photo")
-                    }
+                    TextButton(onClick = { photoPickerLauncher.launch("image/*") }) { Text("Send Photo") }
                 }
                 Box(modifier = Modifier.weight(1f)) {
                     ChatRoomScreen(
@@ -718,8 +628,7 @@ private fun PulseChatModularHost(
                         onComposerTextChanged = { draftText = it },
                         onSendMessage = { sendOrSaveMessage(it) },
                         onDeleteMessage = { msgId ->
-                            db.collection("rooms").document(currentRoomId)
-                                .collection("messages").document(msgId).delete()
+                            db.collection("rooms").document(currentRoomId).collection("messages").document(msgId).delete()
                         },
                         onRenameRoom = { newTitle ->
                             db.collection("rooms").document(currentRoomId)
@@ -745,7 +654,7 @@ private fun PulseChatModularHost(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "PulseChat",
+                            text = "Pulse",
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.weight(1f)
@@ -775,25 +684,13 @@ private fun PulseChatModularHost(
                                 )
                                 DropdownMenuItem(
                                     text = { Text("Join by Code") },
-                                    onClick = {
-                                        menuOpen = false
-                                        showJoinCodeDialog = true
-                                    }
+                                    onClick = { menuOpen = false; showJoinCodeDialog = true }
                                 )
                                 DropdownMenuItem(
                                     text = { Text("Blocked Users (${blockedUsers.value.size})") },
-                                    onClick = {
-                                        menuOpen = false
-                                        showBlockedDialog = true
-                                    }
+                                    onClick = { menuOpen = false; showBlockedDialog = true }
                                 )
-                                DropdownMenuItem(
-                                    text = { Text("Sign Out") },
-                                    onClick = {
-                                        menuOpen = false
-                                        onSignOut()
-                                    }
-                                )
+                                DropdownMenuItem(text = { Text("Sign Out") }, onClick = { menuOpen = false; onSignOut() })
                             }
                         }
                     }
@@ -860,6 +757,15 @@ private fun PulseChatModularHost(
                     },
                     modifier = Modifier.weight(1f)
                 )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(onClick = { selectedFilter = "ALL" }, modifier = Modifier.weight(1f)) { Text("Chat") }
+                    OutlinedButton(onClick = { showCreateRoomDialog = true }, modifier = Modifier.weight(1f)) { Text("+ Room") }
+                    OutlinedButton(onClick = { showJoinCodeDialog = true }, modifier = Modifier.weight(1f)) { Text("Join Code") }
+                }
             }
         }
 
@@ -874,7 +780,6 @@ private fun PulseChatModularHost(
                 onDismiss = { showCreateRoomDialog = false }
             )
         }
-
         if (showJoinCodeDialog) {
             JoinRoomByCodeDialog(
                 onJoinCode = { code ->
@@ -886,7 +791,6 @@ private fun PulseChatModularHost(
                 onDismiss = { showJoinCodeDialog = false }
             )
         }
-
         if (showDirectChatDialog) {
             DirectMessageByUsernameDialog(
                 onStartChat = { rawHandle ->
@@ -909,33 +813,23 @@ private fun PulseChatModularHost(
                 onDismiss = { showDirectChatDialog = false }
             )
         }
-
         if (showSearchUsersDialog) {
             val filteredUsers = remember(allUsersList, userSearchQuery) {
                 val q = userSearchQuery.trim().lowercase()
                 if (q.isBlank()) allUsersList
-                else allUsersList.filter {
-                    it.displayName.lowercase().contains(q) || it.username.lowercase().contains(q)
-                }
+                else allUsersList.filter { it.displayName.lowercase().contains(q) || it.username.lowercase().contains(q) }
             }
             SearchUsersDialog(
                 query = userSearchQuery,
                 onQueryChange = { userSearchQuery = it },
                 candidates = filteredUsers,
-                onSelectUser = { user ->
-                    showSearchUsersDialog = false
-                    viewingProfile = user
-                },
+                onSelectUser = { user -> showSearchUsersDialog = false; viewingProfile = user },
                 onDismiss = { showSearchUsersDialog = false }
             )
         }
-
         if (showAddStoryDialog && pendingStoryUri != null) {
             AlertDialog(
-                onDismissRequest = {
-                    showAddStoryDialog = false
-                    pendingStoryUri = null
-                },
+                onDismissRequest = { showAddStoryDialog = false; pendingStoryUri = null },
                 title = { Text("New 24h Story") },
                 text = {
                     OutlinedTextField(
@@ -947,84 +841,46 @@ private fun PulseChatModularHost(
                     )
                 },
                 confirmButton = {
-                    Button(
-                        onClick = {
-                            val uri = pendingStoryUri ?: return@Button
-                            publishPhotoStoryToFirestore(
-                                db = db,
-                                context = context,
-                                imageUri = uri,
-                                caption = storyCaptionInput,
-                                ownerUid = currentUserId,
-                                ownerName = currentUserName,
-                                ownerUsername = currentUserUsername,
-                                ownerAvatarBase64 = currentUserAvatarBase64
-                            ) { _, _ -> }
-                            showAddStoryDialog = false
-                            pendingStoryUri = null
-                        }
-                    ) { Text("Post") }
+                    Button(onClick = {
+                        val uri = pendingStoryUri ?: return@Button
+                        publishPhotoStoryToFirestore(db, context, uri, storyCaptionInput, currentUserId, currentUserName, currentUserUsername, currentUserAvatarBase64) { _, _ -> }
+                        showAddStoryDialog = false; pendingStoryUri = null
+                    }) { Text("Post") }
                 },
-                dismissButton = {
-                    TextButton(
-                        onClick = {
-                            showAddStoryDialog = false
-                            pendingStoryUri = null
-                        }
-                    ) { Text("Cancel") }
-                }
+                dismissButton = { TextButton(onClick = { showAddStoryDialog = false; pendingStoryUri = null }) { Text("Cancel") } }
             )
         }
-
         viewingStory?.let { story ->
             StoryViewerDialog(
                 story = story,
                 isMine = story.ownerUid == currentUserId,
                 onEditStory = { viewingStory = null },
-                onDeleteStory = { id ->
-                    deleteExpiredOrOwnStoryInFirestore(db, id)
-                    viewingStory = null
-                },
+                onDeleteStory = { id -> deleteExpiredOrOwnStoryInFirestore(db, id); viewingStory = null },
                 onDismiss = { viewingStory = null }
             )
         }
-
         activeCall?.let { call ->
             ActiveCallOverlayDialog(
                 call = call,
                 currentUserId = currentUserId,
                 peerAvatarBase64 = "",
                 onAcceptCall = { updateCallStatusInFirestore(db, call.roomId, "accepted") },
-                onRejectOrEndCall = {
-                    updateCallStatusInFirestore(db, call.roomId, "ended")
-                    activeCall = null
-                }
+                onRejectOrEndCall = { updateCallStatusInFirestore(db, call.roomId, "ended"); activeCall = null }
             )
         }
-
         fullscreenPhoto?.let { (b64, sender) ->
-            ChatPhotoFullscreenDialog(
-                photoBase64 = b64,
-                senderName = sender,
-                onDismiss = { fullscreenPhoto = null }
-            )
+            ChatPhotoFullscreenDialog(photoBase64 = b64, senderName = sender, onDismiss = { fullscreenPhoto = null })
         }
-
         viewingProfile?.let { prof ->
-            val isBl = isUserInBlockedSet(prof.uid, blockedUsers.value) ||
-                isUserInBlockedSet(prof.username, blockedUsers.value)
+            val isBl = isUserInBlockedSet(prof.uid, blockedUsers.value) || isUserInBlockedSet(prof.username, blockedUsers.value)
             TelegramUserProfileDialog(
                 profile = prof,
                 isBlocked = isBl,
                 onToggleBlock = {
                     val key = prof.username.ifBlank { prof.uid }
-                    val updated = blockedUsers.value.toMutableSet()
-                    if (isBl) updated.remove(key) else updated.add(key)
+                    val updated = blockedUsers.value.toMutableSet().apply { if (isBl) remove(key) else add(key) }
                     blockedUsers.value = updated
-                    if (currentUserId.isNotBlank()) {
-                        db.collection("users").document(currentUserId)
-                            .set(mapOf("blockedUsers" to updated.toList()), SetOptions.merge())
-                    }
+                    if (currentUserId.isNotBlank()) db.collection("users").document(currentUserId).set(mapOf("blockedUsers" to updated.toList()), SetOptions.merge())
                 },
                 onSendMessageClick = {
                     if (prof.uid.isNotBlank() && prof.uid != currentUserId) {
@@ -1038,7 +894,6 @@ private fun PulseChatModularHost(
                 onDismiss = { viewingProfile = null }
             )
         }
-
         if (showEditProfileDialog) {
             EditTelegramProfileDialog(
                 initialProfile = TelegramProfileInfo(
@@ -1053,38 +908,23 @@ private fun PulseChatModularHost(
                 ),
                 currentUid = currentUserId,
                 onSave = { name, uname, phone, bio, color, avatarB64 ->
-                    saveUserProfileToFirestore(
-                        db = db,
-                        uid = currentUserId,
-                        displayName = name,
-                        username = uname,
-                        phoneNumber = phone,
-                        bio = bio,
-                        avatarColorHex = color,
-                        avatarBase64 = avatarB64,
-                        previousUsername = currentUserUsername
-                    ) { _, _ -> }
+                    saveUserProfileToFirestore(db, currentUserId, name, uname, phone, bio, color, avatarB64, currentUserUsername) { _, _ -> }
                     showEditProfileDialog = false
                 },
                 onDismiss = { showEditProfileDialog = false }
             )
         }
-
         if (showBlockedDialog) {
             BlockedUsersSheetDialog(
                 blockedUsers = blockedUsers.value.toList(),
                 onUnblockUser = { entry ->
                     val updated = blockedUsers.value.toMutableSet().apply { remove(entry) }
                     blockedUsers.value = updated
-                    if (currentUserId.isNotBlank()) {
-                        db.collection("users").document(currentUserId)
-                            .set(mapOf("blockedUsers" to updated.toList()), SetOptions.merge())
-                    }
+                    if (currentUserId.isNotBlank()) db.collection("users").document(currentUserId).set(mapOf("blockedUsers" to updated.toList()), SetOptions.merge())
                 },
                 onDismiss = { showBlockedDialog = false }
             )
         }
-
         infoRoomId?.let { rId ->
             val meta = roomMetaMap.value[rId] ?: RoomSummaryMeta()
             RoomGroupInfoDialog(
@@ -1093,21 +933,13 @@ private fun PulseChatModularHost(
                 currentUid = currentUserId,
                 onSaveRoomInfo = { newTitle, newDesc, newRules ->
                     db.collection("rooms").document(rId).set(
-                        mapOf(
-                            "title" to newTitle,
-                            "description" to newDesc,
-                            "rulesText" to newRules,
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        ),
+                        mapOf("title" to newTitle, "description" to newDesc, "rulesText" to newRules, "updatedAt" to FieldValue.serverTimestamp()),
                         SetOptions.merge()
                     )
                 },
                 onLeaveOrDeleteRoom = {
                     roomIds.remove(rId)
-                    if (currentUserId.isNotBlank()) {
-                        db.collection("users").document(currentUserId)
-                            .set(mapOf("joinedRooms" to FieldValue.arrayRemove(rId)), SetOptions.merge())
-                    }
+                    if (currentUserId.isNotBlank()) db.collection("users").document(currentUserId).set(mapOf("joinedRooms" to FieldValue.arrayRemove(rId)), SetOptions.merge())
                     infoRoomId = null
                     if (activeRoomId == rId) activeRoomId = null
                 },
