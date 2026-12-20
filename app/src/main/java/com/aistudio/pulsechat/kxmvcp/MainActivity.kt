@@ -49,8 +49,28 @@ import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.SetOptions
 import kotlinx.coroutines.delay
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
-internal object PulseRtcCallManager {
+internal fun formatMessageTimestamp(timestampMillis: Long): String {
+    if (timestampMillis <= 0L) return ""
+    return try {
+        SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(timestampMillis))
+    } catch (_: Exception) {
+        ""
+    }
+}
+
+internal fun RoomSummaryMeta.canPostMessages(uid: String): Boolean {
+    if (uid.isBlank()) return false
+    return when (roomKind) {
+        ChatRoomKind.CHANNEL -> ownerUid == uid || admins.contains(uid)
+        ChatRoomKind.GROUP, ChatRoomKind.DIRECT, ChatRoomKind.SECRET_CHAT, ChatRoomKind.FILE_SAVER -> true
+    }
+}
+
+internal object CallAudioController {
     fun configureCallAudioSession(context: Context, isVideo: Boolean, speakerOn: Boolean) {
         val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
         try {
@@ -249,13 +269,10 @@ private fun PulseChatModularHost(
                         roomKind = kind,
                         description = (data["description"] as? String).orEmpty(),
                         rulesText = (data["rulesText"] as? String).orEmpty(),
-                        joinCode = (data["joinCode"] as? String).orEmpty(),
                         ownerUid = (data["ownerUid"] as? String).orEmpty(),
                         admins = admins,
                         moderators = moderators,
-                        memberCount = members.size,
                         lastText = (data["lastMessage"] as? String).orEmpty().ifBlank { prev.lastText },
-                        lastSenderName = (data["lastSenderName"] as? String).orEmpty(),
                         lastTime = formatMessageTimestamp(lastTs),
                         lastActivityMillis = lastTs
                     )
@@ -761,6 +778,8 @@ private fun PulseChatModularHost(
                     uid = currentUserId,
                     displayName = currentUserName,
                     username = currentUserUsername,
+                    phoneNumber = "",
+                    bio = "",
                     avatarBase64 = currentUserAvatarBase64,
                     avatarColorHex = currentUserAvatarColor,
                     isCurrentUser = true
