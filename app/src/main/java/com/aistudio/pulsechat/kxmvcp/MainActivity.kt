@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -110,6 +111,12 @@ private data class LiveChatBubble(
     val imageBase64: String,
     val seenBy: List<String>,
     val timeLabel: String
+)
+
+private data class RoomReceiptInfo(
+    val unreadCount: Int = 0,
+    val lastSenderId: String = "",
+    val lastSeenBy: List<String> = emptyList()
 )
 
 internal fun formatMessageTimestamp(timestampMillis: Long): String {
@@ -580,6 +587,13 @@ private fun InternalChatRoomView(
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
         }.getOrNull()
     }
+    val listState = rememberLazyListState()
+
+    LaunchedEffect(bubbles.size) {
+        if (bubbles.isNotEmpty()) {
+            listState.animateScrollToItem(bubbles.lastIndex)
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -663,6 +677,7 @@ private fun InternalChatRoomView(
         }
 
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth(),
@@ -809,6 +824,93 @@ private fun InternalChatRoomView(
 }
 
 @Composable
+private fun FrontReceiptsStripOverlay(
+    roomIds: List<String>,
+    roomMetaMap: Map<String, RoomSummaryMeta>,
+    receiptMap: Map<String, RoomReceiptInfo>,
+    currentUserId: String,
+    onOpenRoom: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val activeRooms = remember(roomIds.toList(), roomMetaMap, receiptMap, currentUserId) {
+        roomIds.distinct().mapNotNull { rId ->
+            val rec = receiptMap[rId] ?: RoomReceiptInfo()
+            val meta = roomMetaMap[rId]
+            val title = meta?.roomTitle.orEmpty().ifBlank { rId }
+            val isMineLast = rec.lastSenderId.isNotBlank() && rec.lastSenderId == currentUserId
+            val isSeenByOther = rec.lastSeenBy.any { it.isNotBlank() && it != currentUserId }
+            if (rec.unreadCount > 0 || isMineLast) {
+                Triple(rId to title, rec.unreadCount, isMineLast to isSeenByOther)
+            } else {
+                null
+            }
+        }
+    }
+
+    if (activeRooms.isEmpty()) return
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        activeRooms.take(3).forEach { (idTitle, unread, mineSeen) ->
+            val (rId, title) = idTitle
+            val (isMine, isSeen) = mineSeen
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onOpenRoom(rId) }
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (isMine) {
+                        Icon(
+                            imageVector = if (isSeen) Icons.Rounded.DoneAll else Icons.Rounded.Check,
+                            contentDescription = if (isSeen) "Seen" else "Sent",
+                            tint = if (isSeen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                    }
+                    if (unread > 0) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.primary,
+                            shape = CircleShape
+                        ) {
+                            Text(
+                                text = unread.toString(),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun PulseChatModularHost(
     db: FirebaseFirestore,
     auth: FirebaseAuth,
@@ -827,7 +929,7 @@ private fun PulseChatModularHost(
 
     val roomIds = remember(currentUserId) { mutableStateListOf<String>() }
     val roomMetaMap = remember(currentUserId) { mutableStateOf(emptyMap<String, RoomSummaryMeta>()) }
-    val roomUnreadCountMap = remember(currentUserId) { mutableStateOf(emptyMap<String, Int>()) }
+    val roomReceiptMap = remember(currentUserId) { mutableStateOf(emptyMap<String, RoomReceiptInfo>()) }
     val stories = remember(currentUserId) { mutableStateListOf<PhotoStoryItem>() }
     val blockedUsers = remember(currentUserId) { mutableStateOf(emptySet<String>()) }
 
@@ -1130,18 +1232,30 @@ private fun PulseChatModularHost(
             }
 
             db.collection("rooms").document(rId).collection("messages")
+                .orderBy("createdAt", Query.Direction.ASCENDING)
                 .addSnapshotListener { snap, _ ->
-                    if (snap != null && activeRoomId != rId) {
-                        val incomingCount = snap.documents.count { doc ->
-                            val d = doc.data.orEmpty()
-                            val sender = (d["senderId"] as? String).orEmpty()
-                            @Suppress("UNCHECKED_CAST")
-                            val seenList = (d["seenBy"] as? List<*>)?.mapNotNull { it?.toString() } ?: emptyList()
-                            sender.isNotBlank() && sender != currentUserId && !seenList.contains(currentUserId)
+                    if (snap != null) {
+                        val incomingCount = if (activeRoomId == rId) 0 else {
+                            snap.documents.count { doc ->
+                                val d = doc.data.orEmpty()
+                                val sender = (d["senderId"] as? String).orEmpty()
+                                @Suppress("UNCHECKED_CAST")
+                                val seenList = (d["seenBy"] as? List<*>)?.mapNotNull { it?.toString() } ?: emptyList()
+                                sender.isNotBlank() && sender != currentUserId && !seenList.contains(currentUserId)
+                            }
                         }
-                        val nextCounts = roomUnreadCountMap.value.toMutableMap()
-                        nextCounts[rId] = incomingCount
-                        roomUnreadCountMap.value = nextCounts
+                        val lastDocData = snap.documents.lastOrNull()?.data.orEmpty()
+                        val lastSender = (lastDocData["senderId"] as? String).orEmpty()
+                        @Suppress("UNCHECKED_CAST")
+                        val lastSeen = (lastDocData["seenBy"] as? List<*>)?.mapNotNull { it?.toString() } ?: emptyList()
+
+                        val nextReceipts = roomReceiptMap.value.toMutableMap()
+                        nextReceipts[rId] = RoomReceiptInfo(
+                            unreadCount = incomingCount,
+                            lastSenderId = lastSender,
+                            lastSeenBy = lastSeen
+                        )
+                        roomReceiptMap.value = nextReceipts
                     }
                 }
         }
@@ -1150,9 +1264,10 @@ private fun PulseChatModularHost(
     LaunchedEffect(currentUserId, activeRoomId) {
         val rId: String = activeRoomId ?: return@LaunchedEffect
         if (currentUserId.isBlank()) return@LaunchedEffect
-        val clearedCounts = roomUnreadCountMap.value.toMutableMap()
-        clearedCounts[rId] = 0
-        roomUnreadCountMap.value = clearedCounts
+        val clearedReceipts = roomReceiptMap.value.toMutableMap()
+        val existingRec = clearedReceipts[rId] ?: RoomReceiptInfo()
+        clearedReceipts[rId] = existingRec.copy(unreadCount = 0)
+        roomReceiptMap.value = clearedReceipts
 
         var msgReg: ListenerRegistration? = null
         var callReg: ListenerRegistration? = null
@@ -1230,8 +1345,8 @@ private fun PulseChatModularHost(
         lastSeenLabel = "online"
     )
 
-    val totalIncomingCount = remember(roomUnreadCountMap.value) {
-        roomUnreadCountMap.value.values.sum()
+    val totalIncomingCount = remember(roomReceiptMap.value) {
+        roomReceiptMap.value.values.sumOf { it.unreadCount }
     }
 
     Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
@@ -1389,6 +1504,14 @@ private fun PulseChatModularHost(
                             markStoryViewedInFirestore(db, story.id, currentUserId, currentUserName)
                         }
                     }
+                )
+
+                FrontReceiptsStripOverlay(
+                    roomIds = roomIds,
+                    roomMetaMap = roomMetaMap.value,
+                    receiptMap = roomReceiptMap.value,
+                    currentUserId = currentUserId,
+                    onOpenRoom = { activeRoomId = it }
                 )
 
                 ChatRoomListSection(
