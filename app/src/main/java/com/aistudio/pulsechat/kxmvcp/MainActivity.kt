@@ -1,18 +1,15 @@
 package com.aistudio.pulsechat.kxmvcp
 
 import android.content.Context
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.media.AudioAttributes
 import android.media.AudioManager
 import android.media.ToneGenerator
 import android.net.Uri
 import android.os.Bundle
-import android.util.Base64
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -22,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -50,114 +48,7 @@ import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.SetOptions
-import java.io.ByteArrayOutputStream
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
-import kotlin.math.max
-
-enum class ChatRoomKind(val wireValue: String, val label: String, val badgeSymbol: String) {
-    GROUP("group", "Group", "👥"),
-    CHANNEL("channel", "Channel", "📢");
-
-    companion object {
-        fun fromWire(raw: String?): ChatRoomKind {
-            return entries.firstOrNull { it.wireValue.equals(raw?.trim(), ignoreCase = true) } ?: GROUP
-        }
-    }
-}
-
-enum class RoomMemberRole(val label: String) {
-    OWNER("Owner"),
-    ADMIN("Admin"),
-    MODERATOR("Moderator"),
-    MEMBER("Member")
-}
-
-enum class PhoneVisibilityMode(val wireValue: String, val label: String) {
-    EVERYBODY("everybody", "Everybody"),
-    MY_CONTACTS("my_contacts", "My Contacts"),
-    NOBODY("nobody", "Nobody");
-
-    companion object {
-        fun fromWire(raw: String?): PhoneVisibilityMode {
-            return entries.firstOrNull { it.wireValue.equals(raw?.trim(), ignoreCase = true) } ?: EVERYBODY
-        }
-    }
-}
-
-enum class PhoneFindabilityMode(val wireValue: String, val label: String) {
-    EVERYBODY("everybody", "Everybody"),
-    MY_CONTACTS("my_contacts", "My Contacts");
-
-    companion object {
-        fun fromWire(raw: String?): PhoneFindabilityMode {
-            return entries.firstOrNull { it.wireValue.equals(raw?.trim(), ignoreCase = true) } ?: EVERYBODY
-        }
-    }
-}
-
-data class TelegramProfileInfo(
-    val uid: String = "",
-    val displayName: String = "PulseChat User",
-    val username: String = "",
-    val phoneNumber: String = "",
-    val bio: String = "",
-    val coins: Int? = null,
-    val avatarColorHex: Long = 0xFF22C55E,
-    val avatarBase64: String = "",
-    val isCurrentUser: Boolean = false,
-    val lastSeenLabel: String = "PulseChat member",
-    val showPhoneToOthers: Boolean = true,
-    val showLastSeenToOthers: Boolean = true,
-    val phoneVisibility: PhoneVisibilityMode = PhoneVisibilityMode.EVERYBODY,
-    val phoneFindability: PhoneFindabilityMode = PhoneFindabilityMode.EVERYBODY,
-    val alwaysAllowPhoneUsers: List<String> = emptyList()
-)
-
-data class RoomSummaryMeta(
-    val roomTitle: String = "",
-    val roomKind: ChatRoomKind = ChatRoomKind.GROUP,
-    val description: String = "",
-    val rulesText: String = "",
-    val joinCode: String = "",
-    val ownerUid: String = "",
-    val admins: List<String> = emptyList(),
-    val moderators: List<String> = emptyList(),
-    val memberCount: Int = 0,
-    val onlineCount: Int = 0,
-    val createdDateLabel: String = "",
-    val lastText: String = "",
-    val lastSenderName: String = "",
-    val lastSenderId: String = "",
-    val lastTime: String = "",
-    val lastActivityMillis: Long = 0L,
-    val unreadCount: Int = 0,
-    val peerLabel: String? = null,
-    val peerAvatarBase64: String = ""
-) {
-    fun roleFor(uid: String): RoomMemberRole {
-        val clean = uid.trim()
-        if (clean.isBlank()) return RoomMemberRole.MEMBER
-        return when {
-            ownerUid.isNotBlank() && ownerUid == clean -> RoomMemberRole.OWNER
-            admins.contains(clean) -> RoomMemberRole.ADMIN
-            moderators.contains(clean) -> RoomMemberRole.MODERATOR
-            else -> RoomMemberRole.MEMBER
-        }
-    }
-
-    fun canEditRulesAndSettings(uid: String): Boolean {
-        return roleFor(uid) in setOf(RoomMemberRole.OWNER, RoomMemberRole.ADMIN)
-    }
-
-    fun canPostMessages(uid: String): Boolean {
-        if (roomKind == ChatRoomKind.GROUP) return true
-        val clean = uid.trim()
-        if (clean.isBlank() || clean == "user_local") return false
-        return roleFor(clean) in setOf(RoomMemberRole.OWNER, RoomMemberRole.ADMIN, RoomMemberRole.MODERATOR)
-    }
-}
+import kotlinx.coroutines.delay
 
 internal object PulseRtcCallManager {
     fun configureCallAudioSession(context: Context, isVideo: Boolean, speakerOn: Boolean) {
@@ -189,214 +80,6 @@ internal object PulseRtcCallManager {
     }
 }
 
-internal fun base64ToBitmap(base64Str: String): Bitmap? {
-    if (base64Str.isBlank()) return null
-    return try {
-        val clean = base64Str.substringAfter("base64,", base64Str).trim()
-        val bytes = Base64.decode(clean, Base64.DEFAULT)
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-    } catch (_: Exception) {
-        null
-    }
-}
-
-internal fun uriToCompressedBase64(
-    context: Context,
-    uri: Uri,
-    maxDimension: Int,
-    quality: Int,
-    maxBase64Chars: Int
-): String? {
-    return try {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        context.contentResolver.openInputStream(uri)?.use { stream ->
-            BitmapFactory.decodeStream(stream, null, bounds)
-        }
-        val origW = bounds.outWidth
-        val origH = bounds.outHeight
-        if (origW <= 0 || origH <= 0) return null
-
-        var sample = 1
-        while (origW / sample > maxDimension * 2 || origH / sample > maxDimension * 2) {
-            sample *= 2
-        }
-
-        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
-        val decoded = context.contentResolver.openInputStream(uri)?.use { stream ->
-            BitmapFactory.decodeStream(stream, null, decodeOpts)
-        } ?: return null
-
-        val scale = maxDimension.toFloat() / max(decoded.width, decoded.height).toFloat()
-        val resized = if (scale < 1f) {
-            Bitmap.createScaledBitmap(
-                decoded,
-                max(1, (decoded.width * scale).toInt()),
-                max(1, (decoded.height * scale).toInt()),
-                true
-            )
-        } else {
-            decoded
-        }
-
-        var currentQuality = quality.coerceIn(25, 95)
-        var encoded: String
-        do {
-            val out = ByteArrayOutputStream()
-            resized.compress(Bitmap.CompressFormat.JPEG, currentQuality, out)
-            encoded = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
-            currentQuality -= 10
-        } while (encoded.length > maxBase64Chars && currentQuality >= 25)
-
-        if (encoded.length > maxBase64Chars) null else encoded
-    } catch (_: Exception) {
-        null
-    }
-}
-
-internal fun normalizeUserKey(raw: String?): String {
-    return raw.orEmpty()
-        .trim()
-        .removePrefix("@")
-        .lowercase(Locale.getDefault())
-        .replace(Regex("[^a-z0-9._]"), "")
-}
-
-internal fun formatActualUsernameOrEmpty(raw: String?): String {
-    val clean = normalizeUserKey(raw)
-    return if (clean.isNotBlank()) "@$clean" else ""
-}
-
-internal fun generateSuggestedUsername(rawName: String?, fallbackUid: String): String {
-    val base = rawName.orEmpty()
-        .trim()
-        .lowercase(Locale.getDefault())
-        .replace(Regex("[^a-z0-9]"), "")
-        .take(12)
-        .ifBlank { "user" }
-    val suffix = fallbackUid.replace(Regex("[^a-zA-Z0-9]"), "").takeLast(4).lowercase(Locale.getDefault())
-        .ifBlank { "101" }
-    return "@${base}_$suffix"
-}
-
-internal fun formatPhoneForDisplay(raw: String?): String {
-    val trimmed = raw.orEmpty().trim()
-    if (trimmed.isBlank()) return ""
-    val digits = trimmed.replace(Regex("[^0-9+]"), "")
-    return digits.ifBlank { trimmed }
-}
-
-internal fun canViewerSeePhone(
-    visibility: PhoneVisibilityMode,
-    alwaysAllowList: List<String>,
-    knownContactKeys: Set<String>,
-    viewerUid: String,
-    viewerUsername: String
-): Boolean {
-    val viewerUidClean = viewerUid.trim()
-    val viewerHandleClean = normalizeUserKey(viewerUsername)
-    val allowedMatch = alwaysAllowList.any { entry ->
-        val cleanEntry = entry.trim()
-        (viewerUidClean.isNotBlank() && cleanEntry.equals(viewerUidClean, ignoreCase = true)) ||
-            (viewerHandleClean.isNotBlank() && normalizeUserKey(cleanEntry) == viewerHandleClean)
-    }
-    if (allowedMatch) return true
-    return when (visibility) {
-        PhoneVisibilityMode.EVERYBODY -> true
-        PhoneVisibilityMode.NOBODY -> false
-        PhoneVisibilityMode.MY_CONTACTS -> {
-            (viewerUidClean.isNotBlank() && knownContactKeys.contains(viewerUidClean.lowercase(Locale.getDefault()))) ||
-                (viewerHandleClean.isNotBlank() && knownContactKeys.contains(viewerHandleClean))
-        }
-    }
-}
-
-internal fun formatLastSeenText(timestamp: Timestamp): String {
-    val diffMs = (System.currentTimeMillis() - timestamp.toDate().time).coerceAtLeast(0L)
-    val mins = diffMs / 60_000L
-    return when {
-        mins < 2L -> "online"
-        mins < 60L -> "last seen ${mins}m ago"
-        mins < 1440L -> "last seen ${mins / 60L}h ago"
-        else -> "last seen ${mins / 1440L}d ago"
-    }
-}
-
-internal fun formatMessageTimestamp(millis: Long): String {
-    if (millis <= 0L) return ""
-    return try {
-        SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(millis))
-    } catch (_: Exception) {
-        ""
-    }
-}
-
-internal fun isFileSaverRoomId(roomId: String): Boolean {
-    val clean = roomId.trim()
-    return clean == "saved_local" || isFileSaverRoomId(clean)
-}
-
-internal fun extractDmPartnerUid(roomId: String, myUid: String): String? {
-    val clean = roomId.trim()
-    val rawParts = when {
-        clean.startsWith("dm_") -> clean.removePrefix("dm_").split("_")
-        clean.startsWith("secret_") -> clean.removePrefix("secret_").split("_")
-        else -> return null
-    }.filter { it.isNotBlank() }
-    if (rawParts.size < 2) return null
-    val other = rawParts.firstOrNull { !it.equals(myUid.trim(), ignoreCase = true) } ?: rawParts.last()
-    return other.takeIf { it.isNotBlank() }
-}
-
-internal fun deduplicateRoomList(
-    rawRooms: List<String>,
-    myUid: String,
-    myUsername: String = ""
-): List<String> {
-    val myHandleKey = normalizeUserKey(myUsername)
-    val seen = linkedSetOf<String>()
-    for (r in rawRooms) {
-        val clean = r.trim()
-        if (clean.isBlank()) continue
-        if (clean.startsWith("dm_") || clean.startsWith("secret_")) {
-            val partner = extractDmPartnerUid(clean, myUid).orEmpty()
-            val partnerKey = normalizeUserKey(partner)
-            if (partner.isBlank() || partner.equals(myUid.trim(), ignoreCase = true)) continue
-            if (myHandleKey.isNotBlank() && partnerKey == myHandleKey) continue
-        }
-        seen.add(clean)
-    }
-    return seen.toList()
-}
-
-internal fun isUserInBlockedSet(candidate: String?, blockedUsers: Set<String>): Boolean {
-    val cleanCand = candidate?.trim().orEmpty()
-    if (cleanCand.isBlank() || blockedUsers.isEmpty()) return false
-    val normCand = normalizeUserKey(cleanCand)
-    return blockedUsers.any { blocked ->
-        val cleanBlocked = blocked.trim()
-        cleanBlocked.equals(cleanCand, ignoreCase = true) ||
-            (normCand.isNotBlank() && normalizeUserKey(cleanBlocked) == normCand)
-    }
-}
-
-internal fun formatRoomDisplayLabel(
-    roomId: String,
-    myUid: String,
-    resolvedPeerLabel: String?,
-    customTitle: String
-): String {
-    if (isFileSaverRoomId(roomId)) return "File Saver"
-    if (roomId == GENERAL_PULSE_ROOM_ID) return customTitle.ifBlank { "General Pulse" }
-    if (!resolvedPeerLabel.isNullOrBlank()) return resolvedPeerLabel
-    if (customTitle.isNotBlank()) return customTitle
-    val partner = extractDmPartnerUid(roomId, myUid)
-    return if (partner != null) {
-        formatActualUsernameOrEmpty(partner).ifBlank { partner }
-    } else {
-        roomId.removePrefix("room_").removePrefix("ch_").replace('_', ' ')
-    }
-}
-
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -424,9 +107,9 @@ private fun PulseChatModularHost(
     var currentUserAvatarColor by remember { mutableStateOf(0xFF22C55E) }
 
     val roomIds = remember { mutableStateListOf<String>() }
-    val roomMetaMap = remember { mutableStateOf>(emptyMap()) }
+    val roomMetaMap = remember { mutableStateOf(emptyMap<String, RoomSummaryMeta>()) }
     val stories = remember { mutableStateListOf<PhotoStoryItem>() }
-    val blockedUsers = remember { mutableStateOf<Set<String>>(emptySet()) }
+    val blockedUsers = remember { mutableStateOf(emptySet<String>()) }
 
     var activeRoomId by remember { mutableStateOf<String?>(null) }
     val messages = remember { mutableStateListOf<ChatRoomMessageItem>() }
@@ -443,7 +126,7 @@ private fun PulseChatModularHost(
     var showDirectChatDialog by remember { mutableStateOf(false) }
     var showSearchUsersDialog by remember { mutableStateOf(false) }
     var userSearchQuery by remember { mutableStateOf("") }
-    var allUsersList by remember { mutableStateOf<List<TelegramProfileInfo>>(emptyList()) }
+    var allUsersList by remember { mutableStateOf(emptyList<TelegramProfileInfo>()) }
 
     var viewingStory by remember { mutableStateOf<PhotoStoryItem?>(null) }
     var pendingStoryUri by remember { mutableStateOf<Uri?>(null) }
@@ -648,7 +331,7 @@ private fun PulseChatModularHost(
             }
 
         while (activeRoomId == rId) {
-            kotlinx.coroutines.delay(500L)
+            delay(500L)
         }
         msgReg.remove()
         callReg.remove()
@@ -687,7 +370,7 @@ private fun PulseChatModularHost(
         db.collection("rooms").document(rId).collection("messages").add(payload)
         db.collection("rooms").document(rId).set(
             mapOf(
-                "lastMessage" to text.ifBlank { "📷 Photo" },
+                "lastMessage" to text.ifBlank { "馃摲 Photo" },
                 "lastSenderName" to currentUserName,
                 "lastSenderId" to currentUserId,
                 "updatedAt" to FieldValue.serverTimestamp()
@@ -710,7 +393,7 @@ private fun PulseChatModularHost(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         TextButton(onClick = { activeRoomId = null }) {
-                            Text("← Back")
+                            Text("鈫� Back")
                         }
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(
@@ -792,11 +475,11 @@ private fun PulseChatModularHost(
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.weight(1f)
                         )
-                        TextButton(onClick = { showSearchUsersDialog = true }) { Text("🔍") }
-                        TextButton(onClick = { showDirectChatDialog = true }) { Text("✉️") }
+                        TextButton(onClick = { showSearchUsersDialog = true }) { Text("馃攳") }
+                        TextButton(onClick = { showDirectChatDialog = true }) { Text("鉁夛笍") }
                         TextButton(onClick = { showCreateRoomDialog = true }) { Text("+") }
                         Box {
-                            TextButton(onClick = { menuOpen = true }) { Text("⋮") }
+                            TextButton(onClick = { menuOpen = true }) { Text("鈰�") }
                             DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                                 DropdownMenuItem(
                                     text = { Text("My Profile") },
@@ -842,7 +525,7 @@ private fun PulseChatModularHost(
 
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
-                    horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     listOf("ALL", "DIRECT", "GROUPS", "CHANNELS").forEach { tag ->
                         if (selectedFilter == tag) {
@@ -964,12 +647,12 @@ private fun PulseChatModularHost(
         }
 
         if (showAddStoryDialog && pendingStoryUri != null) {
-            androidx.compose.material3.AlertDialog(
+            AlertDialog(
                 onDismissRequest = {
                     showAddStoryDialog = false
                     pendingStoryUri = null
                 },
-                title = { Text("📸 New 24h Story") },
+                title = { Text("馃摳 New 24h Story") },
                 text = {
                     OutlinedTextField(
                         value = storyCaptionInput,
