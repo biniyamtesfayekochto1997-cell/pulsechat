@@ -319,6 +319,8 @@ private fun EmailAuthGateScreen(
             ) { Text("Reset Password") }
         }
     }
+}
+
 @Composable
 private fun PulseChatModularHost(
     db: FirebaseFirestore,
