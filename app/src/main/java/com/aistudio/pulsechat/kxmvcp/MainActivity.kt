@@ -1,14 +1,19 @@
 package com.aistudio.pulsechat.kxmvcp
 
 import android.content.Context
+import android.graphics.BitmapFactory
 import android.media.AudioManager
 import android.media.ToneGenerator
 import android.net.Uri
 import android.os.Bundle
+import android.util.Base64
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,10 +24,16 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
@@ -35,6 +46,8 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -45,6 +58,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -117,8 +134,19 @@ class MainActivity : ComponentActivity() {
         val auth = FirebaseAuth.getInstance()
 
         setContent {
-            MaterialTheme {
-                PulseChatRootHost(db = db, auth = auth)
+            var isDarkTheme by remember { mutableStateOf(false) }
+            val colorScheme = if (isDarkTheme) {
+                darkColorScheme(primary = Color(0xFF22C55E))
+            } else {
+                lightColorScheme(primary = Color(0xFF16A34A))
+            }
+            MaterialTheme(colorScheme = colorScheme) {
+                PulseChatRootHost(
+                    db = db,
+                    auth = auth,
+                    isDarkTheme = isDarkTheme,
+                    onToggleDarkTheme = { isDarkTheme = !isDarkTheme }
+                )
             }
         }
     }
@@ -127,7 +155,9 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun PulseChatRootHost(
     db: FirebaseFirestore,
-    auth: FirebaseAuth
+    auth: FirebaseAuth,
+    isDarkTheme: Boolean,
+    onToggleDarkTheme: () -> Unit
 ) {
     val authManager = remember(auth) { EmailAuthManager(auth) }
     var authenticatedUid by remember {
@@ -167,6 +197,8 @@ private fun PulseChatRootHost(
                     db = db,
                     auth = auth,
                     authenticatedUid = authenticatedUid,
+                    isDarkTheme = isDarkTheme,
+                    onToggleDarkTheme = onToggleDarkTheme,
                     onSignOut = {
                         authManager.signOut()
                         authenticatedUid = ""
@@ -327,6 +359,8 @@ private fun PulseChatModularHost(
     db: FirebaseFirestore,
     auth: FirebaseAuth,
     authenticatedUid: String,
+    isDarkTheme: Boolean,
+    onToggleDarkTheme: () -> Unit,
     onSignOut: () -> Unit
 ) {
     val context = LocalContext.current
@@ -660,12 +694,47 @@ private fun PulseChatModularHost(
             }
         } else {
             var menuOpen by remember { mutableStateOf(false) }
+            val currentProfileInfo = TelegramProfileInfo(
+                uid = currentUserId,
+                displayName = currentUserName,
+                username = currentUserUsername,
+                phoneNumber = "",
+                bio = "",
+                avatarBase64 = currentUserAvatarBase64,
+                avatarColorHex = currentUserAvatarColor,
+                isCurrentUser = true,
+                lastSeenLabel = "online"
+            )
+            val decodedAvatarBitmap = remember(currentUserAvatarBase64) {
+                if (currentUserAvatarBase64.isBlank()) null
+                else runCatching {
+                    val cleanB64 = currentUserAvatarBase64.substringAfter("base64,", currentUserAvatarBase64)
+                    val bytes = Base64.decode(cleanB64, Base64.DEFAULT)
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                }.getOrNull()
+            }
+
             Column(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
                 Surface(color = MaterialTheme.colorScheme.surface, tonalElevation = 2.dp, modifier = Modifier.fillMaxWidth()) {
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primaryContainer),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Bolt,
+                                contentDescription = "Pulse",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             text = "Pulse",
                             style = MaterialTheme.typography.titleLarge,
@@ -675,6 +744,53 @@ private fun PulseChatModularHost(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
+                        IconButton(onClick = onToggleDarkTheme, modifier = Modifier.size(36.dp)) {
+                            Icon(
+                                imageVector = if (isDarkTheme) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
+                                contentDescription = if (isDarkTheme) "Light Mode" else "Dark Mode",
+                                tint = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Surface(
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            shape = CircleShape
+                        ) {
+                            Text(
+                                text = "• Online",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(Color(currentUserAvatarColor))
+                                .clickable { viewingProfile = currentProfileInfo },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (decodedAvatarBitmap != null) {
+                                Image(
+                                    bitmap = decodedAvatarBitmap,
+                                    contentDescription = "Profile",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            } else {
+                                Text(
+                                    text = currentUserName.firstOrNull()?.uppercaseChar()?.toString() ?: "P",
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
                         Box {
                             TextButton(onClick = { menuOpen = true }) {
                                 Text("More", maxLines = 1, softWrap = false)
@@ -684,17 +800,7 @@ private fun PulseChatModularHost(
                                     text = { Text("My Profile", maxLines = 1, softWrap = false) },
                                     onClick = {
                                         menuOpen = false
-                                        viewingProfile = TelegramProfileInfo(
-                                            uid = currentUserId,
-                                            displayName = currentUserName,
-                                            username = currentUserUsername,
-                                            phoneNumber = "",
-                                            bio = "",
-                                            avatarBase64 = currentUserAvatarBase64,
-                                            avatarColorHex = currentUserAvatarColor,
-                                            isCurrentUser = true,
-                                            lastSeenLabel = "online"
-                                        )
+                                        viewingProfile = currentProfileInfo
                                     }
                                 )
                                 DropdownMenuItem(
