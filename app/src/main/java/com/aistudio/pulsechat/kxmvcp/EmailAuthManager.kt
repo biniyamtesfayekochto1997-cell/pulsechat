@@ -1,25 +1,26 @@
-package com.aistudio.pulsechat.kxmrcp
+package com.aistudio.pulsechat.kxmvcp
 
 import android.util.Patterns
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
+import kotlinx.coroutines.tasks.await
 
 object AuthPasswordValidator {
     fun validate(password: String): String? {
         if (password.length < 8) {
-            return "ፓስወርድ ቢያንስ 8 ቁምፊዎች መሆን አለበት።"
+            return "Password must be at least 8 characters long."
         }
         if (!password.any { it.isUpperCase() }) {
-            return "ፓስወርድ ቢያንስ አንድ ትልቅ ፊደል (A-Z) ማካተት አለበት።"
+            return "Password must include at least one uppercase letter (A-Z)."
         }
         if (!password.any { it.isLowerCase() }) {
-            return "ፓስወርድ ቢያንስ አንድ ትንሽ ፊደል (a-z) ማካተት አለበት።"
+            return "Password must include at least one lowercase letter (a-z)."
         }
         if (!password.any { it.isDigit() }) {
-            return "ፓስወርድ ቢያንስ አንድ ቁጥር (0-9) ማካተት አለበት።"
+            return "Password must include at least one number (0-9)."
         }
         if (!password.any { !it.isLetterOrDigit() }) {
-            return "ፓስወርድ ቢያንስ አንድ ልዩ ምልክት (እንደ @, #, !, $) ማካተት አለበት።"
+            return "Password must include at least one special character (e.g., @, #, !, $)."
         }
         return null
     }
@@ -30,6 +31,8 @@ class EmailAuthManager(
 ) {
     fun currentUser(): FirebaseUser? = auth.currentUser
 
+    fun isCurrentUserEmailVerified(): Boolean = auth.currentUser?.isEmailVerified == true
+
     fun signUpWithEmail(
         email: String,
         password: String,
@@ -37,7 +40,7 @@ class EmailAuthManager(
     ) {
         val cleanEmail = email.trim()
         if (!Patterns.EMAIL_ADDRESS.matcher(cleanEmail).matches()) {
-            onResult(false, "ትክክለኛ ኢሜይል ያስገቡ።")
+            onResult(false, "Please enter a valid email address.")
             return
         }
         val passwordError = AuthPasswordValidator.validate(password)
@@ -49,10 +52,26 @@ class EmailAuthManager(
         auth.createUserWithEmailAndPassword(cleanEmail, password)
             .addOnCompleteListener { task ->
                 if (task.isSuccessful) {
-                    task.result?.user?.sendEmailVerification()
-                    onResult(true, "መለያ ተፈጥሯል። የማረጋገጫ ሊንክ ወደ ኢሜይልዎ ተልኳል።")
+                    val createdUser = task.result?.user
+                    createdUser?.sendEmailVerification()
+                        ?.addOnCompleteListener { verifyTask ->
+                            if (verifyTask.isSuccessful) {
+                                onResult(
+                                    true,
+                                    "Account created. A verification link has been sent to your email. Please verify your email before signing in."
+                                )
+                            } else {
+                                onResult(
+                                    true,
+                                    "Account created, but we couldn't send the verification email. Please try again."
+                                )
+                            }
+                        }
                 } else {
-                    onResult(false, task.exception?.localizedMessage ?: "መመዝገብ አልተሳካም።")
+                    onResult(
+                        false,
+                        task.exception?.localizedMessage ?: "Sign up failed. Please try again."
+                    )
                 }
             }
     }
@@ -60,26 +79,69 @@ class EmailAuthManager(
     fun signInWithEmail(
         email: String,
         password: String,
+        requireVerifiedEmail: Boolean = true,
         onResult: (Boolean, String) -> Unit
     ) {
         val cleanEmail = email.trim()
         if (!Patterns.EMAIL_ADDRESS.matcher(cleanEmail).matches()) {
-            onResult(false, "ትክክለኛ ኢሜይል ያስገቡ።")
+            onResult(false, "Please enter a valid email address.")
             return
         }
         if (password.isBlank()) {
-            onResult(false, "ፓስወርድ ያስገቡ።")
+            onResult(false, "Please enter your password.")
             return
         }
 
         auth.signInWithEmailAndPassword(cleanEmail, password)
             .addOnCompleteListener { task ->
-                if (task.isSuccessful) {
-                    onResult(true, "በተሳካ ሁኔታ ገብተዋል።")
-                } else {
-                    onResult(false, "ኢሜይል ወይም ፓስወርድ የተሳሳተ ነው።")
+                if (!task.isSuccessful) {
+                    onResult(false, "Invalid email or password.")
+                    return@addOnCompleteListener
+                }
+
+                val user = auth.currentUser
+                if (user == null) {
+                    onResult(false, "Could not retrieve user information.")
+                    return@addOnCompleteListener
+                }
+
+                user.reload().addOnCompleteListener { reloadTask ->
+                    if (!reloadTask.isSuccessful) {
+                        onResult(false, "Could not verify account status. Please check your internet connection.")
+                        return@addOnCompleteListener
+                    }
+
+                    if (requireVerifiedEmail && !user.isEmailVerified) {
+                        user.sendEmailVerification()
+                        auth.signOut()
+                        onResult(
+                            false,
+                            "Your email is not verified yet. A new verification link has been sent—please verify and sign in."
+                        )
+                    } else {
+                        onResult(true, "Signed in successfully.")
+                    }
                 }
             }
+    }
+
+    fun resendVerificationEmail(onResult: (Boolean, String) -> Unit) {
+        val user = auth.currentUser
+        if (user == null) {
+            onResult(false, "Please sign in first.")
+            return
+        }
+        user.sendEmailVerification().addOnCompleteListener { task ->
+            if (task.isSuccessful) {
+                onResult(true, "Verification email resent.")
+            } else {
+                onResult(false, task.exception?.localizedMessage ?: "Failed to send verification email.")
+            }
+        }
+    }
+
+    fun signOut() {
+        auth.signOut()
     }
 
     fun sendPasswordReset(
@@ -88,16 +150,25 @@ class EmailAuthManager(
     ) {
         val cleanEmail = email.trim()
         if (!Patterns.EMAIL_ADDRESS.matcher(cleanEmail).matches()) {
-            onResult(false, "ትክክለኛ ኢሜይል ያስገቡ።")
+            onResult(false, "Please enter a valid email address.")
             return
         }
         auth.sendPasswordResetEmail(cleanEmail)
             .addOnCompleteListener { task ->
                 if (task.isSuccessful) {
-                    onResult(true, "ፓስወርድ መቀየሪያ ሊንክ ወደ ኢሜይልዎ ተልኳል።")
+                    onResult(true, "A password reset link has been sent to your email.")
                 } else {
-                    onResult(false, task.exception?.localizedMessage ?: "ሊንክ መላክ አልተሳካም።")
+                    onResult(false, task.exception?.localizedMessage ?: "Failed to send reset link.")
                 }
             }
+    }
+
+    suspend fun currentIdToken(forceRefresh: Boolean = false): String? {
+        val user = auth.currentUser ?: return null
+        return try {
+            user.getIdToken(forceRefresh).await()?.token
+        } catch (_: Exception) {
+            null
+        }
     }
 }
