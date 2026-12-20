@@ -407,20 +407,20 @@ fun ChatRoomScreen(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    listOf("馃尮", "馃帀", "馃拵").forEach { emoji ->
+                    listOf("Rose", "Party", "Diamond").forEach { giftLabel ->
                         Button(
                             onClick = {
                                 if (userCoins < giftCost) {
                                     statusNotice.value = "Not enough coins"
                                 } else {
-                                    onSendGift(emoji, giftCost, currentUserName)
+                                    onSendGift(giftLabel, giftCost, currentUserName)
                                 }
                                 showGiftSheet.value = false
                             },
                             modifier = Modifier.weight(1f)
                         ) {
                             Text(
-                                text = "$emoji 鈥� $giftCost coins"
+                                text = "$giftLabel - $giftCost coins"
                             )
                         }
                     }
@@ -433,7 +433,7 @@ fun ChatRoomScreen(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(imageVector = Icons.Default.NetworkCheck, contentDescription = null)
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text(text = "Gift")
+                        Text(text = "Low Data Mode")
                     }
                     Switch(
                         checked = isLowDataMode,
@@ -584,11 +584,11 @@ private fun MessageBubble(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                listOf("馃憤", "鉂わ笍", "馃槀", "馃敟").forEach { emoji ->
+                listOf("Like", "Love", "Haha", "Fire").forEach { label ->
                     FilterChip(
                         selected = false,
-                        onClick = { onSelectReaction(emoji) },
-                        label = { Text(text = emoji) }
+                        onClick = { onSelectReaction(label) },
+                        label = { Text(text = label) }
                     )
                 }
                 if (isMe || message.senderId == currentUserId) {
