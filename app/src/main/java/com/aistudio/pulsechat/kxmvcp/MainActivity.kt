@@ -33,8 +33,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Person
@@ -43,6 +46,7 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -74,6 +78,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
 import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FieldValue
@@ -361,6 +366,176 @@ private fun EmailAuthGateScreen(
 }
 
 @Composable
+private fun TelegramStyleProfileModal(
+    profile: TelegramProfileInfo,
+    isBlocked: Boolean,
+    onToggleBlock: () -> Unit,
+    onSendMessageClick: () -> Unit,
+    onEditClick: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val avatarBitmap = remember(profile.avatarBase64) {
+        if (profile.avatarBase64.isBlank()) null
+        else runCatching {
+            val cleanB64 = profile.avatarBase64.substringAfter("base64,", profile.avatarBase64)
+            val bytes = Base64.decode(cleanB64, Base64.DEFAULT)
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+        }.getOrNull()
+    }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 6.dp,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f))
+                        .padding(horizontal = 20.dp, vertical = 22.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(68.dp)
+                                .clip(CircleShape)
+                                .background(Color(profile.avatarColorHex)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (avatarBitmap != null) {
+                                Image(
+                                    bitmap = avatarBitmap,
+                                    contentDescription = profile.displayName,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            } else {
+                                Text(
+                                    text = profile.displayName.firstOrNull()?.uppercaseChar()?.toString() ?: "P",
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.headlineSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.width(14.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = profile.displayName,
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = profile.lastSeenLabel.ifBlank { "online" },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    }
+                }
+
+                Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp)) {
+                    Text(
+                        text = "INFO",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    val handleText = if (profile.username.isNotBlank()) profile.username else "Not set"
+                    Text(
+                        text = handleText,
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Text(
+                        text = "Username",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    Spacer(modifier = Modifier.height(12.dp))
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    Text(
+                        text = profile.bio.ifBlank { "No bio added yet." },
+                        style = MaterialTheme.typography.bodyLarge
+                    )
+                    Text(
+                        text = "Bio",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    Spacer(modifier = Modifier.height(18.dp))
+
+                    if (profile.isCurrentUser) {
+                        Button(
+                            onClick = onEditClick,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(imageVector = Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Edit Profile")
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Button(
+                                onClick = {
+                                    onSendMessageClick()
+                                    onDismiss()
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(imageVector = Icons.Rounded.ChatBubbleOutline, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Message", maxLines = 1, softWrap = false)
+                            }
+                            OutlinedButton(
+                                onClick = onToggleBlock,
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    contentColor = if (isBlocked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                                ),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(imageVector = Icons.Rounded.Block, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(if (isBlocked) "Unblock" else "Block", maxLines = 1, softWrap = false)
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        TextButton(onClick = onDismiss) {
+                            Text("Close", fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun PulseChatModularHost(
     db: FirebaseFirestore,
     auth: FirebaseAuth,
@@ -411,6 +586,23 @@ private fun PulseChatModularHost(
     var showEditProfileDialog by remember(currentUserId) { mutableStateOf(false) }
     var showBlockedDialog by remember(currentUserId) { mutableStateOf(false) }
     var infoRoomId by remember(currentUserId) { mutableStateOf<String?>(null) }
+
+    fun openDirectChatWithUser(target: TelegramProfileInfo) {
+        if (target.uid.isBlank() || target.uid == currentUserId) return
+        val sorted = listOf(currentUserId, target.uid).sorted()
+        val dmId = "dm_${sorted[0]}_${sorted[1]}"
+        if (!roomIds.contains(dmId)) roomIds.add(dmId)
+        val map = roomMetaMap.value.toMutableMap()
+        val fallbackPeer: String = if (target.username.isNotBlank()) target.username else target.displayName
+        map[dmId] = (map[dmId] ?: RoomSummaryMeta()).copy(
+            roomTitle = target.displayName,
+            roomKind = ChatRoomKind.DIRECT,
+            peerLabel = fallbackPeer,
+            peerAvatarBase64 = target.avatarBase64
+        )
+        roomMetaMap.value = map
+        activeRoomId = dmId
+    }
 
     fun sendOrSaveMessage(textInput: String = draftText, overridePhotoBase64: String? = null) {
         val rId: String = activeRoomId ?: return
@@ -561,10 +753,31 @@ private fun PulseChatModularHost(
             }
         db.collection("users").limit(100).addSnapshotListener { snap, _ ->
             if (snap != null) {
-                allUsersList = snap.documents.mapNotNull { d ->
+                val users = snap.documents.mapNotNull { d ->
                     if (d.id == currentUserId) null
                     else buildTelegramProfileFromDoc(uid = d.id, data = d.data.orEmpty(), isCurrentUser = false)
                 }
+                allUsersList = users
+                val currentMap = roomMetaMap.value.toMutableMap()
+                users.forEach { u ->
+                    if (u.uid.isNotBlank() && u.uid != currentUserId) {
+                        val sorted = listOf(currentUserId, u.uid).sorted()
+                        val dmId = "dm_${sorted[0]}_${sorted[1]}"
+                        if (!roomIds.contains(dmId)) {
+                            roomIds.add(dmId)
+                        }
+                        val prev = currentMap[dmId] ?: RoomSummaryMeta()
+                        val peerHandle = if (u.username.isNotBlank()) u.username else u.displayName
+                        currentMap[dmId] = prev.copy(
+                            roomTitle = if (prev.roomTitle.isNotBlank()) prev.roomTitle else u.displayName,
+                            roomKind = ChatRoomKind.DIRECT,
+                            peerLabel = if (prev.peerLabel.isNotBlank()) prev.peerLabel else peerHandle,
+                            peerAvatarBase64 = if (prev.peerAvatarBase64.isNotBlank()) prev.peerAvatarBase64 else u.avatarBase64,
+                            lastText = if (prev.lastText.isNotBlank()) prev.lastText else u.lastSeenLabel
+                        )
+                    }
+                }
+                roomMetaMap.value = currentMap
             }
         }
     }
@@ -1119,20 +1332,7 @@ private fun PulseChatModularHost(
                 onStartChat = { rawHandle ->
                     val cleanKey: String = normalizeUserKey(rawHandle)
                     val target = allUsersList.firstOrNull { normalizeUserKey(it.username) == cleanKey }
-                    if (target != null && target.uid.isNotBlank() && target.uid != currentUserId) {
-                        val sorted = listOf(currentUserId, target.uid).sorted()
-                        val dmId = "dm_${sorted[0]}_${sorted[1]}"
-                        if (!roomIds.contains(dmId)) roomIds.add(dmId)
-                        val map = roomMetaMap.value.toMutableMap()
-                        val fallbackPeer: String = if (target.username.isNotBlank()) target.username else target.displayName
-                        map[dmId] = (map[dmId] ?: RoomSummaryMeta()).copy(
-                            roomTitle = target.displayName,
-                            peerLabel = fallbackPeer,
-                            peerAvatarBase64 = target.avatarBase64
-                        )
-                        roomMetaMap.value = map
-                        activeRoomId = dmId
-                    }
+                    if (target != null) openDirectChatWithUser(target)
                 },
                 onDismiss = { showDirectChatDialog = false }
             )
@@ -1197,7 +1397,7 @@ private fun PulseChatModularHost(
         }
         viewingProfile?.let { prof ->
             val isBl: Boolean = isUserInBlockedSet(prof.uid, blockedUsers.value) || isUserInBlockedSet(prof.username, blockedUsers.value)
-            TelegramUserProfileDialog(
+            TelegramStyleProfileModal(
                 profile = prof,
                 isBlocked = isBl,
                 onToggleBlock = {
@@ -1206,15 +1406,11 @@ private fun PulseChatModularHost(
                     blockedUsers.value = updated
                     if (currentUserId.isNotBlank()) db.collection("users").document(currentUserId).set(mapOf("blockedUsers" to updated.toList()), SetOptions.merge())
                 },
-                onSendMessageClick = {
-                    if (prof.uid.isNotBlank() && prof.uid != currentUserId) {
-                        val sorted = listOf(currentUserId, prof.uid).sorted()
-                        val dmId = "dm_${sorted[0]}_${sorted[1]}"
-                        if (!roomIds.contains(dmId)) roomIds.add(dmId)
-                        activeRoomId = dmId
-                    }
+                onSendMessageClick = { openDirectChatWithUser(prof) },
+                onEditClick = {
+                    viewingProfile = null
+                    showEditProfileDialog = true
                 },
-                onEditClick = { showEditProfileDialog = true },
                 onDismiss = { viewingProfile = null }
             )
         }
