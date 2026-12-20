@@ -131,17 +131,22 @@ private fun PulseChatRootHost(
 ) {
     val authManager = remember(auth) { EmailAuthManager(auth) }
     var authenticatedUid by remember {
-        mutableStateOf(
-            auth.currentUser?.takeIf { it.isEmailVerified }?.uid.orEmpty()
-        )
+        val activeUser = auth.currentUser
+        val initialUid = if (activeUser != null && activeUser.isEmailVerified) {
+            activeUser.uid
+        } else {
+            ""
+        }
+        mutableStateOf(initialUid)
     }
 
     LaunchedEffect(auth) {
         val current = auth.currentUser
         if (current != null) {
             current.reload().addOnCompleteListener {
-                authenticatedUid = if (auth.currentUser?.isEmailVerified == true) {
-                    auth.currentUser?.uid.orEmpty()
+                val refreshedUser = auth.currentUser
+                authenticatedUid = if (refreshedUser != null && refreshedUser.isEmailVerified) {
+                    refreshedUser.uid
                 } else {
                     auth.signOut()
                     ""
@@ -262,13 +267,20 @@ private fun EmailAuthGateScreen(
                         }
                     }
                 } else {
-                    authManager.signInWithEmail(emailInput, passwordInput, true) { ok, message ->
+                    authManager.signInWithEmail(emailInput, passwordInput) { ok, message ->
                         isLoading = false
                         isErrorMessage = !ok
                         statusMessage = message
                         if (ok) {
-                            val uid = authManager.currentUser()?.uid.orEmpty()
-                            if (uid.isNotBlank()) onAuthenticated(uid)
+                            val signedInUser = authManager.currentUser()
+                            if (signedInUser != null && signedInUser.isEmailVerified) {
+                                onAuthenticated(signedInUser.uid)
+                            } else if (signedInUser != null) {
+                                authManager.resendVerificationEmail { _, _ -> }
+                                authManager.signOut()
+                                isErrorMessage = true
+                                statusMessage = "Please verify your email address before signing in."
+                            }
                         }
                     }
                 }
@@ -320,11 +332,14 @@ private fun PulseChatModularHost(
     val context = LocalContext.current
     val currentUserId = authenticatedUid
     var currentUserName by remember(currentUserId) {
-        mutableStateOf(
-            auth.currentUser?.displayName?.takeIf { it.isNotBlank() }
-                ?: auth.currentUser?.email?.substringBefore("@")?.takeIf { it.isNotBlank() }
-                ?: "PulseChat User"
-        )
+        val display = auth.currentUser?.displayName.orEmpty()
+        val emailPrefix = auth.currentUser?.email.orEmpty().substringBefore("@")
+        val initialName = when {
+            display.isNotBlank() -> display
+            emailPrefix.isNotBlank() -> emailPrefix
+            else -> "PulseChat User"
+        }
+        mutableStateOf(initialName)
     }
     var currentUserUsername by remember(currentUserId) { mutableStateOf("") }
     var currentUserAvatarBase64 by remember(currentUserId) { mutableStateOf("") }
@@ -448,9 +463,13 @@ private fun PulseChatModularHost(
         userDocRef.get().addOnSuccessListener { snap ->
             if (snap == null || !snap.exists()) {
                 val emailVal = auth.currentUser?.email.orEmpty()
-                val baseName = auth.currentUser?.displayName?.takeIf { it.isNotBlank() }
-                    ?: emailVal.substringBefore("@").takeIf { it.isNotBlank() }
-                    ?: "PulseChat User"
+                val display = auth.currentUser?.displayName.orEmpty()
+                val emailPrefix = emailVal.substringBefore("@")
+                val baseName = when {
+                    display.isNotBlank() -> display
+                    emailPrefix.isNotBlank() -> emailPrefix
+                    else -> "PulseChat User"
+                }
                 userDocRef.set(
                     mapOf(
                         "uid" to currentUserId,
@@ -533,15 +552,17 @@ private fun PulseChatModularHost(
                     @Suppress("UNCHECKED_CAST")
                     val moderators = (data["moderators"] as? List<*>)?.mapNotNull { it?.toString() } ?: emptyList()
                     val lastTs = (data["updatedAt"] as? Timestamp)?.toDate()?.time ?: prev.lastActivityMillis
+                    val rawTitle = (data["title"] as? String).orEmpty()
+                    val rawLastMsg = (data["lastMessage"] as? String).orEmpty()
                     currentMap[rId] = prev.copy(
-                        roomTitle = (data["title"] as? String).orEmpty().ifBlank { prev.roomTitle },
+                        roomTitle = if (rawTitle.isNotBlank()) rawTitle else prev.roomTitle,
                         roomKind = kind,
                         description = (data["description"] as? String).orEmpty(),
                         rulesText = (data["rulesText"] as? String).orEmpty(),
                         ownerUid = (data["ownerUid"] as? String).orEmpty(),
                         admins = admins,
                         moderators = moderators,
-                        lastText = (data["lastMessage"] as? String).orEmpty().ifBlank { prev.lastText },
+                        lastText = if (rawLastMsg.isNotBlank()) rawLastMsg else prev.lastText,
                         lastTime = formatMessageTimestamp(lastTs),
                         lastActivityMillis = lastTs
                     )
@@ -587,13 +608,14 @@ private fun PulseChatModularHost(
                 if (doc != null && doc.exists()) {
                     val d = doc.data.orEmpty()
                     val status = (d["status"] as? String).orEmpty()
+                    val rawCallType = (d["callType"] as? String).orEmpty()
                     activeCall = if (status == "ringing" || status == "accepted") {
                         ActiveCallSession(
                             roomId = rId,
                             callerUid = (d["callerUid"] as? String).orEmpty(),
                             callerName = (d["callerName"] as? String).orEmpty(),
                             calleeUid = (d["calleeUid"] as? String).orEmpty(),
-                            callType = (d["callType"] as? String).orEmpty().ifBlank { "audio" },
+                            callType = if (rawCallType.isNotBlank()) rawCallType else "audio",
                             status = status
                         )
                     } else null
@@ -621,7 +643,7 @@ private fun PulseChatModularHost(
                         currentUserId = currentUserId,
                         currentUserName = currentUserName,
                         userCoins = 100,
-                        roomState = meta.roomTitle.ifBlank { currentRoomId },
+                        roomState = if (meta.roomTitle.isNotBlank()) meta.roomTitle else currentRoomId,
                         messagesState = messages.toList(),
                         composerText = draftText,
                         onBackClick = { activeRoomId = null },
@@ -801,9 +823,10 @@ private fun PulseChatModularHost(
                         val dmId = "dm_${sorted[0]}_${sorted[1]}"
                         if (!roomIds.contains(dmId)) roomIds.add(dmId)
                         val map = roomMetaMap.value.toMutableMap()
+                        val fallbackPeer = if (target.username.isNotBlank()) target.username else target.displayName
                         map[dmId] = (map[dmId] ?: RoomSummaryMeta()).copy(
                             roomTitle = target.displayName,
-                            peerLabel = target.username.ifBlank { target.displayName },
+                            peerLabel = fallbackPeer,
                             peerAvatarBase64 = target.avatarBase64
                         )
                         roomMetaMap.value = map
@@ -877,7 +900,7 @@ private fun PulseChatModularHost(
                 profile = prof,
                 isBlocked = isBl,
                 onToggleBlock = {
-                    val key = prof.username.ifBlank { prof.uid }
+                    val key = if (prof.username.isNotBlank()) prof.username else prof.uid
                     val updated = blockedUsers.value.toMutableSet().apply { if (isBl) remove(key) else add(key) }
                     blockedUsers.value = updated
                     if (currentUserId.isNotBlank()) db.collection("users").document(currentUserId).set(mapOf("blockedUsers" to updated.toList()), SetOptions.merge())
