@@ -331,13 +331,7 @@ private fun PulseChatModularHost(
 ) {
     val context = LocalContext.current
     val currentUserId = authenticatedUid
-    var currentUserName by remember(currentUserId) {
-        mutableStateOf(
-            auth.currentUser?.displayName?.takeIf { it.isNotBlank() }
-                ?: auth.currentUser?.email?.substringBefore("@")?.takeIf { it.isNotBlank() }
-                ?: "PulseChat User"
-        )
-    }
+    var currentUserName by remember(currentUserId) { mutableStateOf("PulseChat User") }
     var currentUserUsername by remember(currentUserId) { mutableStateOf("") }
     var currentUserAvatarBase64 by remember(currentUserId) { mutableStateOf("") }
     var currentUserAvatarColor by remember(currentUserId) { mutableStateOf(0xFF22C55E) }
@@ -456,18 +450,20 @@ private fun PulseChatModularHost(
 
     LaunchedEffect(currentUserId) {
         if (currentUserId.isBlank()) return@LaunchedEffect
+        val emailVal = auth.currentUser?.email.orEmpty()
+        val display = auth.currentUser?.displayName.orEmpty()
+        val emailPrefix = emailVal.substringBefore("@")
+        val resolvedName = if (display.isNotBlank()) display else if (emailPrefix.isNotBlank()) emailPrefix else "PulseChat User"
+        currentUserName = resolvedName
+
         val userDocRef = db.collection("users").document(currentUserId)
         userDocRef.get().addOnSuccessListener { snap ->
             if (snap == null || !snap.exists()) {
-                val emailVal = auth.currentUser?.email.orEmpty()
-                val baseName = auth.currentUser?.displayName?.takeIf { it.isNotBlank() }
-                    ?: emailVal.substringBefore("@").takeIf { it.isNotBlank() }
-                    ?: "PulseChat User"
                 userDocRef.set(
                     mapOf(
                         "uid" to currentUserId,
                         "email" to emailVal,
-                        "displayName" to baseName,
+                        "displayName" to resolvedName,
                         "joinedRooms" to listOf(GENERAL_PULSE_ROOM_ID),
                         "blockedUsers" to emptyList<String>(),
                         "updatedAt" to FieldValue.serverTimestamp()
