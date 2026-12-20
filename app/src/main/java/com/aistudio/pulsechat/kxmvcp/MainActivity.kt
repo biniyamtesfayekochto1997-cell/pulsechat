@@ -420,6 +420,69 @@ private fun PulseChatModularHost(
     var showBlockedDialog by remember(currentUserId) { mutableStateOf(false) }
     var infoRoomId by remember(currentUserId) { mutableStateOf<String?>(null) }
 
+    fun sendOrSaveMessage(textInput: String = draftText, overridePhotoBase64: String? = null) {
+        val rId = activeRoomId ?: return
+        if (currentUserId.isBlank()) return
+        val text = textInput.trim()
+        val img = (overridePhotoBase64 ?: pendingPhotoBase64).trim()
+        if (text.isEmpty() && img.isEmpty()) return
+
+        val editing = editingMessage
+        if (editing != null) {
+            db.collection("rooms").document(rId)
+                .collection("messages").document(editing.id)
+                .set(mapOf("text" to text, "edited" to true), SetOptions.merge())
+            editingMessage = null
+            draftText = ""
+            return
+        }
+
+        val optimisticId = "local_${System.currentTimeMillis()}"
+        val optimisticMsg = RoomMessage(
+            id = optimisticId,
+            senderId = currentUserId,
+            senderName = currentUserName,
+            text = if (text.isNotBlank()) text else "Photo",
+            createdAt = Timestamp.now()
+        )
+        messages.add(optimisticMsg)
+
+        val previewLabel = when {
+            text.isNotBlank() && img.isNotBlank() -> "$text [Photo]"
+            img.isNotBlank() -> "Photo"
+            else -> text
+        }
+
+        draftText = ""
+        pendingPhotoBase64 = ""
+        replyingToMessage = null
+
+        val payload = hashMapOf<String, Any>(
+            "senderId" to currentUserId,
+            "senderName" to currentUserName,
+            "text" to text,
+            "imageBase64" to img,
+            "seenBy" to listOf(currentUserId),
+            "reactions" to emptyMap<String, List<String>>(),
+            "edited" to false,
+            "replyToMessageId" to (replyingToMessage?.id ?: ""),
+            "replyToSenderName" to (replyingToMessage?.senderName ?: ""),
+            "replyToText" to (replyingToMessage?.text ?: ""),
+            "pinned" to false,
+            "createdAt" to FieldValue.serverTimestamp()
+        )
+        db.collection("rooms").document(rId).collection("messages").add(payload)
+        db.collection("rooms").document(rId).set(
+            mapOf(
+                "lastMessage" to previewLabel,
+                "lastSenderName" to currentUserName,
+                "lastSenderId" to currentUserId,
+                "updatedAt" to FieldValue.serverTimestamp()
+            ),
+            SetOptions.merge()
+        )
+    }
+
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
     ) { uri: Uri? ->
@@ -427,12 +490,15 @@ private fun PulseChatModularHost(
             val encoded = uriToCompressedBase64(
                 context = context,
                 uri = uri,
-                maxDimension = 900,
-                quality = 70,
-                maxBase64Chars = 320_000
+                maxDimension = 760,
+                quality = 62,
+                maxBase64Chars = 240_000
             )
             if (encoded != null) {
                 pendingPhotoBase64 = encoded
+                if (activeRoomId != null) {
+                    sendOrSaveMessage(textInput = draftText, overridePhotoBase64 = encoded)
+                }
             }
         }
     }
@@ -576,11 +642,18 @@ private fun PulseChatModularHost(
                 if (snap != null) {
                     val items = snap.documents.map { d ->
                         val data = d.data.orEmpty()
+                        val rawText = (data["text"] as? String).orEmpty()
+                        val rawImg = (data["imageBase64"] as? String).orEmpty()
+                        val displayText = when {
+                            rawText.isNotBlank() && rawImg.isNotBlank() -> "$rawText [Photo]"
+                            rawImg.isNotBlank() -> "Photo"
+                            else -> rawText
+                        }
                         RoomMessage(
                             id = d.id,
                             senderId = (data["senderId"] as? String).orEmpty(),
                             senderName = (data["senderName"] as? String).orEmpty(),
-                            text = (data["text"] as? String).orEmpty(),
+                            text = displayText,
                             createdAt = data["createdAt"] as? Timestamp
                         )
                     }
@@ -617,83 +690,52 @@ private fun PulseChatModularHost(
         callReg.remove()
     }
 
-    fun sendOrSaveMessage(textInput: String = draftText) {
-        val rId = activeRoomId ?: return
-        if (currentUserId.isBlank()) return
-        val text = textInput.trim()
-        val img = pendingPhotoBase64.trim()
-        if (text.isEmpty() && img.isEmpty()) return
-
-        val editing = editingMessage
-        if (editing != null) {
-            db.collection("rooms").document(rId)
-                .collection("messages").document(editing.id)
-                .set(mapOf("text" to text, "edited" to true), SetOptions.merge())
-            editingMessage = null
-            draftText = ""
-            return
-        }
-
-        val payload = hashMapOf<String, Any>(
-            "senderId" to currentUserId,
-            "senderName" to currentUserName,
-            "text" to text,
-            "imageBase64" to img,
-            "seenBy" to listOf(currentUserId),
-            "reactions" to emptyMap<String, List<String>>(),
-            "edited" to false,
-            "replyToMessageId" to (replyingToMessage?.id ?: ""),
-            "replyToSenderName" to (replyingToMessage?.senderName ?: ""),
-            "replyToText" to (replyingToMessage?.text ?: ""),
-            "pinned" to false,
-            "createdAt" to FieldValue.serverTimestamp()
-        )
-        db.collection("rooms").document(rId).collection("messages").add(payload)
-        db.collection("rooms").document(rId).set(
-            mapOf(
-                "lastMessage" to text.ifBlank { "Photo" },
-                "lastSenderName" to currentUserName,
-                "lastSenderId" to currentUserId,
-                "updatedAt" to FieldValue.serverTimestamp()
-            ),
-            SetOptions.merge()
-        )
-        draftText = ""
-        pendingPhotoBase64 = ""
-        replyingToMessage = null
-    }
-
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         val currentRoomId = activeRoomId
         if (currentRoomId != null) {
             val meta = roomMetaMap.value[currentRoomId] ?: RoomSummaryMeta()
-            ChatRoomScreen(
-                currentUserId = currentUserId,
-                currentUserName = currentUserName,
-                userCoins = 100,
-                roomState = meta.roomTitle.ifBlank { currentRoomId },
-                messagesState = messages.toList(),
-                composerText = draftText,
-                onBackClick = { activeRoomId = null },
-                onComposerTextChanged = { draftText = it },
-                onSendMessage = { sendOrSaveMessage(it) },
-                onDeleteMessage = { msgId ->
-                    db.collection("rooms").document(currentRoomId)
-                        .collection("messages").document(msgId).delete()
-                },
-                onRenameRoom = { newTitle ->
-                    db.collection("rooms").document(currentRoomId)
-                        .set(mapOf("title" to newTitle, "updatedAt" to FieldValue.serverTimestamp()), SetOptions.merge())
-                },
-                onLeaveRoom = {
-                    roomIds.remove(currentRoomId)
-                    if (currentUserId.isNotBlank()) {
-                        db.collection("users").document(currentUserId)
-                            .set(mapOf("joinedRooms" to FieldValue.arrayRemove(currentRoomId)), SetOptions.merge())
+            Column(modifier = Modifier.fillMaxSize()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    TextButton(onClick = { photoPickerLauncher.launch("image/*") }) {
+                        Text("Send Photo")
                     }
-                    activeRoomId = null
                 }
-            )
+                Box(modifier = Modifier.weight(1f)) {
+                    ChatRoomScreen(
+                        currentUserId = currentUserId,
+                        currentUserName = currentUserName,
+                        userCoins = 100,
+                        roomState = meta.roomTitle.ifBlank { currentRoomId },
+                        messagesState = messages.toList(),
+                        composerText = draftText,
+                        onBackClick = { activeRoomId = null },
+                        onComposerTextChanged = { draftText = it },
+                        onSendMessage = { sendOrSaveMessage(it) },
+                        onDeleteMessage = { msgId ->
+                            db.collection("rooms").document(currentRoomId)
+                                .collection("messages").document(msgId).delete()
+                        },
+                        onRenameRoom = { newTitle ->
+                            db.collection("rooms").document(currentRoomId)
+                                .set(mapOf("title" to newTitle, "updatedAt" to FieldValue.serverTimestamp()), SetOptions.merge())
+                        },
+                        onLeaveRoom = {
+                            roomIds.remove(currentRoomId)
+                            if (currentUserId.isNotBlank()) {
+                                db.collection("users").document(currentUserId)
+                                    .set(mapOf("joinedRooms" to FieldValue.arrayRemove(currentRoomId)), SetOptions.merge())
+                            }
+                            activeRoomId = null
+                        }
+                    )
+                }
+            }
         } else {
             var menuOpen by remember { mutableStateOf(false) }
             Column(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
