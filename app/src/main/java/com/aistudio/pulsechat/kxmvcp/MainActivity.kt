@@ -12,6 +12,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -49,6 +50,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
@@ -624,7 +626,9 @@ private fun PulseChatModularHost(
                     modifier = Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 12.dp, vertical = 4.dp),
                     horizontalArrangement = Arrangement.End
                 ) {
-                    TextButton(onClick = { photoPickerLauncher.launch("image/*") }) { Text("Send Photo") }
+                    TextButton(onClick = { photoPickerLauncher.launch("image/*") }) {
+                        Text("Send Photo", maxLines = 1, softWrap = false)
+                    }
                 }
                 Box(modifier = Modifier.weight(1f)) {
                     ChatRoomScreen(
@@ -667,16 +671,27 @@ private fun PulseChatModularHost(
                             text = "Pulse",
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
-                        TextButton(onClick = { showSearchUsersDialog = true }) { Text("Search") }
-                        TextButton(onClick = { showDirectChatDialog = true }) { Text("DM") }
-                        TextButton(onClick = { showCreateRoomDialog = true }) { Text("+") }
+                        TextButton(onClick = { showSearchUsersDialog = true }) {
+                            Text("Search", maxLines = 1, softWrap = false)
+                        }
+                        TextButton(onClick = { showDirectChatDialog = true }) {
+                            Text("DM", maxLines = 1, softWrap = false)
+                        }
+                        TextButton(onClick = { showCreateRoomDialog = true }) {
+                            Text("+", maxLines = 1, softWrap = false)
+                        }
                         Box {
-                            TextButton(onClick = { menuOpen = true }) { Text("More") }
+                            TextButton(onClick = { menuOpen = true }) {
+                                Text("More", maxLines = 1, softWrap = false)
+                            }
                             DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                                 DropdownMenuItem(
-                                    text = { Text("My Profile") },
+                                    text = { Text("My Profile", maxLines = 1, softWrap = false) },
                                     onClick = {
                                         menuOpen = false
                                         viewingProfile = TelegramProfileInfo(
@@ -693,14 +708,17 @@ private fun PulseChatModularHost(
                                     }
                                 )
                                 DropdownMenuItem(
-                                    text = { Text("Join by Code") },
+                                    text = { Text("Join by Code", maxLines = 1, softWrap = false) },
                                     onClick = { menuOpen = false; showJoinCodeDialog = true }
                                 )
                                 DropdownMenuItem(
-                                    text = { Text("Blocked Users (${blockedUsers.value.size})") },
+                                    text = { Text("Blocked Users (${blockedUsers.value.size})", maxLines = 1, softWrap = false) },
                                     onClick = { menuOpen = false; showBlockedDialog = true }
                                 )
-                                DropdownMenuItem(text = { Text("Sign Out") }, onClick = { menuOpen = false; onSignOut() })
+                                DropdownMenuItem(
+                                    text = { Text("Sign Out", maxLines = 1, softWrap = false) },
+                                    onClick = { menuOpen = false; onSignOut() }
+                                )
                             }
                         }
                     }
@@ -709,7 +727,14 @@ private fun PulseChatModularHost(
                 OutlinedTextField(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
-                    placeholder = { Text("Search chats...") },
+                    placeholder = {
+                        Text(
+                            text = "Search chats, groups, or channels...",
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)
                 )
@@ -719,10 +744,31 @@ private fun PulseChatModularHost(
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     listOf("ALL", "DIRECT", "GROUPS", "CHANNELS").forEach { tag ->
+                        val chipPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
                         if (selectedFilter == tag) {
-                            Button(onClick = { selectedFilter = tag }) { Text(tag) }
+                            Button(
+                                onClick = { selectedFilter = tag },
+                                contentPadding = chipPadding
+                            ) {
+                                Text(
+                                    text = tag,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         } else {
-                            OutlinedButton(onClick = { selectedFilter = tag }) { Text(tag) }
+                            OutlinedButton(
+                                onClick = { selectedFilter = tag },
+                                contentPadding = chipPadding
+                            ) {
+                                Text(
+                                    text = tag,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
                 }
@@ -772,9 +818,15 @@ private fun PulseChatModularHost(
                     modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 12.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Button(onClick = { selectedFilter = "ALL" }, modifier = Modifier.weight(1f)) { Text("Chat") }
-                    OutlinedButton(onClick = { showCreateRoomDialog = true }, modifier = Modifier.weight(1f)) { Text("+ Room") }
-                    OutlinedButton(onClick = { showJoinCodeDialog = true }, modifier = Modifier.weight(1f)) { Text("Join Code") }
+                    Button(onClick = { selectedFilter = "ALL" }, modifier = Modifier.weight(1f)) {
+                        Text("Chat", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                    }
+                    OutlinedButton(onClick = { showCreateRoomDialog = true }, modifier = Modifier.weight(1f)) {
+                        Text("+ Room", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                    }
+                    OutlinedButton(onClick = { showJoinCodeDialog = true }, modifier = Modifier.weight(1f)) {
+                        Text("Join Code", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                    }
                 }
             }
         }
