@@ -12,7 +12,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -350,7 +349,7 @@ private fun PulseChatModularHost(
     var replyingToMessage by remember(currentUserId) { mutableStateOf<RoomMessage?>(null) }
 
     var searchQuery by remember(currentUserId) { mutableStateOf("") }
-    var selectedFilter by remember(currentUserId) { mutableStateOf("ALL") }
+    val selectedFilter = "ALL"
 
     var showCreateRoomDialog by remember(currentUserId) { mutableStateOf(false) }
     var showJoinCodeDialog by remember(currentUserId) { mutableStateOf(false) }
@@ -676,15 +675,6 @@ private fun PulseChatModularHost(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
-                        TextButton(onClick = { showSearchUsersDialog = true }) {
-                            Text("Search", maxLines = 1, softWrap = false)
-                        }
-                        TextButton(onClick = { showDirectChatDialog = true }) {
-                            Text("DM", maxLines = 1, softWrap = false)
-                        }
-                        TextButton(onClick = { showCreateRoomDialog = true }) {
-                            Text("+", maxLines = 1, softWrap = false)
-                        }
                         Box {
                             TextButton(onClick = { menuOpen = true }) {
                                 Text("More", maxLines = 1, softWrap = false)
@@ -739,40 +729,6 @@ private fun PulseChatModularHost(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)
                 )
 
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    listOf("ALL", "DIRECT", "GROUPS", "CHANNELS").forEach { tag ->
-                        val chipPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
-                        if (selectedFilter == tag) {
-                            Button(
-                                onClick = { selectedFilter = tag },
-                                contentPadding = chipPadding
-                            ) {
-                                Text(
-                                    text = tag,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        } else {
-                            OutlinedButton(
-                                onClick = { selectedFilter = tag },
-                                contentPadding = chipPadding
-                            ) {
-                                Text(
-                                    text = tag,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                    }
-                }
-
                 PhotoStoryBarSection(
                     stories = stories,
                     currentUserId = currentUserId,
@@ -818,7 +774,7 @@ private fun PulseChatModularHost(
                     modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 12.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Button(onClick = { selectedFilter = "ALL" }, modifier = Modifier.weight(1f)) {
+                    Button(onClick = {}, modifier = Modifier.weight(1f)) {
                         Text("Chat", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                     }
                     OutlinedButton(onClick = { showCreateRoomDialog = true }, modifier = Modifier.weight(1f)) {
