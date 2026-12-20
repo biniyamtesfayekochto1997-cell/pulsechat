@@ -224,6 +224,7 @@ internal fun ChatTopHeaderWithMenu(
                     Icon(Icons.Rounded.Call, contentDescription = "Voice Call")
                 }
 
+                // Video call ትንሽ ወደ ግራ ጠጋ እንዲል የተስተካከለ spacing
                 Spacer(modifier = Modifier.width(2.dp))
                 IconButton(onClick = onVideoCallClick, modifier = Modifier.size(40.dp)) {
                     Icon(Icons.Rounded.Videocam, contentDescription = "Video Call")
