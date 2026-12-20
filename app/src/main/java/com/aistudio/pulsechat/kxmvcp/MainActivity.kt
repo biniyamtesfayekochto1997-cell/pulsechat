@@ -824,93 +824,6 @@ private fun InternalChatRoomView(
 }
 
 @Composable
-private fun FrontReceiptsStripOverlay(
-    roomIds: List<String>,
-    roomMetaMap: Map<String, RoomSummaryMeta>,
-    receiptMap: Map<String, RoomReceiptInfo>,
-    currentUserId: String,
-    onOpenRoom: (String) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val activeRooms = remember(roomIds.toList(), roomMetaMap, receiptMap, currentUserId) {
-        roomIds.distinct().mapNotNull { rId ->
-            val rec = receiptMap[rId] ?: RoomReceiptInfo()
-            val meta = roomMetaMap[rId]
-            val title = meta?.roomTitle.orEmpty().ifBlank { rId }
-            val isMineLast = rec.lastSenderId.isNotBlank() && rec.lastSenderId == currentUserId
-            val isSeenByOther = rec.lastSeenBy.any { it.isNotBlank() && it != currentUserId }
-            if (rec.unreadCount > 0 || isMineLast) {
-                Triple(rId to title, rec.unreadCount, isMineLast to isSeenByOther)
-            } else {
-                null
-            }
-        }
-    }
-
-    if (activeRooms.isEmpty()) return
-
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 4.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
-    ) {
-        activeRooms.take(3).forEach { (idTitle, unread, mineSeen) ->
-            val (rId, title) = idTitle
-            val (isMine, isSeen) = mineSeen
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { onOpenRoom(rId) }
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = title,
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    if (isMine) {
-                        Icon(
-                            imageVector = if (isSeen) Icons.Rounded.DoneAll else Icons.Rounded.Check,
-                            contentDescription = if (isSeen) "Seen" else "Sent",
-                            tint = if (isSeen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                    }
-                    if (unread > 0) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.primary,
-                            shape = CircleShape
-                        ) {
-                            Text(
-                                text = unread.toString(),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color.White,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                softWrap = false,
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
 private fun PulseChatModularHost(
     db: FirebaseFirestore,
     auth: FirebaseAuth,
@@ -1504,14 +1417,6 @@ private fun PulseChatModularHost(
                             markStoryViewedInFirestore(db, story.id, currentUserId, currentUserName)
                         }
                     }
-                )
-
-                FrontReceiptsStripOverlay(
-                    roomIds = roomIds,
-                    roomMetaMap = roomMetaMap.value,
-                    receiptMap = roomReceiptMap.value,
-                    currentUserId = currentUserId,
-                    onOpenRoom = { activeRoomId = it }
                 )
 
                 ChatRoomListSection(
