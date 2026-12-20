@@ -766,12 +766,17 @@ private fun PulseChatModularHost(
                             roomIds.add(dmId)
                         }
                         val prev = currentMap[dmId] ?: RoomSummaryMeta()
-                        val nextTitle: String = if (prev.roomTitle.isNotBlank()) prev.roomTitle else u.displayName
-                        val nextPeer: String = if (prev.peerLabel.isNotBlank()) prev.peerLabel
+                        val prevTitle = prev.roomTitle.orEmpty()
+                        val prevPeer = prev.peerLabel.orEmpty()
+                        val prevAvatar = prev.peerAvatarBase64.orEmpty()
+                        val prevLastText = prev.lastText.orEmpty()
+
+                        val nextTitle: String = if (prevTitle.isNotBlank()) prevTitle else u.displayName
+                        val nextPeer: String = if (prevPeer.isNotBlank()) prevPeer
                         else if (u.username.isNotBlank()) u.username
                         else u.displayName
-                        val nextAvatar: String = if (prev.peerAvatarBase64.isNotBlank()) prev.peerAvatarBase64 else u.avatarBase64
-                        val nextLastText: String = if (prev.lastText.isNotBlank()) prev.lastText else u.lastSeenLabel
+                        val nextAvatar: String = if (prevAvatar.isNotBlank()) prevAvatar else u.avatarBase64
+                        val nextLastText: String = if (prevLastText.isNotBlank()) prevLastText else u.lastSeenLabel
                         currentMap[dmId] = prev.copy(
                             roomTitle = nextTitle,
                             peerLabel = nextPeer,
