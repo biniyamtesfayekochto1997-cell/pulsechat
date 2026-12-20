@@ -919,7 +919,18 @@ private fun PulseChatModularHost(
                 ),
                 currentUid = currentUserId,
                 onSave = { name, uname, phone, bio, color, avatarB64 ->
-                    saveUserProfileToFirestore(db, currentUserId, name, uname, phone, bio, color, avatarB64, currentUserUsername) { _, _ -> }
+                    saveUserProfileToFirestore(
+                        db = db,
+                        uid = currentUserId,
+                        displayName = name,
+                        username = uname,
+                        phoneNumber = phone,
+                        bio = bio,
+                        avatarColorHex = color,
+                        avatarBase64 = avatarB64,
+                        previousUsername = currentUserUsername,
+                        onResult = { _, _ -> }
+                    )
                     showEditProfileDialog = false
                 },
                 onDismiss = { showEditProfileDialog = false }
