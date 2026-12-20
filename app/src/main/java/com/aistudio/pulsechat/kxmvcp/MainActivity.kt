@@ -882,9 +882,9 @@ private fun PulseChatModularHost(
         val dmId = "dm_${sorted[0]}_${sorted[1]}"
         if (!roomIds.contains(dmId)) roomIds.add(dmId)
         val map = roomMetaMap.value.toMutableMap()
-        val fallbackPeer: String = if (target.username.isNotBlank()) target.username else target.displayName
+        val fallbackPeer: String = target.displayName.ifBlank { target.username }
         map[dmId] = (map[dmId] ?: RoomSummaryMeta()).copy(
-            roomTitle = target.displayName,
+            roomTitle = fallbackPeer,
             peerLabel = fallbackPeer,
             peerAvatarBase64 = target.avatarBase64
         )
@@ -1088,20 +1088,15 @@ private fun PulseChatModularHost(
                             roomIds.add(dmId)
                         }
                         val prev = currentMap[dmId] ?: RoomSummaryMeta()
-                        val prevTitle = prev.roomTitle.orEmpty()
-                        val prevPeer = prev.peerLabel.orEmpty()
                         val prevAvatar = prev.peerAvatarBase64.orEmpty()
                         val prevLastText = prev.lastText.orEmpty()
+                        val displayNameOrFallback: String = u.displayName.ifBlank { u.username }
 
-                        val nextTitle: String = if (prevTitle.isNotBlank()) prevTitle else u.displayName
-                        val nextPeer: String = if (prevPeer.isNotBlank()) prevPeer
-                        else if (u.username.isNotBlank()) u.username
-                        else u.displayName
                         val nextAvatar: String = if (prevAvatar.isNotBlank()) prevAvatar else u.avatarBase64
                         val nextLastText: String = if (prevLastText.isNotBlank()) prevLastText else u.lastSeenLabel
                         currentMap[dmId] = prev.copy(
-                            roomTitle = nextTitle,
-                            peerLabel = nextPeer,
+                            roomTitle = displayNameOrFallback,
+                            peerLabel = displayNameOrFallback,
                             peerAvatarBase64 = nextAvatar,
                             lastText = nextLastText
                         )
@@ -1128,8 +1123,13 @@ private fun PulseChatModularHost(
                     val lastTs: Long = (data["updatedAt"] as? Timestamp)?.toDate()?.time ?: prev.lastActivityMillis
                     val rawTitle: String = (data["title"] as? String).orEmpty()
                     val rawLastMsg: String = (data["lastMessage"] as? String).orEmpty()
+                    val resolvedTitle = when {
+                        rId.startsWith("dm_") && prev.roomTitle.orEmpty().isNotBlank() -> prev.roomTitle.orEmpty()
+                        rawTitle.isNotBlank() -> rawTitle
+                        else -> prev.roomTitle.orEmpty()
+                    }
                     currentMap[rId] = prev.copy(
-                        roomTitle = if (rawTitle.isNotBlank()) rawTitle else prev.roomTitle,
+                        roomTitle = resolvedTitle,
                         roomKind = kind,
                         description = (data["description"] as? String).orEmpty(),
                         rulesText = (data["rulesText"] as? String).orEmpty(),
