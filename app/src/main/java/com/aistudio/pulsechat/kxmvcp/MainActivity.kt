@@ -506,6 +506,8 @@ private fun PulseChatModularHost(
                                             uid = currentUserId,
                                             displayName = currentUserName,
                                             username = currentUserUsername,
+                                            phoneNumber = "",
+                                            bio = "",
                                             avatarBase64 = currentUserAvatarBase64,
                                             avatarColorHex = currentUserAvatarColor,
                                             isCurrentUser = true,
