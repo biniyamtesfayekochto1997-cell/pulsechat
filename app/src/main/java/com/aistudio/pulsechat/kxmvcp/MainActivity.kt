@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -28,16 +29,21 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.Menu
+import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.Save
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -365,6 +371,7 @@ private fun PulseChatModularHost(
 ) {
     val context = LocalContext.current
     val currentUserId: String = authenticatedUid
+    val currentUserEmail: String = auth.currentUser?.email.orEmpty()
     var currentUserName by remember(currentUserId) { mutableStateOf("PulseChat User") }
     var currentUserUsername by remember(currentUserId) { mutableStateOf("") }
     var currentUserAvatarBase64 by remember(currentUserId) { mutableStateOf("") }
@@ -385,6 +392,7 @@ private fun PulseChatModularHost(
     var searchQuery by remember(currentUserId) { mutableStateOf("") }
     val selectedFilter = "ALL"
 
+    var drawerOpen by remember(currentUserId) { mutableStateOf(false) }
     var showCreateRoomDialog by remember(currentUserId) { mutableStateOf(false) }
     var showJoinCodeDialog by remember(currentUserId) { mutableStateOf(false) }
     var showDirectChatDialog by remember(currentUserId) { mutableStateOf(false) }
@@ -650,7 +658,28 @@ private fun PulseChatModularHost(
         callReg.remove()
     }
 
-    Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+    val decodedAvatarBitmap = remember(currentUserAvatarBase64) {
+        if (currentUserAvatarBase64.isBlank()) null
+        else runCatching {
+            val cleanB64 = currentUserAvatarBase64.substringAfter("base64,", currentUserAvatarBase64)
+            val bytes = Base64.decode(cleanB64, Base64.DEFAULT)
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+        }.getOrNull()
+    }
+
+    val currentProfileInfo = TelegramProfileInfo(
+        uid = currentUserId,
+        displayName = currentUserName,
+        username = currentUserUsername,
+        phoneNumber = "",
+        bio = "",
+        avatarBase64 = currentUserAvatarBase64,
+        avatarColorHex = currentUserAvatarColor,
+        isCurrentUser = true,
+        lastSeenLabel = "online"
+    )
+
+    Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         val currentRoomId: String? = activeRoomId
         if (currentRoomId != null) {
             val meta = roomMetaMap.value[currentRoomId] ?: RoomSummaryMeta()
@@ -693,33 +722,19 @@ private fun PulseChatModularHost(
                 }
             }
         } else {
-            var menuOpen by remember { mutableStateOf(false) }
-            val currentProfileInfo = TelegramProfileInfo(
-                uid = currentUserId,
-                displayName = currentUserName,
-                username = currentUserUsername,
-                phoneNumber = "",
-                bio = "",
-                avatarBase64 = currentUserAvatarBase64,
-                avatarColorHex = currentUserAvatarColor,
-                isCurrentUser = true,
-                lastSeenLabel = "online"
-            )
-            val decodedAvatarBitmap = remember(currentUserAvatarBase64) {
-                if (currentUserAvatarBase64.isBlank()) null
-                else runCatching {
-                    val cleanB64 = currentUserAvatarBase64.substringAfter("base64,", currentUserAvatarBase64)
-                    val bytes = Base64.decode(cleanB64, Base64.DEFAULT)
-                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
-                }.getOrNull()
-            }
-
             Column(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
                 Surface(color = MaterialTheme.colorScheme.surface, tonalElevation = 2.dp, modifier = Modifier.fillMaxWidth()) {
                     Row(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        IconButton(onClick = { drawerOpen = true }) {
+                            Icon(
+                                imageVector = Icons.Rounded.Menu,
+                                contentDescription = "Menu",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
                         Box(
                             modifier = Modifier
                                 .size(30.dp)
@@ -791,32 +806,7 @@ private fun PulseChatModularHost(
                                 )
                             }
                         }
-                        Box {
-                            TextButton(onClick = { menuOpen = true }) {
-                                Text("More", maxLines = 1, softWrap = false)
-                            }
-                            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                                DropdownMenuItem(
-                                    text = { Text("My Profile", maxLines = 1, softWrap = false) },
-                                    onClick = {
-                                        menuOpen = false
-                                        viewingProfile = currentProfileInfo
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Join by Code", maxLines = 1, softWrap = false) },
-                                    onClick = { menuOpen = false; showJoinCodeDialog = true }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Blocked Users (${blockedUsers.value.size})", maxLines = 1, softWrap = false) },
-                                    onClick = { menuOpen = false; showBlockedDialog = true }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Sign Out", maxLines = 1, softWrap = false) },
-                                    onClick = { menuOpen = false; onSignOut() }
-                                )
-                            }
-                        }
+                        Spacer(modifier = Modifier.width(4.dp))
                     }
                 }
 
@@ -888,6 +878,215 @@ private fun PulseChatModularHost(
                     }
                     OutlinedButton(onClick = { showJoinCodeDialog = true }, modifier = Modifier.weight(1f)) {
                         Text("Join Code", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+        }
+
+        if (drawerOpen && activeRoomId == null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.45f))
+                    .clickable { drawerOpen = false }
+            ) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surface,
+                    tonalElevation = 4.dp,
+                    modifier = Modifier
+                        .fillMaxWidth(0.82f)
+                        .fillMaxHeight()
+                        .clickable(enabled = false) {}
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .statusBarsPadding()
+                            .navigationBarsPadding()
+                            .padding(vertical = 12.dp)
+                    ) {
+                        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                            Box(
+                                modifier = Modifier
+                                    .size(54.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(currentUserAvatarColor))
+                                    .clickable {
+                                        drawerOpen = false
+                                        viewingProfile = currentProfileInfo
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (decodedAvatarBitmap != null) {
+                                    Image(
+                                        bitmap = decodedAvatarBitmap,
+                                        contentDescription = "Avatar",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                } else {
+                                    Text(
+                                        text = currentUserName.firstOrNull()?.uppercaseChar()?.toString() ?: "P",
+                                        color = Color.White,
+                                        style = MaterialTheme.typography.titleLarge,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(10.dp))
+                            if (currentUserEmail.isNotBlank()) {
+                                Text(
+                                    text = currentUserEmail,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            val handleLabel = if (currentUserUsername.isNotBlank()) {
+                                "$currentUserName • $currentUserUsername"
+                            } else {
+                                currentUserName
+                            }
+                            Text(
+                                text = handleLabel,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = "Email Verified • Coins: 100",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(8.dp))
+
+                        Surface(
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            shape = RoundedCornerShape(topEnd = 24.dp, bottomEnd = 24.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(end = 12.dp)
+                                .clickable {
+                                    drawerOpen = false
+                                    showCreateRoomDialog = true
+                                }
+                        ) {
+                            Text(
+                                text = "Channels & Groups",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp)
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(6.dp))
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    drawerOpen = false
+                                    val saverId = if (currentUserId.isNotBlank()) {
+                                        fileSaverRoomIdForUser(currentUserId)
+                                    } else {
+                                        "saved_local"
+                                    }
+                                    if (!roomIds.contains(saverId)) roomIds.add(0, saverId)
+                                    activeRoomId = saverId
+                                }
+                                .padding(horizontal = 20.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Save,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(modifier = Modifier.width(16.dp))
+                            Text("File Saver", style = MaterialTheme.typography.titleMedium)
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    drawerOpen = false
+                                    viewingProfile = currentProfileInfo
+                                }
+                                .padding(horizontal = 20.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Person,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(modifier = Modifier.width(16.dp))
+                            Text("Profile", style = MaterialTheme.typography.titleMedium)
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    drawerOpen = false
+                                    showSearchUsersDialog = true
+                                }
+                                .padding(horizontal = 20.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Search,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(modifier = Modifier.width(16.dp))
+                            Text("Search & Contacts", style = MaterialTheme.typography.titleMedium)
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    drawerOpen = false
+                                    showBlockedDialog = true
+                                }
+                                .padding(horizontal = 20.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Settings,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(modifier = Modifier.width(16.dp))
+                            Text("Settings & Privacy", style = MaterialTheme.typography.titleMedium)
+                        }
+
+                        Spacer(modifier = Modifier.weight(1f))
+                        HorizontalDivider()
+                        TextButton(
+                            onClick = {
+                                drawerOpen = false
+                                onSignOut()
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterStart) {
+                                Text(
+                                    text = "Sign Out",
+                                    color = MaterialTheme.colorScheme.error,
+                                    style = MaterialTheme.typography.titleMedium
+                                )
+                            }
+                        }
                     }
                 }
             }
