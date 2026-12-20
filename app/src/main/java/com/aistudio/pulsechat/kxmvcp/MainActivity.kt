@@ -131,7 +131,7 @@ private fun PulseChatRootHost(
     val authManager = remember(auth) { EmailAuthManager(auth) }
     var authenticatedUid by remember {
         val activeUser = auth.currentUser
-        val initialUid = if (activeUser != null && activeUser.isEmailVerified) {
+        val initialUid: String = if (activeUser != null && activeUser.isEmailVerified) {
             activeUser.uid
         } else {
             ""
@@ -329,7 +329,7 @@ private fun PulseChatModularHost(
     onSignOut: () -> Unit
 ) {
     val context = LocalContext.current
-    val currentUserId = authenticatedUid
+    val currentUserId: String = authenticatedUid
     var currentUserName by remember(currentUserId) { mutableStateOf("PulseChat User") }
     var currentUserUsername by remember(currentUserId) { mutableStateOf("") }
     var currentUserAvatarBase64 by remember(currentUserId) { mutableStateOf("") }
@@ -370,10 +370,10 @@ private fun PulseChatModularHost(
     var infoRoomId by remember(currentUserId) { mutableStateOf<String?>(null) }
 
     fun sendOrSaveMessage(textInput: String = draftText, overridePhotoBase64: String? = null) {
-        val rId = activeRoomId ?: return
+        val rId: String = activeRoomId ?: return
         if (currentUserId.isBlank()) return
-        val text = textInput.trim()
-        val img = (overridePhotoBase64 ?: pendingPhotoBase64).trim()
+        val text: String = textInput.trim()
+        val img: String = (overridePhotoBase64 ?: pendingPhotoBase64).trim()
         if (text.isEmpty() && img.isEmpty()) return
 
         val editing = editingMessage
@@ -394,7 +394,7 @@ private fun PulseChatModularHost(
                 createdAt = Timestamp.now()
             )
         )
-        val previewLabel = when {
+        val previewLabel: String = when {
             text.isNotBlank() && img.isNotBlank() -> "$text [Photo]"
             img.isNotBlank() -> "Photo"
             else -> text
@@ -431,7 +431,7 @@ private fun PulseChatModularHost(
 
     val photoPickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
         if (uri != null) {
-            val encoded = uriToCompressedBase64(context, uri, maxDimension = 760, quality = 62, maxBase64Chars = 240_000)
+            val encoded: String? = uriToCompressedBase64(context, uri, maxDimension = 760, quality = 62, maxBase64Chars = 240_000)
             if (encoded != null) {
                 pendingPhotoBase64 = encoded
                 if (activeRoomId != null) sendOrSaveMessage(textInput = draftText, overridePhotoBase64 = encoded)
@@ -449,10 +449,10 @@ private fun PulseChatModularHost(
 
     LaunchedEffect(currentUserId) {
         if (currentUserId.isBlank()) return@LaunchedEffect
-        val emailVal = auth.currentUser?.email.orEmpty()
-        val display = auth.currentUser?.displayName.orEmpty()
-        val emailPrefix = emailVal.substringBefore("@")
-        val resolvedName = if (display.isNotBlank()) display else if (emailPrefix.isNotBlank()) emailPrefix else "PulseChat User"
+        val emailVal: String = auth.currentUser?.email.orEmpty()
+        val display: String = auth.currentUser?.displayName.orEmpty()
+        val emailPrefix: String = emailVal.substringBefore("@")
+        val resolvedName: String = if (display.isNotBlank()) display else if (emailPrefix.isNotBlank()) emailPrefix else "PulseChat User"
         currentUserName = resolvedName
 
         val userDocRef = db.collection("users").document(currentUserId)
@@ -495,13 +495,13 @@ private fun PulseChatModularHost(
                 currentUserAvatarColor = profile.avatarColorHex
 
                 @Suppress("UNCHECKED_CAST")
-                val joined = (data["joinedRooms"] as? List<*>)?.mapNotNull { it?.toString() } ?: emptyList()
+                val joined: List<String> = (data["joinedRooms"] as? List<*>)?.mapNotNull { it?.toString() } ?: emptyList()
                 (listOf(GENERAL_PULSE_ROOM_ID) + joined).distinct().forEach { rId ->
                     if (!roomIds.contains(rId)) roomIds.add(rId)
                 }
 
                 @Suppress("UNCHECKED_CAST")
-                val blocked = (data["blockedUsers"] as? List<*>)?.mapNotNull { it?.toString() }?.toSet() ?: emptySet()
+                val blocked: Set<String> = (data["blockedUsers"] as? List<*>)?.mapNotNull { it?.toString() }?.toSet() ?: emptySet()
                 blockedUsers.value = blocked
             }
         }
@@ -536,12 +536,12 @@ private fun PulseChatModularHost(
                     val prev = currentMap[rId] ?: RoomSummaryMeta()
                     val kind = ChatRoomKind.fromWire(data["roomKind"] as? String)
                     @Suppress("UNCHECKED_CAST")
-                    val admins = (data["admins"] as? List<*>)?.mapNotNull { it?.toString() } ?: emptyList()
+                    val admins: List<String> = (data["admins"] as? List<*>)?.mapNotNull { it?.toString() } ?: emptyList()
                     @Suppress("UNCHECKED_CAST")
-                    val moderators = (data["moderators"] as? List<*>)?.mapNotNull { it?.toString() } ?: emptyList()
-                    val lastTs = (data["updatedAt"] as? Timestamp)?.toDate()?.time ?: prev.lastActivityMillis
-                    val rawTitle = (data["title"] as? String).orEmpty()
-                    val rawLastMsg = (data["lastMessage"] as? String).orEmpty()
+                    val moderators: List<String> = (data["moderators"] as? List<*>)?.mapNotNull { it?.toString() } ?: emptyList()
+                    val lastTs: Long = (data["updatedAt"] as? Timestamp)?.toDate()?.time ?: prev.lastActivityMillis
+                    val rawTitle: String = (data["title"] as? String).orEmpty()
+                    val rawLastMsg: String = (data["lastMessage"] as? String).orEmpty()
                     currentMap[rId] = prev.copy(
                         roomTitle = if (rawTitle.isNotBlank()) rawTitle else prev.roomTitle,
                         roomKind = kind,
@@ -561,7 +561,7 @@ private fun PulseChatModularHost(
     }
 
     LaunchedEffect(currentUserId, activeRoomId) {
-        val rId = activeRoomId ?: return@LaunchedEffect
+        val rId: String = activeRoomId ?: return@LaunchedEffect
         if (currentUserId.isBlank()) return@LaunchedEffect
         var msgReg: ListenerRegistration? = null
         var callReg: ListenerRegistration? = null
@@ -572,8 +572,8 @@ private fun PulseChatModularHost(
                 if (snap != null) {
                     val items = snap.documents.map { d ->
                         val data = d.data.orEmpty()
-                        val rawText = (data["text"] as? String).orEmpty()
-                        val rawImg = (data["imageBase64"] as? String).orEmpty()
+                        val rawText: String = (data["text"] as? String).orEmpty()
+                        val rawImg: String = (data["imageBase64"] as? String).orEmpty()
                         RoomMessage(
                             id = d.id,
                             senderId = (data["senderId"] as? String).orEmpty(),
@@ -595,8 +595,8 @@ private fun PulseChatModularHost(
             .addSnapshotListener { doc, _ ->
                 if (doc != null && doc.exists()) {
                     val d = doc.data.orEmpty()
-                    val status = (d["status"] as? String).orEmpty()
-                    val rawCallType = (d["callType"] as? String).orEmpty()
+                    val status: String = (d["status"] as? String).orEmpty()
+                    val rawCallType: String = (d["callType"] as? String).orEmpty()
                     activeCall = if (status == "ringing" || status == "accepted") {
                         ActiveCallSession(
                             roomId = rId,
@@ -616,7 +616,7 @@ private fun PulseChatModularHost(
     }
 
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-        val currentRoomId = activeRoomId
+        val currentRoomId: String? = activeRoomId
         if (currentRoomId != null) {
             val meta = roomMetaMap.value[currentRoomId] ?: RoomSummaryMeta()
             Column(modifier = Modifier.fillMaxSize()) {
@@ -804,14 +804,14 @@ private fun PulseChatModularHost(
         if (showDirectChatDialog) {
             DirectMessageByUsernameDialog(
                 onStartChat = { rawHandle ->
-                    val cleanKey = normalizeUserKey(rawHandle)
+                    val cleanKey: String = normalizeUserKey(rawHandle)
                     val target = allUsersList.firstOrNull { normalizeUserKey(it.username) == cleanKey }
                     if (target != null && target.uid.isNotBlank() && target.uid != currentUserId) {
                         val sorted = listOf(currentUserId, target.uid).sorted()
                         val dmId = "dm_${sorted[0]}_${sorted[1]}"
                         if (!roomIds.contains(dmId)) roomIds.add(dmId)
                         val map = roomMetaMap.value.toMutableMap()
-                        val fallbackPeer = if (target.username.isNotBlank()) target.username else target.displayName
+                        val fallbackPeer: String = if (target.username.isNotBlank()) target.username else target.displayName
                         map[dmId] = (map[dmId] ?: RoomSummaryMeta()).copy(
                             roomTitle = target.displayName,
                             peerLabel = fallbackPeer,
@@ -826,7 +826,7 @@ private fun PulseChatModularHost(
         }
         if (showSearchUsersDialog) {
             val filteredUsers = remember(allUsersList, userSearchQuery) {
-                val q = userSearchQuery.trim().lowercase()
+                val q: String = userSearchQuery.trim().lowercase()
                 if (q.isBlank()) allUsersList
                 else allUsersList.filter { it.displayName.lowercase().contains(q) || it.username.lowercase().contains(q) }
             }
@@ -853,7 +853,7 @@ private fun PulseChatModularHost(
                 },
                 confirmButton = {
                     Button(onClick = {
-                        val uri = pendingStoryUri ?: return@Button
+                        val uri: Uri = pendingStoryUri ?: return@Button
                         publishPhotoStoryToFirestore(db, context, uri, storyCaptionInput, currentUserId, currentUserName, currentUserUsername, currentUserAvatarBase64) { _, _ -> }
                         showAddStoryDialog = false; pendingStoryUri = null
                     }) { Text("Post") }
@@ -883,12 +883,12 @@ private fun PulseChatModularHost(
             ChatPhotoFullscreenDialog(photoBase64 = b64, senderName = sender, onDismiss = { fullscreenPhoto = null })
         }
         viewingProfile?.let { prof ->
-            val isBl = isUserInBlockedSet(prof.uid, blockedUsers.value) || isUserInBlockedSet(prof.username, blockedUsers.value)
+            val isBl: Boolean = isUserInBlockedSet(prof.uid, blockedUsers.value) || isUserInBlockedSet(prof.username, blockedUsers.value)
             TelegramUserProfileDialog(
                 profile = prof,
                 isBlocked = isBl,
                 onToggleBlock = {
-                    val key = if (prof.username.isNotBlank()) prof.username else prof.uid
+                    val key: String = if (prof.username.isNotBlank()) prof.username else prof.uid
                     val updated = blockedUsers.value.toMutableSet().apply { if (isBl) remove(key) else add(key) }
                     blockedUsers.value = updated
                     if (currentUserId.isNotBlank()) db.collection("users").document(currentUserId).set(mapOf("blockedUsers" to updated.toList()), SetOptions.merge())
