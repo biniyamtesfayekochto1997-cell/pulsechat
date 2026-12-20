@@ -57,10 +57,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -107,13 +105,13 @@ fun ChatRoomScreen(
     val clipboardManager = LocalClipboardManager.current
     val listState = rememberLazyListState()
 
-    var activeReactionTargetId by remember { mutableStateOf<String?>(null) }
-    var showGiftSheet by remember { mutableStateOf(false) }
-    var showRenameDialog by remember { mutableStateOf(false) }
-    var showAddMemberDialog by remember { mutableStateOf(false) }
-    var renameInput by remember { mutableStateOf("") }
-    var recipientInput by remember { mutableStateOf("") }
-    var statusNotice by remember { mutableStateOf<String?>(null) }
+    val activeReactionTargetId = remember { mutableStateOf<String?>(null) }
+    val showGiftSheet = remember { mutableStateOf(false) }
+    val showRenameDialog = remember { mutableStateOf(false) }
+    val showAddMemberDialog = remember { mutableStateOf(false) }
+    val renameInput = remember { mutableStateOf("") }
+    val recipientInput = remember { mutableStateOf("") }
+    val statusNotice = remember { mutableStateOf<String?>(null) }
 
     val fallbackRoomName = "PulseChat"
     val roomCode = remember(roomState, fallbackRoomName) {
@@ -161,7 +159,7 @@ fun ChatRoomScreen(
                     IconButton(
                         onClick = {
                             clipboardManager.setText(AnnotatedString(roomCode))
-                            statusNotice = "Room code copied"
+                            statusNotice.value = "Room code copied"
                         }
                     ) {
                         Icon(
@@ -193,8 +191,8 @@ fun ChatRoomScreen(
                     }
                     IconButton(
                         onClick = {
-                            renameInput = ""
-                            showRenameDialog = true
+                            renameInput.value = ""
+                            showRenameDialog.value = true
                         }
                     ) {
                         Icon(
@@ -204,8 +202,8 @@ fun ChatRoomScreen(
                     }
                     IconButton(
                         onClick = {
-                            recipientInput = ""
-                            showAddMemberDialog = true
+                            recipientInput.value = ""
+                            showAddMemberDialog.value = true
                         }
                     ) {
                         Icon(
@@ -228,7 +226,7 @@ fun ChatRoomScreen(
                     .fillMaxWidth()
                     .background(MaterialTheme.colorScheme.surface)
             ) {
-                val effectiveError = actionError ?: statusNotice
+                val effectiveError = actionError ?: statusNotice.value
                 if (!effectiveError.isNullOrBlank()) {
                     Surface(
                         color = if (actionError != null) {
@@ -252,7 +250,7 @@ fun ChatRoomScreen(
                             )
                             IconButton(
                                 onClick = {
-                                    statusNotice = null
+                                    statusNotice.value = null
                                     onClearError()
                                 }
                             ) {
@@ -271,7 +269,7 @@ fun ChatRoomScreen(
                         .padding(horizontal = 8.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(onClick = { showGiftSheet = true }) {
+                    IconButton(onClick = { showGiftSheet.value = true }) {
                         Icon(
                             imageVector = Icons.Default.CardGiftcard,
                             contentDescription = "Send gift"
@@ -292,7 +290,7 @@ fun ChatRoomScreen(
                             val trimmed = composerText.trim()
                             if (trimmed.isNotEmpty()) {
                                 if (userCoins < 0) {
-                                    statusNotice = "Not enough coins"
+                                    statusNotice.value = "Not enough coins"
                                 } else {
                                     onSendMessage(trimmed)
                                     onComposerTextChanged("")
@@ -361,15 +359,15 @@ fun ChatRoomScreen(
                         isMe = isMe,
                         isSystem = isSystem,
                         isGift = isGift,
-                        showReactionPicker = activeReactionTargetId == message.id,
+                        showReactionPicker = activeReactionTargetId.value == message.id,
                         maxBubbleWidth = 300.dp,
                         onLongPress = {
-                            activeReactionTargetId =
-                                if (activeReactionTargetId == message.id) null else message.id
+                            activeReactionTargetId.value =
+                                if (activeReactionTargetId.value == message.id) null else message.id
                         },
                         onSelectReaction = { emoji ->
                             onToggleReaction(message.id, emoji)
-                            activeReactionTargetId = null
+                            activeReactionTargetId.value = null
                         },
                         onDeleteMessage = { onDeleteMessage(message.id) },
                         modifier = Modifier
@@ -380,8 +378,8 @@ fun ChatRoomScreen(
         }
     }
 
-    if (showGiftSheet) {
-        ModalBottomSheet(onDismissRequest = { showGiftSheet = false }) {
+    if (showGiftSheet.value) {
+        ModalBottomSheet(onDismissRequest = { showGiftSheet.value = false }) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -409,20 +407,20 @@ fun ChatRoomScreen(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    listOf("🌹", "🎉", "💎").forEach { emoji ->
+                    listOf("馃尮", "馃帀", "馃拵").forEach { emoji ->
                         Button(
                             onClick = {
                                 if (userCoins < giftCost) {
-                                    statusNotice = "Not enough coins"
+                                    statusNotice.value = "Not enough coins"
                                 } else {
                                     onSendGift(emoji, giftCost, currentUserName)
                                 }
-                                showGiftSheet = false
+                                showGiftSheet.value = false
                             },
                             modifier = Modifier.weight(1f)
                         ) {
                             Text(
-                                text = "$emoji • $giftCost coins"
+                                text = "$emoji 鈥� $giftCost coins"
                             )
                         }
                     }
@@ -458,14 +456,14 @@ fun ChatRoomScreen(
         }
     }
 
-    if (showRenameDialog) {
+    if (showRenameDialog.value) {
         AlertDialog(
-            onDismissRequest = { showRenameDialog = false },
+            onDismissRequest = { showRenameDialog.value = false },
             title = { Text(text = "Rename Room") },
             text = {
                 OutlinedTextField(
-                    value = renameInput,
-                    onValueChange = { renameInput = it },
+                    value = renameInput.value,
+                    onValueChange = { renameInput.value = it },
                     label = { Text(text = "Room name") },
                     singleLine = true
                 )
@@ -473,33 +471,33 @@ fun ChatRoomScreen(
             confirmButton = {
                 TextButton(
                     onClick = {
-                        if (renameInput.isNotBlank()) {
-                            onRenameRoom(renameInput.trim())
+                        if (renameInput.value.isNotBlank()) {
+                            onRenameRoom(renameInput.value.trim())
                         }
-                        showRenameDialog = false
+                        showRenameDialog.value = false
                     }
                 ) {
                     Text(text = "Save")
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showRenameDialog = false }) {
+                TextButton(onClick = { showRenameDialog.value = false }) {
                     Text(text = "Cancel")
                 }
             }
         )
     }
 
-    if (showAddMemberDialog) {
+    if (showAddMemberDialog.value) {
         AlertDialog(
-            onDismissRequest = { showAddMemberDialog = false },
+            onDismissRequest = { showAddMemberDialog.value = false },
             title = { Text(text = "Add Member") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(text = "Username or phone")
                     OutlinedTextField(
-                        value = recipientInput,
-                        onValueChange = { recipientInput = it },
+                        value = recipientInput.value,
+                        onValueChange = { recipientInput.value = it },
                         placeholder = { Text(text = "Enter username or phone number") },
                         singleLine = true
                     )
@@ -508,17 +506,17 @@ fun ChatRoomScreen(
             confirmButton = {
                 TextButton(
                     onClick = {
-                        if (recipientInput.isNotBlank()) {
-                            onAddMember(recipientInput.trim())
+                        if (recipientInput.value.isNotBlank()) {
+                            onAddMember(recipientInput.value.trim())
                         }
-                        showAddMemberDialog = false
+                        showAddMemberDialog.value = false
                     }
                 ) {
                     Text(text = "Add")
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showAddMemberDialog = false }) {
+                TextButton(onClick = { showAddMemberDialog.value = false }) {
                     Text(text = "Cancel")
                 }
             }
@@ -586,7 +584,7 @@ private fun MessageBubble(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                listOf("👍", "❤️", "😂", "🔥").forEach { emoji ->
+                listOf("馃憤", "鉂わ笍", "馃槀", "馃敟").forEach { emoji ->
                     FilterChip(
                         selected = false,
                         onClick = { onSelectReaction(emoji) },
