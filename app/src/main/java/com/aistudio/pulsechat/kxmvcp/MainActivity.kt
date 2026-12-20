@@ -332,14 +332,11 @@ private fun PulseChatModularHost(
     val context = LocalContext.current
     val currentUserId = authenticatedUid
     var currentUserName by remember(currentUserId) {
-        val display = auth.currentUser?.displayName.orEmpty()
-        val emailPrefix = auth.currentUser?.email.orEmpty().substringBefore("@")
-        val initialName = when {
-            display.isNotBlank() -> display
-            emailPrefix.isNotBlank() -> emailPrefix
-            else -> "PulseChat User"
-        }
-        mutableStateOf(initialName)
+        mutableStateOf(
+            auth.currentUser?.displayName?.takeIf { it.isNotBlank() }
+                ?: auth.currentUser?.email?.substringBefore("@")?.takeIf { it.isNotBlank() }
+                ?: "PulseChat User"
+        )
     }
     var currentUserUsername by remember(currentUserId) { mutableStateOf("") }
     var currentUserAvatarBase64 by remember(currentUserId) { mutableStateOf("") }
@@ -463,13 +460,9 @@ private fun PulseChatModularHost(
         userDocRef.get().addOnSuccessListener { snap ->
             if (snap == null || !snap.exists()) {
                 val emailVal = auth.currentUser?.email.orEmpty()
-                val display = auth.currentUser?.displayName.orEmpty()
-                val emailPrefix = emailVal.substringBefore("@")
-                val baseName = when {
-                    display.isNotBlank() -> display
-                    emailPrefix.isNotBlank() -> emailPrefix
-                    else -> "PulseChat User"
-                }
+                val baseName = auth.currentUser?.displayName?.takeIf { it.isNotBlank() }
+                    ?: emailVal.substringBefore("@").takeIf { it.isNotBlank() }
+                    ?: "PulseChat User"
                 userDocRef.set(
                     mapOf(
                         "uid" to currentUserId,
