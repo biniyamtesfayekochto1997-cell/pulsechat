@@ -66,7 +66,7 @@ internal fun RoomSummaryMeta.canPostMessages(uid: String): Boolean {
     if (uid.isBlank()) return false
     return when (roomKind) {
         ChatRoomKind.CHANNEL -> ownerUid == uid || admins.contains(uid)
-        ChatRoomKind.GROUP, ChatRoomKind.DIRECT, ChatRoomKind.SECRET_CHAT, ChatRoomKind.FILE_SAVER -> true
+        else -> true
     }
 }
 
