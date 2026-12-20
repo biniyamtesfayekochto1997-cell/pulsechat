@@ -1,5 +1,4 @@
 package com.aistudio.pulsechat.kxmvcp
-
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
