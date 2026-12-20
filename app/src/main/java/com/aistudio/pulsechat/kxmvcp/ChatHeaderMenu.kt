@@ -1,5 +1,8 @@
 package com.aistudio.pulsechat.kxmvcp
 
+import android.graphics.BitmapFactory
+import android.util.Base64
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -7,6 +10,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -22,8 +26,8 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.MoreVert
-import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Search
@@ -50,6 +54,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -57,6 +64,41 @@ import androidx.compose.ui.window.Dialog
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.SetOptions
+
+internal fun decodeBase64Image(base64Str: String): ImageBitmap? {
+    if (base64Str.isBlank()) return null
+    return runCatching {
+        val cleanB64 = base64Str.substringAfter("base64,", base64Str)
+        val bytes = Base64.decode(cleanB64, Base64.DEFAULT)
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+    }.getOrNull()
+}
+
+@Composable
+internal fun AvatarCircle(bitmap: ImageBitmap?, fallbackLabel: String, sizeDp: Int) {
+    Box(
+        modifier = Modifier
+            .size(sizeDp.dp)
+            .clip(CircleShape)
+            .background(MaterialTheme.colorScheme.primaryContainer),
+        contentAlignment = Alignment.Center
+    ) {
+        if (bitmap != null) {
+            Image(
+                bitmap = bitmap,
+                contentDescription = fallbackLabel,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            Text(
+                text = fallbackLabel.firstOrNull()?.uppercaseChar()?.toString() ?: "P",
+                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                fontWeight = FontWeight.Bold
+            )
+        }
+    }
+}
 
 internal fun extractPeerUidFromRoomId(roomId: String, currentUserId: String): String {
     if (!roomId.startsWith("dm_")) return ""
@@ -182,7 +224,6 @@ internal fun ChatTopHeaderWithMenu(
                     Icon(Icons.Rounded.Call, contentDescription = "Voice Call")
                 }
 
-                // Video call ትንሽ ወደ ግራ ጠጋ እንዲል የተስተካከለ spacing
                 Spacer(modifier = Modifier.width(2.dp))
                 IconButton(onClick = onVideoCallClick, modifier = Modifier.size(40.dp)) {
                     Icon(Icons.Rounded.Videocam, contentDescription = "Video Call")
