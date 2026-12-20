@@ -17,6 +17,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -28,22 +29,32 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -90,6 +101,16 @@ import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+
+private data class LiveChatBubble(
+    val id: String,
+    val senderId: String,
+    val senderName: String,
+    val text: String,
+    val imageBase64: String,
+    val seenBy: List<String>,
+    val timeLabel: String
+)
 
 internal fun formatMessageTimestamp(timestampMillis: Long): String {
     if (timestampMillis <= 0L) return ""
@@ -536,6 +557,258 @@ private fun TelegramStyleProfileModal(
 }
 
 @Composable
+private fun InternalChatRoomView(
+    roomTitle: String,
+    peerSubtitle: String,
+    peerAvatarBase64: String,
+    currentUserId: String,
+    bubbles: List<LiveChatBubble>,
+    composerText: String,
+    onBackClick: () -> Unit,
+    onAudioCallClick: () -> Unit,
+    onVideoCallClick: () -> Unit,
+    onPickPhotoClick: () -> Unit,
+    onPhotoClick: (String, String) -> Unit,
+    onComposerTextChanged: (String) -> Unit,
+    onSendMessage: (String) -> Unit
+) {
+    val peerBitmap = remember(peerAvatarBase64) {
+        if (peerAvatarBase64.isBlank()) null
+        else runCatching {
+            val cleanB64 = peerAvatarBase64.substringAfter("base64,", peerAvatarBase64)
+            val bytes = Base64.decode(cleanB64, Base64.DEFAULT)
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+        }.getOrNull()
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+    ) {
+        Surface(
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 2.dp,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 6.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onBackClick) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = "Back",
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primaryContainer),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (peerBitmap != null) {
+                        Image(
+                            bitmap = peerBitmap,
+                            contentDescription = roomTitle,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        Text(
+                            text = roomTitle.firstOrNull()?.uppercaseChar()?.toString() ?: "C",
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = roomTitle,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = peerSubtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                IconButton(onClick = onAudioCallClick) {
+                    Icon(
+                        imageVector = Icons.Rounded.Call,
+                        contentDescription = "Voice Call",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                IconButton(onClick = onVideoCallClick) {
+                    Icon(
+                        imageVector = Icons.Rounded.Videocam,
+                        contentDescription = "Video Call",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
+        LazyColumn(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            items(bubbles, key = { it.id }) { msg ->
+                val isMine = msg.senderId == currentUserId
+                val isSeenByOther = msg.seenBy.any { it.isNotBlank() && it != currentUserId }
+                val photoBitmap = remember(msg.imageBase64) {
+                    if (msg.imageBase64.isBlank()) null
+                    else runCatching {
+                        val cleanB64 = msg.imageBase64.substringAfter("base64,", msg.imageBase64)
+                        val bytes = Base64.decode(cleanB64, Base64.DEFAULT)
+                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                    }.getOrNull()
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = if (isMine) Arrangement.End else Arrangement.Start
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(
+                            topStart = 16.dp,
+                            topEnd = 16.dp,
+                            bottomStart = if (isMine) 16.dp else 4.dp,
+                            bottomEnd = if (isMine) 4.dp else 16.dp
+                        ),
+                        color = if (isMine) {
+                            MaterialTheme.colorScheme.primaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant
+                        },
+                        tonalElevation = 1.dp,
+                        modifier = Modifier.widthIn(max = 290.dp)
+                    ) {
+                        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                            if (!isMine && msg.senderName.isNotBlank()) {
+                                Text(
+                                    text = msg.senderName,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                            }
+                            if (photoBitmap != null) {
+                                Image(
+                                    bitmap = photoBitmap,
+                                    contentDescription = "Photo",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(180.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable { onPhotoClick(msg.imageBase64, msg.senderName) }
+                                )
+                                if (msg.text.isNotBlank()) {
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                }
+                            }
+                            if (msg.text.isNotBlank()) {
+                                Text(
+                                    text = msg.text,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = if (isMine) {
+                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    }
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Row(
+                                modifier = Modifier.align(Alignment.End),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                if (msg.timeLabel.isNotBlank()) {
+                                    Text(
+                                        text = msg.timeLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                if (isMine) {
+                                    Icon(
+                                        imageVector = if (isSeenByOther) Icons.Rounded.DoneAll else Icons.Rounded.Check,
+                                        contentDescription = if (isSeenByOther) "Seen" else "Sent",
+                                        tint = if (isSeenByOther) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Surface(
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 3.dp,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onPickPhotoClick) {
+                    Icon(
+                        imageVector = Icons.Rounded.PhotoCamera,
+                        contentDescription = "Send Photo",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                OutlinedTextField(
+                    value = composerText,
+                    onValueChange = onComposerTextChanged,
+                    placeholder = { Text("Message...", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(22.dp),
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Button(
+                    onClick = { onSendMessage(composerText) },
+                    shape = CircleShape,
+                    contentPadding = PaddingValues(12.dp),
+                    modifier = Modifier.size(46.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.Send,
+                        contentDescription = "Send",
+                        tint = Color.White
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun PulseChatModularHost(
     db: FirebaseFirestore,
     auth: FirebaseAuth,
@@ -554,11 +827,12 @@ private fun PulseChatModularHost(
 
     val roomIds = remember(currentUserId) { mutableStateListOf<String>() }
     val roomMetaMap = remember(currentUserId) { mutableStateOf(emptyMap<String, RoomSummaryMeta>()) }
+    val roomUnreadCountMap = remember(currentUserId) { mutableStateOf(emptyMap<String, Int>()) }
     val stories = remember(currentUserId) { mutableStateListOf<PhotoStoryItem>() }
     val blockedUsers = remember(currentUserId) { mutableStateOf(emptySet<String>()) }
 
     var activeRoomId by remember(currentUserId) { mutableStateOf<String?>(null) }
-    val messages = remember(currentUserId, activeRoomId) { mutableStateListOf<RoomMessage>() }
+    val liveBubbles = remember(currentUserId, activeRoomId) { mutableStateListOf<LiveChatBubble>() }
     var draftText by remember(currentUserId) { mutableStateOf("") }
     var pendingPhotoBase64 by remember(currentUserId) { mutableStateOf("") }
     var editingMessage by remember(currentUserId) { mutableStateOf<RoomMessage?>(null) }
@@ -603,6 +877,36 @@ private fun PulseChatModularHost(
         activeRoomId = dmId
     }
 
+    fun startCallInRoom(rId: String, callType: String) {
+        if (rId.isBlank() || currentUserId.isBlank()) return
+        val calleeUid = if (rId.startsWith("dm_")) {
+            rId.removePrefix("dm_").split("_").firstOrNull { it != currentUserId }.orEmpty()
+        } else {
+            ""
+        }
+        val session = ActiveCallSession(
+            roomId = rId,
+            callerUid = currentUserId,
+            callerName = currentUserName,
+            calleeUid = calleeUid,
+            callType = callType,
+            status = "ringing"
+        )
+        activeCall = session
+        db.collection("rooms").document(rId).collection("calls").document("active").set(
+            mapOf(
+                "roomId" to rId,
+                "callerUid" to currentUserId,
+                "callerName" to currentUserName,
+                "calleeUid" to calleeUid,
+                "callType" to callType,
+                "status" to "ringing",
+                "updatedAt" to FieldValue.serverTimestamp()
+            ),
+            SetOptions.merge()
+        )
+    }
+
     fun sendOrSaveMessage(textInput: String = draftText, overridePhotoBase64: String? = null) {
         val rId: String = activeRoomId ?: return
         if (currentUserId.isBlank()) return
@@ -619,13 +923,16 @@ private fun PulseChatModularHost(
             return
         }
 
-        messages.add(
-            RoomMessage(
-                id = "local_${System.currentTimeMillis()}",
+        val nowMillis = System.currentTimeMillis()
+        liveBubbles.add(
+            LiveChatBubble(
+                id = "local_$nowMillis",
                 senderId = currentUserId,
                 senderName = currentUserName,
-                text = if (text.isNotBlank()) text else "Photo",
-                createdAt = Timestamp.now()
+                text = text,
+                imageBase64 = img,
+                seenBy = listOf(currentUserId),
+                timeLabel = formatMessageTimestamp(nowMillis)
             )
         )
         val previewLabel: String = when {
@@ -821,12 +1128,32 @@ private fun PulseChatModularHost(
                     roomMetaMap.value = currentMap
                 }
             }
+
+            db.collection("rooms").document(rId).collection("messages")
+                .addSnapshotListener { snap, _ ->
+                    if (snap != null && activeRoomId != rId) {
+                        val incomingCount = snap.documents.count { doc ->
+                            val d = doc.data.orEmpty()
+                            val sender = (d["senderId"] as? String).orEmpty()
+                            @Suppress("UNCHECKED_CAST")
+                            val seenList = (d["seenBy"] as? List<*>)?.mapNotNull { it?.toString() } ?: emptyList()
+                            sender.isNotBlank() && sender != currentUserId && !seenList.contains(currentUserId)
+                        }
+                        val nextCounts = roomUnreadCountMap.value.toMutableMap()
+                        nextCounts[rId] = incomingCount
+                        roomUnreadCountMap.value = nextCounts
+                    }
+                }
         }
     }
 
     LaunchedEffect(currentUserId, activeRoomId) {
         val rId: String = activeRoomId ?: return@LaunchedEffect
         if (currentUserId.isBlank()) return@LaunchedEffect
+        val clearedCounts = roomUnreadCountMap.value.toMutableMap()
+        clearedCounts[rId] = 0
+        roomUnreadCountMap.value = clearedCounts
+
         var msgReg: ListenerRegistration? = null
         var callReg: ListenerRegistration? = null
 
@@ -836,22 +1163,25 @@ private fun PulseChatModularHost(
                 if (snap != null) {
                     val items = snap.documents.map { d ->
                         val data = d.data.orEmpty()
-                        val rawText: String = (data["text"] as? String).orEmpty()
-                        val rawImg: String = (data["imageBase64"] as? String).orEmpty()
-                        RoomMessage(
+                        val senderId = (data["senderId"] as? String).orEmpty()
+                        @Suppress("UNCHECKED_CAST")
+                        val seenList = (data["seenBy"] as? List<*>)?.mapNotNull { it?.toString() } ?: emptyList()
+                        if (senderId.isNotBlank() && senderId != currentUserId && !seenList.contains(currentUserId)) {
+                            d.reference.set(mapOf("seenBy" to FieldValue.arrayUnion(currentUserId)), SetOptions.merge())
+                        }
+                        val tsMillis = (data["createdAt"] as? Timestamp)?.toDate()?.time ?: 0L
+                        LiveChatBubble(
                             id = d.id,
-                            senderId = (data["senderId"] as? String).orEmpty(),
+                            senderId = senderId,
                             senderName = (data["senderName"] as? String).orEmpty(),
-                            text = when {
-                                rawText.isNotBlank() && rawImg.isNotBlank() -> "$rawText [Photo]"
-                                rawImg.isNotBlank() -> "Photo"
-                                else -> rawText
-                            },
-                            createdAt = data["createdAt"] as? Timestamp
+                            text = (data["text"] as? String).orEmpty(),
+                            imageBase64 = (data["imageBase64"] as? String).orEmpty(),
+                            seenBy = seenList,
+                            timeLabel = formatMessageTimestamp(tsMillis)
                         )
                     }
-                    messages.clear()
-                    messages.addAll(items)
+                    liveBubbles.clear()
+                    liveBubbles.addAll(items)
                 }
             }
 
@@ -900,48 +1230,31 @@ private fun PulseChatModularHost(
         lastSeenLabel = "online"
     )
 
+    val totalIncomingCount = remember(roomUnreadCountMap.value) {
+        roomUnreadCountMap.value.values.sum()
+    }
+
     Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         val currentRoomId: String? = activeRoomId
         if (currentRoomId != null) {
             val meta = roomMetaMap.value[currentRoomId] ?: RoomSummaryMeta()
-            Column(modifier = Modifier.fillMaxSize()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 12.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.End
-                ) {
-                    TextButton(onClick = { photoPickerLauncher.launch("image/*") }) {
-                        Text("Send Photo", maxLines = 1, softWrap = false)
-                    }
-                }
-                Box(modifier = Modifier.weight(1f)) {
-                    ChatRoomScreen(
-                        currentUserId = currentUserId,
-                        currentUserName = currentUserName,
-                        userCoins = 100,
-                        roomState = if (meta.roomTitle.isNotBlank()) meta.roomTitle else currentRoomId,
-                        messagesState = messages.toList(),
-                        composerText = draftText,
-                        onBackClick = { activeRoomId = null },
-                        onComposerTextChanged = { draftText = it },
-                        onSendMessage = { sendOrSaveMessage(it) },
-                        onDeleteMessage = { msgId ->
-                            db.collection("rooms").document(currentRoomId).collection("messages").document(msgId).delete()
-                        },
-                        onRenameRoom = { newTitle ->
-                            db.collection("rooms").document(currentRoomId)
-                                .set(mapOf("title" to newTitle, "updatedAt" to FieldValue.serverTimestamp()), SetOptions.merge())
-                        },
-                        onLeaveRoom = {
-                            roomIds.remove(currentRoomId)
-                            if (currentUserId.isNotBlank()) {
-                                db.collection("users").document(currentUserId)
-                                    .set(mapOf("joinedRooms" to FieldValue.arrayRemove(currentRoomId)), SetOptions.merge())
-                            }
-                            activeRoomId = null
-                        }
-                    )
-                }
-            }
+            val resolvedTitle = if (meta.roomTitle.isNotBlank()) meta.roomTitle else currentRoomId
+            val resolvedSubtitle = meta.lastText.orEmpty().ifBlank { "online" }
+            InternalChatRoomView(
+                roomTitle = resolvedTitle,
+                peerSubtitle = resolvedSubtitle,
+                peerAvatarBase64 = meta.peerAvatarBase64.orEmpty(),
+                currentUserId = currentUserId,
+                bubbles = liveBubbles.toList(),
+                composerText = draftText,
+                onBackClick = { activeRoomId = null },
+                onAudioCallClick = { startCallInRoom(currentRoomId, "audio") },
+                onVideoCallClick = { startCallInRoom(currentRoomId, "video") },
+                onPickPhotoClick = { photoPickerLauncher.launch("image/*") },
+                onPhotoClick = { b64, sender -> fullscreenPhoto = b64 to sender },
+                onComposerTextChanged = { draftText = it },
+                onSendMessage = { sendOrSaveMessage(it) }
+            )
         } else {
             Column(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
                 Surface(color = MaterialTheme.colorScheme.surface, tonalElevation = 2.dp, modifier = Modifier.fillMaxWidth()) {
@@ -980,6 +1293,23 @@ private fun PulseChatModularHost(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
+                        if (totalIncomingCount > 0) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.primary,
+                                shape = CircleShape
+                            ) {
+                                Text(
+                                    text = totalIncomingCount.toString(),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(6.dp))
+                        }
                         IconButton(onClick = onToggleDarkTheme, modifier = Modifier.size(36.dp)) {
                             Icon(
                                 imageVector = if (isDarkTheme) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
