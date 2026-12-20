@@ -16,7 +16,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -949,10 +948,7 @@ private fun InternalChatRoomView(
                         tonalElevation = 1.dp,
                         modifier = Modifier
                             .widthIn(max = 290.dp)
-                            .combinedClickable(
-                                onClick = { actionTarget = msg },
-                                onLongClick = { actionTarget = msg }
-                            )
+                            .clickable { actionTarget = msg }
                     ) {
                         Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
                             if (!isMine && msg.senderName.isNotBlank()) {
