@@ -115,6 +115,8 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+private const val UNDO_WINDOW_MILLIS = 5 * 60 * 1000L
+
 private data class LiveChatBubble(
     val id: String,
     val senderId: String,
@@ -126,6 +128,7 @@ private data class LiveChatBubble(
     val reactions: Map<String, List<String>> = emptyMap(),
     val replyToText: String = "",
     val replyToSender: String = "",
+    val replyToImageBase64: String = "",
     val edited: Boolean = false,
     val pinned: Boolean = false
 )
@@ -134,6 +137,21 @@ private data class RoomReceiptInfo(
     val unreadCount: Int = 0,
     val lastSenderId: String = "",
     val lastSeenBy: List<String> = emptyList()
+)
+
+private data class UndoActionRecord(
+    val id: Long,
+    val kind: String, // "message", "history", "chat"
+    val roomId: String,
+    val roomTitle: String,
+    val label: String,
+    val expiresAtMillis: Long,
+    val removedMessages: List<LiveChatBubble> = emptyList(),
+    val roomMetaSnapshot: RoomSummaryMeta? = null,
+    val wasInRoomIds: Boolean = false,
+    val wasPinned: Boolean = false,
+    val wasMuted: Boolean = false,
+    val sharedWithPeer: Boolean = false
 )
 
 private val QUICK_REACTIONS = listOf("❤️", "😂", "👍", "🔥", "😮", "😢")
@@ -451,6 +469,61 @@ private fun EmailAuthGateScreen(
 }
 
 @Composable
+private fun UndoBannerCard(
+    undoRecord: UndoActionRecord,
+    remainingSeconds: Int,
+    onUndoClick: () -> Unit,
+    onDismissClick: () -> Unit
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.inverseSurface,
+        contentColor = MaterialTheme.colorScheme.inverseOnSurface,
+        shape = RoundedCornerShape(14.dp),
+        tonalElevation = 6.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 8.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = undoRecord.label,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "Undo available for ${remainingSeconds}s (up to 5m)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.inverseOnSurface.copy(alpha = 0.8f)
+                )
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            TextButton(onClick = onUndoClick) {
+                Text(
+                    text = "UNDO",
+                    color = Color(0xFF4ADE80),
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            IconButton(onClick = onDismissClick, modifier = Modifier.size(28.dp)) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "Dismiss undo",
+                    tint = MaterialTheme.colorScheme.inverseOnSurface
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun TelegramStyleProfileModal(
     profile: TelegramProfileInfo,
     isBlocked: Boolean,
@@ -737,18 +810,16 @@ private fun MessageActionSheetDialog(
                     }
                 }
 
-                if (isMine) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onDelete(); onDismiss() }
-                            .padding(horizontal = 10.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(Icons.Rounded.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error)
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Text("Delete", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.error)
-                    }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onDelete(); onDismiss() }
+                        .padding(horizontal = 10.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Rounded.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error)
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Text("Delete", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.error)
                 }
             }
         }
@@ -815,7 +886,7 @@ private fun InternalChatRoomView(
     onVideoCallClick: () -> Unit,
     onToggleBlockUser: () -> Unit,
     onClearHistory: (alsoForPeer: Boolean) -> Unit,
-    onDeleteChat: () -> Unit,
+    onDeleteChat: (alsoForPeer: Boolean) -> Unit,
     onOpenProfileView: () -> Unit,
     onToggleMute: () -> Unit,
     onTogglePinChat: () -> Unit,
@@ -829,7 +900,7 @@ private fun InternalChatRoomView(
     onSelectForward: (LiveChatBubble) -> Unit,
     onTogglePin: (LiveChatBubble) -> Unit,
     onSelectEdit: (LiveChatBubble) -> Unit,
-    onDeleteMessage: (LiveChatBubble) -> Unit
+    onDeleteMessage: (LiveChatBubble, alsoForPeer: Boolean) -> Unit
 ) {
     val peerBitmap = remember(peerAvatarBase64, isBlockedByPeer) {
         if (isBlockedByPeer || peerAvatarBase64.isBlank()) null
@@ -841,12 +912,15 @@ private fun InternalChatRoomView(
     }
     val listState = rememberLazyListState()
     var actionTarget by remember { mutableStateOf<LiveChatBubble?>(null) }
+    var pendingDeleteBubble by remember { mutableStateOf<LiveChatBubble?>(null) }
+    var alsoDeleteMessageForPeer by remember { mutableStateOf(false) }
     var menuExpanded by remember { mutableStateOf(false) }
     var inChatSearchActive by remember { mutableStateOf(false) }
     var chatSearchQuery by remember { mutableStateOf("") }
     var confirmClearHistory by remember { mutableStateOf(false) }
     var alsoClearForPeer by remember { mutableStateOf(false) }
     var confirmDeleteChat by remember { mutableStateOf(false) }
+    var alsoDeleteChatForPeer by remember { mutableStateOf(false) }
     val pinnedBubble = remember(bubbles) { bubbles.lastOrNull { it.pinned } }
     val peerUid = remember(roomId, currentUserId) { extractPeerUidFromDm(roomId, currentUserId) }
 
@@ -999,6 +1073,7 @@ private fun InternalChatRoomView(
                             text = { Text("Delete chat", color = MaterialTheme.colorScheme.error) },
                             onClick = {
                                 menuExpanded = false
+                                alsoDeleteChatForPeer = false
                                 confirmDeleteChat = true
                             }
                         )
@@ -1149,6 +1224,14 @@ private fun InternalChatRoomView(
                         BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
                     }.getOrNull()
                 }
+                val replyThumbBitmap = remember(msg.replyToImageBase64) {
+                    if (msg.replyToImageBase64.isBlank()) null
+                    else runCatching {
+                        val cleanB64 = msg.replyToImageBase64.substringAfter("base64,", msg.replyToImageBase64)
+                        val bytes = Base64.decode(cleanB64, Base64.DEFAULT)
+                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                    }.getOrNull()
+                }
                 val activeReactions = msg.reactions.filterValues { it.isNotEmpty() }
 
                 Column(
@@ -1182,32 +1265,48 @@ private fun InternalChatRoomView(
                                 )
                                 Spacer(modifier = Modifier.height(2.dp))
                             }
-                            if (msg.replyToText.isNotBlank()) {
+                            if (msg.replyToText.isNotBlank() || msg.replyToImageBase64.isNotBlank()) {
                                 Surface(
-                                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.65f),
+                                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
                                     shape = RoundedCornerShape(8.dp),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
-                                        if (msg.replyToSender.isNotBlank()) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        if (replyThumbBitmap != null) {
+                                            Image(
+                                                bitmap = replyThumbBitmap,
+                                                contentDescription = "Reply photo",
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier
+                                                    .size(34.dp)
+                                                    .clip(RoundedCornerShape(6.dp))
+                                            )
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                        }
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            if (msg.replyToSender.isNotBlank()) {
+                                                Text(
+                                                    text = msg.replyToSender,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
                                             Text(
-                                                text = msg.replyToSender,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontWeight = FontWeight.Bold,
-                                                color = MaterialTheme.colorScheme.primary,
-                                                maxLines = 1,
+                                                text = msg.replyToText.ifBlank { "Photo attachment" },
+                                                style = MaterialTheme.typography.bodySmall,
+                                                maxLines = 2,
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                         }
-                                        Text(
-                                            text = msg.replyToText,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
                                     }
                                 }
-                                Spacer(modifier = Modifier.height(4.dp))
+                                Spacer(modifier = Modifier.height(5.dp))
                             }
                             if (photoBitmap != null) {
                                 Image(
@@ -1309,14 +1408,22 @@ private fun InternalChatRoomView(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
+                        val targetSender = replyingTo?.senderName.orEmpty().ifBlank { roomTitle }
+                        val previewSummary = when {
+                            editingBubble != null -> editingBubble.text
+                            replyingTo?.text.orEmpty().isNotBlank() && replyingTo?.imageBase64.orEmpty().isNotBlank() ->
+                                "${replyingTo?.text} [Photo]"
+                            replyingTo?.imageBase64.orEmpty().isNotBlank() -> "Photo attachment"
+                            else -> replyingTo?.text.orEmpty()
+                        }
                         Text(
-                            text = if (editingBubble != null) "Editing message" else "Replying to ${replyingTo?.senderName.orEmpty().ifBlank { "Message" }}",
+                            text = if (editingBubble != null) "Editing message" else "Replying to $targetSender",
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.primary
                         )
                         Text(
-                            text = (editingBubble?.text ?: replyingTo?.text).orEmpty(),
+                            text = previewSummary,
                             style = MaterialTheme.typography.bodySmall,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -1388,6 +1495,48 @@ private fun InternalChatRoomView(
         }
     }
 
+    pendingDeleteBubble?.let { msgToDel ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteBubble = null },
+            title = { Text("Drop message from view?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Remove this message from $roomTitle?")
+                    if (peerUid.isNotBlank()) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { alsoDeleteMessageForPeer = !alsoDeleteMessageForPeer }
+                        ) {
+                            Checkbox(
+                                checked = alsoDeleteMessageForPeer,
+                                onCheckedChange = { alsoDeleteMessageForPeer = it }
+                            )
+                            Text(
+                                text = "Purge for $roomTitle too",
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val peerFlag = alsoDeleteMessageForPeer
+                        pendingDeleteBubble = null
+                        onDeleteMessage(msgToDel, peerFlag)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) { Text("Drop") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteBubble = null }) { Text("Cancel") }
+            }
+        )
+    }
+
     if (confirmClearHistory) {
         AlertDialog(
             onDismissRequest = { confirmClearHistory = false },
@@ -1407,7 +1556,7 @@ private fun InternalChatRoomView(
                                 onCheckedChange = { alsoClearForPeer = it }
                             )
                             Text(
-                                text = "Remove for $roomTitle as well",
+                                text = "Purge for $roomTitle too",
                                 style = MaterialTheme.typography.bodyMedium
                             )
                         }
@@ -1434,12 +1583,34 @@ private fun InternalChatRoomView(
         AlertDialog(
             onDismissRequest = { confirmDeleteChat = false },
             title = { Text("Drop this conversation?") },
-            text = { Text("This chat thread with $roomTitle will be removed from your active list.") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("This chat thread with $roomTitle will be removed from your active list.")
+                    if (peerUid.isNotBlank()) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { alsoDeleteChatForPeer = !alsoDeleteChatForPeer }
+                        ) {
+                            Checkbox(
+                                checked = alsoDeleteChatForPeer,
+                                onCheckedChange = { alsoDeleteChatForPeer = it }
+                            )
+                            Text(
+                                text = "Purge for $roomTitle too",
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                        }
+                    }
+                }
+            },
             confirmButton = {
                 Button(
                     onClick = {
+                        val peerFlag = alsoDeleteChatForPeer
                         confirmDeleteChat = false
-                        onDeleteChat()
+                        onDeleteChat(peerFlag)
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
                 ) { Text("Remove") }
@@ -1460,7 +1631,10 @@ private fun InternalChatRoomView(
             onForward = { onSelectForward(targetMsg) },
             onPin = { onTogglePin(targetMsg) },
             onEdit = { onSelectEdit(targetMsg) },
-            onDelete = { onDeleteMessage(targetMsg) },
+            onDelete = {
+                alsoDeleteMessageForPeer = false
+                pendingDeleteBubble = targetMsg
+            },
             onDismiss = { actionTarget = null }
         )
     }
@@ -1668,6 +1842,186 @@ private fun PulseChatModularHost(
     var replyingToBubble by remember(currentUserId) { mutableStateOf<LiveChatBubble?>(null) }
     var forwardingBubble by remember(currentUserId) { mutableStateOf<LiveChatBubble?>(null) }
 
+    var undoRecord by remember(currentUserId) { mutableStateOf<UndoActionRecord?>(null) }
+    var undoRemainingSeconds by remember(currentUserId) { mutableStateOf(0) }
+
+    LaunchedEffect(undoRecord?.id, undoRecord?.expiresAtMillis) {
+        val currentUndo = undoRecord ?: run {
+            undoRemainingSeconds = 0
+            return@LaunchedEffect
+        }
+        while (true) {
+            val leftMillis = currentUndo.expiresAtMillis - System.currentTimeMillis()
+            if (leftMillis <= 0L) {
+                undoRecord = null
+                undoRemainingSeconds = 0
+                break
+            }
+            undoRemainingSeconds = ((leftMillis + 999L) / 1000L).toInt()
+            delay(1000L)
+        }
+    }
+
+    fun applyUndoAction(record: UndoActionRecord) {
+        undoRecord = null
+        undoRemainingSeconds = 0
+        when (record.kind) {
+            "message" -> {
+                val restoredMsgs = record.removedMessages
+                if (restoredMsgs.isEmpty()) return
+                if (activeRoomId == record.roomId) {
+                    liveBubbles.clear()
+                    liveBubbles.addAll(restoredMsgs)
+                }
+                restoredMsgs.forEach { msg ->
+                    val msgDocRef = if (msg.id.startsWith("local_")) {
+                        db.collection("rooms").document(record.roomId).collection("messages").document()
+                    } else {
+                        db.collection("rooms").document(record.roomId).collection("messages").document(msg.id)
+                    }
+                    msgDocRef.set(
+                        mapOf(
+                            "senderId" to msg.senderId,
+                            "senderName" to msg.senderName,
+                            "text" to msg.text,
+                            "imageBase64" to msg.imageBase64,
+                            "seenBy" to msg.seenBy,
+                            "reactions" to msg.reactions,
+                            "replyToText" to msg.replyToText,
+                            "replyToSenderName" to msg.replyToSender,
+                            "replyToImageBase64" to msg.replyToImageBase64,
+                            "edited" to msg.edited,
+                            "pinned" to msg.pinned,
+                            "createdAt" to FieldValue.serverTimestamp()
+                        ),
+                        SetOptions.merge()
+                    )
+                }
+                val lastM = restoredMsgs.lastOrNull()
+                if (lastM != null) {
+                    val prevLabel = lastM.text.ifBlank { if (lastM.imageBase64.isNotBlank()) "Photo" else "" }
+                    db.collection("rooms").document(record.roomId).set(
+                        mapOf(
+                            "lastMessage" to prevLabel,
+                            "lastSenderName" to lastM.senderName,
+                            "lastSenderId" to lastM.senderId,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        ),
+                        SetOptions.merge()
+                    )
+                }
+            }
+
+            "history" -> {
+                val restoredMsgs = record.removedMessages
+                if (activeRoomId == record.roomId) {
+                    liveBubbles.clear()
+                    liveBubbles.addAll(restoredMsgs)
+                }
+                restoredMsgs.forEach { msg ->
+                    val docRef = if (msg.id.startsWith("local_")) {
+                        db.collection("rooms").document(record.roomId).collection("messages").document()
+                    } else {
+                        db.collection("rooms").document(record.roomId).collection("messages").document(msg.id)
+                    }
+                    docRef.set(
+                        mapOf(
+                            "senderId" to msg.senderId,
+                            "senderName" to msg.senderName,
+                            "text" to msg.text,
+                            "imageBase64" to msg.imageBase64,
+                            "seenBy" to msg.seenBy,
+                            "reactions" to msg.reactions,
+                            "replyToText" to msg.replyToText,
+                            "replyToSenderName" to msg.replyToSender,
+                            "replyToImageBase64" to msg.replyToImageBase64,
+                            "edited" to msg.edited,
+                            "pinned" to msg.pinned,
+                            "createdAt" to FieldValue.serverTimestamp()
+                        ),
+                        SetOptions.merge()
+                    )
+                }
+                val snapMeta = record.roomMetaSnapshot
+                if (snapMeta != null) {
+                    val mMap = roomMetaMap.value.toMutableMap()
+                    mMap[record.roomId] = snapMeta
+                    roomMetaMap.value = mMap
+                    db.collection("rooms").document(record.roomId).set(
+                        mapOf(
+                            "title" to snapMeta.roomTitle,
+                            "lastMessage" to snapMeta.lastText,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        ),
+                        SetOptions.merge()
+                    )
+                }
+            }
+
+            "chat" -> {
+                if (!roomIds.contains(record.roomId)) {
+                    roomIds.add(record.roomId)
+                }
+                val snapMeta = record.roomMetaSnapshot
+                if (snapMeta != null) {
+                    val mMap = roomMetaMap.value.toMutableMap()
+                    mMap[record.roomId] = snapMeta
+                    roomMetaMap.value = mMap
+                    db.collection("rooms").document(record.roomId).set(
+                        mapOf(
+                            "title" to snapMeta.roomTitle,
+                            "roomKind" to snapMeta.roomKind.wireValue,
+                            "description" to snapMeta.description,
+                            "rulesText" to snapMeta.rulesText,
+                            "lastMessage" to snapMeta.lastText,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        ),
+                        SetOptions.merge()
+                    )
+                }
+                record.removedMessages.forEach { msg ->
+                    val docRef = if (msg.id.startsWith("local_")) {
+                        db.collection("rooms").document(record.roomId).collection("messages").document()
+                    } else {
+                        db.collection("rooms").document(record.roomId).collection("messages").document(msg.id)
+                    }
+                    docRef.set(
+                        mapOf(
+                            "senderId" to msg.senderId,
+                            "senderName" to msg.senderName,
+                            "text" to msg.text,
+                            "imageBase64" to msg.imageBase64,
+                            "seenBy" to msg.seenBy,
+                            "reactions" to msg.reactions,
+                            "replyToText" to msg.replyToText,
+                            "replyToSenderName" to msg.replyToSender,
+                            "replyToImageBase64" to msg.replyToImageBase64,
+                            "edited" to msg.edited,
+                            "pinned" to msg.pinned,
+                            "createdAt" to FieldValue.serverTimestamp()
+                        ),
+                        SetOptions.merge()
+                    )
+                }
+                if (currentUserId.isNotBlank()) {
+                    val uUpdates = mutableMapOf<String, Any>(
+                        "joinedRooms" to FieldValue.arrayUnion(record.roomId)
+                    )
+                    if (record.wasPinned) {
+                        uUpdates["pinnedRooms"] = FieldValue.arrayUnion(record.roomId)
+                        pinnedRooms.value = pinnedRooms.value + record.roomId
+                    }
+                    if (record.wasMuted) {
+                        uUpdates["mutedRooms"] = FieldValue.arrayUnion(record.roomId)
+                        mutedRooms.value = mutedRooms.value + record.roomId
+                    }
+                    db.collection("users").document(currentUserId).set(uUpdates, SetOptions.merge())
+                }
+                activeRoomId = record.roomId
+            }
+        }
+    }
+
     var searchQuery by remember(currentUserId) { mutableStateOf("") }
 
     var drawerOpen by remember(currentUserId) { mutableStateOf(false) }
@@ -1817,7 +2171,8 @@ private fun PulseChatModularHost(
                 seenBy = listOf(currentUserId),
                 timeLabel = formatMessageTimestamp(nowMillis),
                 replyToText = replyRef?.text.orEmpty(),
-                replyToSender = replyRef?.senderName.orEmpty()
+                replyToSender = replyRef?.senderName.orEmpty(),
+                replyToImageBase64 = replyRef?.imageBase64.orEmpty()
             )
         )
         val previewLabel: String = when {
@@ -1841,6 +2196,7 @@ private fun PulseChatModularHost(
             "replyToMessageId" to (replyRef?.id ?: ""),
             "replyToSenderName" to (replyRef?.senderName ?: ""),
             "replyToText" to (replyRef?.text ?: ""),
+            "replyToImageBase64" to (replyRef?.imageBase64 ?: ""),
             "createdAt" to FieldValue.serverTimestamp()
         )
         db.collection("rooms").document(rId).collection("messages").add(payload)
@@ -1889,12 +2245,25 @@ private fun PulseChatModularHost(
         }
     }
 
-    fun deleteSingleMessage(bubble: LiveChatBubble) {
+    fun deleteSingleMessage(bubble: LiveChatBubble, alsoForPeer: Boolean) {
         val rId = activeRoomId ?: return
+        val rTitle = roomMetaMap.value[rId]?.roomTitle.orEmpty().ifBlank { rId }
+        val snapshotList = liveBubbles.toList()
         liveBubbles.removeAll { it.id == bubble.id }
         if (!bubble.id.startsWith("local_")) {
             db.collection("rooms").document(rId).collection("messages").document(bubble.id).delete()
         }
+        val now = System.currentTimeMillis()
+        undoRecord = UndoActionRecord(
+            id = now,
+            kind = "message",
+            roomId = rId,
+            roomTitle = rTitle,
+            label = if (alsoForPeer) "Message purged for $rTitle" else "Message dropped",
+            expiresAtMillis = now + UNDO_WINDOW_MILLIS,
+            removedMessages = snapshotList,
+            sharedWithPeer = alsoForPeer
+        )
     }
 
     fun forwardMessageToRoom(bubble: LiveChatBubble, targetRoomId: String) {
@@ -2186,6 +2555,7 @@ private fun PulseChatModularHost(
                             reactions = rawReactions,
                             replyToText = (data["replyToText"] as? String).orEmpty(),
                             replyToSender = (data["replyToSenderName"] as? String).orEmpty(),
+                            replyToImageBase64 = (data["replyToImageBase64"] as? String).orEmpty(),
                             edited = (data["edited"] as? Boolean) ?: false,
                             pinned = (data["pinned"] as? Boolean) ?: false
                         )
@@ -2290,13 +2660,13 @@ private fun PulseChatModularHost(
                     }
                 },
                 onClearHistory = { alsoForPeer ->
+                    val historySnapshot = liveBubbles.toList()
+                    val metaSnapshot = meta
                     db.collection("rooms").document(currentRoomId).collection("messages").get()
                         .addOnSuccessListener { snap ->
                             val batch = db.batch()
                             snap.documents.forEach { doc ->
-                                if (alsoForPeer || doc.getString("senderId") == currentUserId || !alsoForPeer) {
-                                    batch.delete(doc.reference)
-                                }
+                                batch.delete(doc.reference)
                             }
                             batch.set(
                                 db.collection("rooms").document(currentRoomId),
@@ -2310,10 +2680,26 @@ private fun PulseChatModularHost(
                             )
                             batch.commit().addOnCompleteListener {
                                 liveBubbles.clear()
+                                val now = System.currentTimeMillis()
+                                undoRecord = UndoActionRecord(
+                                    id = now,
+                                    kind = "history",
+                                    roomId = currentRoomId,
+                                    roomTitle = resolvedTitle,
+                                    label = if (alsoForPeer) "History wiped for $resolvedTitle too" else "History wiped",
+                                    expiresAtMillis = now + UNDO_WINDOW_MILLIS,
+                                    removedMessages = historySnapshot,
+                                    roomMetaSnapshot = metaSnapshot,
+                                    sharedWithPeer = alsoForPeer
+                                )
                             }
                         }
                 },
-                onDeleteChat = {
+                onDeleteChat = { alsoForPeer ->
+                    val chatMessagesSnapshot = liveBubbles.toList()
+                    val chatMetaSnapshot = meta
+                    val wasPinnedFlag = isRoomPinned
+                    val wasMutedFlag = isRoomMuted
                     if (currentUserId.isNotBlank()) {
                         db.collection("users").document(currentUserId).set(
                             mapOf(
@@ -2324,9 +2710,26 @@ private fun PulseChatModularHost(
                             SetOptions.merge()
                         )
                     }
-                    db.collection("rooms").document(currentRoomId).delete()
+                    if (alsoForPeer) {
+                        db.collection("rooms").document(currentRoomId).delete()
+                    }
                     roomIds.remove(currentRoomId)
                     activeRoomId = null
+                    val now = System.currentTimeMillis()
+                    undoRecord = UndoActionRecord(
+                        id = now,
+                        kind = "chat",
+                        roomId = currentRoomId,
+                        roomTitle = resolvedTitle,
+                        label = if (alsoForPeer) "Chat dropped for $resolvedTitle too" else "Chat dropped",
+                        expiresAtMillis = now + UNDO_WINDOW_MILLIS,
+                        removedMessages = chatMessagesSnapshot,
+                        roomMetaSnapshot = chatMetaSnapshot,
+                        wasInRoomIds = true,
+                        wasPinned = wasPinnedFlag,
+                        wasMuted = wasMutedFlag,
+                        sharedWithPeer = alsoForPeer
+                    )
                 },
                 onOpenProfileView = {
                     val matched = allUsersList.firstOrNull { it.uid == peerUid }
@@ -2382,7 +2785,7 @@ private fun PulseChatModularHost(
                     editingBubble = bubble
                     draftText = bubble.text
                 },
-                onDeleteMessage = { bubble -> deleteSingleMessage(bubble) }
+                onDeleteMessage = { bubble, alsoForPeer -> deleteSingleMessage(bubble, alsoForPeer) }
             )
         } else {
             Column(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
@@ -2547,6 +2950,22 @@ private fun PulseChatModularHost(
                         Text("Join Code", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                     }
                 }
+            }
+        }
+
+        undoRecord?.let { activeUndo ->
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(bottom = 64.dp)
+            ) {
+                UndoBannerCard(
+                    undoRecord = activeUndo,
+                    remainingSeconds = undoRemainingSeconds,
+                    onUndoClick = { applyUndoAction(activeUndo) },
+                    onDismissClick = { undoRecord = null }
+                )
             }
         }
 
