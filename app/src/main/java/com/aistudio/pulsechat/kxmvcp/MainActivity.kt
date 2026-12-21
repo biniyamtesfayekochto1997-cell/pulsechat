@@ -3097,19 +3097,44 @@ private fun PulseChatModularHost(
             ChatPhotoFullscreenDialog(photoBase64 = b64, senderName = sender, onDismiss = { fullscreenPhoto = null })
         }
         viewingProfile?.let { prof ->
+            val resolvedIsCurrentUser = prof.isCurrentUser || (prof.uid.isNotBlank() && prof.uid == currentUserId)
+            val normalizedProfile = prof.copy(isCurrentUser = resolvedIsCurrentUser)
             val isBl: Boolean = isUserBlockedEntry(prof.uid, blockedUsers.value) || isUserBlockedEntry(prof.username, blockedUsers.value)
             val peerBlockedMe = isUserBlockedEntry(prof.uid, blockedByPeers.value)
-            val profileGallery = if (prof.isCurrentUser) {
+
+            var peerLoadedPhotos by remember(prof.uid, resolvedIsCurrentUser) {
+                mutableStateOf(
+                    if (resolvedIsCurrentUser) {
+                        currentUserAvatarPhotos
+                    } else {
+                        listOfNotNull(prof.avatarBase64.trim().takeIf { it.isNotEmpty() })
+                    }
+                )
+            }
+
+            LaunchedEffect(prof.uid, resolvedIsCurrentUser) {
+                if (!resolvedIsCurrentUser && prof.uid.isNotBlank()) {
+                    db.collection("users").document(prof.uid).get().addOnSuccessListener { snap ->
+                        if (snap != null && snap.exists()) {
+                            val d = snap.data.orEmpty()
+                            val primaryB64 = (d["avatarBase64"] as? String).orEmpty().ifBlank { prof.avatarBase64 }
+                            peerLoadedPhotos = buildUserProfilePhotosList(d, primaryB64)
+                        }
+                    }
+                }
+            }
+
+            val profileGallery = if (resolvedIsCurrentUser) {
                 currentUserAvatarPhotos.ifEmpty {
                     listOfNotNull(prof.avatarBase64.trim().takeIf { it.isNotEmpty() })
                 }
             } else {
-                listOfNotNull(prof.avatarBase64.trim().takeIf { it.isNotEmpty() })
+                peerLoadedPhotos
             }
             val userStoriesForProfile = stories.filter { it.ownerUid == prof.uid }
 
             TelegramUserProfileDialog(
-                profile = prof,
+                profile = normalizedProfile,
                 profilePhotos = profileGallery,
                 userStories = userStoriesForProfile,
                 isBlocked = isBl,
@@ -3123,12 +3148,12 @@ private fun PulseChatModularHost(
                     showEditProfileDialog = true
                 },
                 onAddProfilePhotoBase64 = { newB64 ->
-                    if (prof.isCurrentUser) {
+                    if (resolvedIsCurrentUser) {
                         syncCurrentUserPhotos(currentUserAvatarPhotos + newB64)
                     }
                 },
                 onSelectMainPhotoIndex = { idx ->
-                    if (prof.isCurrentUser && idx in currentUserAvatarPhotos.indices) {
+                    if (resolvedIsCurrentUser && idx in currentUserAvatarPhotos.indices) {
                         val chosen = currentUserAvatarPhotos[idx]
                         val reordered = buildList {
                             add(chosen)
@@ -3140,7 +3165,7 @@ private fun PulseChatModularHost(
                     }
                 },
                 onDeletePhotoIndex = { idx ->
-                    if (prof.isCurrentUser && idx in currentUserAvatarPhotos.indices) {
+                    if (resolvedIsCurrentUser && idx in currentUserAvatarPhotos.indices) {
                         syncCurrentUserPhotos(currentUserAvatarPhotos.filterIndexed { i, _ -> i != idx })
                     }
                 },
