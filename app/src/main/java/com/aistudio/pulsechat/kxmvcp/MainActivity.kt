@@ -43,10 +43,8 @@ import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
-import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Call
-import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -517,182 +515,6 @@ private fun UndoBannerCard(
                     contentDescription = "Dismiss undo",
                     tint = MaterialTheme.colorScheme.inverseOnSurface
                 )
-            }
-        }
-    }
-}
-
-@Composable
-private fun TelegramStyleProfileModal(
-    profile: TelegramProfileInfo,
-    isBlocked: Boolean,
-    isBlockedByPeer: Boolean = false,
-    onToggleBlock: () -> Unit,
-    onSendMessageClick: () -> Unit,
-    onEditClick: () -> Unit,
-    onDismiss: () -> Unit
-) {
-    val hideDetailsForPrivacy = !profile.isCurrentUser && isBlockedByPeer
-    val avatarBitmap = remember(profile.avatarBase64, hideDetailsForPrivacy) {
-        if (hideDetailsForPrivacy || profile.avatarBase64.isBlank()) null
-        else runCatching {
-            val cleanB64 = profile.avatarBase64.substringAfter("base64,", profile.avatarBase64)
-            val bytes = Base64.decode(cleanB64, Base64.DEFAULT)
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
-        }.getOrNull()
-    }
-
-    Dialog(onDismissRequest = onDismiss) {
-        Surface(
-            shape = RoundedCornerShape(24.dp),
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 6.dp,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f))
-                        .padding(horizontal = 20.dp, vertical = 22.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(68.dp)
-                                .clip(CircleShape)
-                                .background(if (hideDetailsForPrivacy) Color.Gray else Color(profile.avatarColorHex)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            if (avatarBitmap != null) {
-                                Image(
-                                    bitmap = avatarBitmap,
-                                    contentDescription = profile.displayName,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                            } else {
-                                Text(
-                                    text = profile.displayName.firstOrNull()?.uppercaseChar()?.toString() ?: "P",
-                                    color = Color.White,
-                                    style = MaterialTheme.typography.headlineSmall,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                        }
-                        Spacer(modifier = Modifier.width(14.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = profile.displayName,
-                                style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Text(
-                                text = if (hideDetailsForPrivacy) "Blocked by ${profile.displayName}" else profile.lastSeenLabel.ifBlank { "online" },
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = if (hideDetailsForPrivacy) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-                                fontWeight = FontWeight.Medium
-                            )
-                        }
-                    }
-                }
-
-                Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp)) {
-                    Text(
-                        text = "INFO",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.primary,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    val handleText = when {
-                        hideDetailsForPrivacy -> "Hidden"
-                        profile.username.isNotBlank() -> profile.username
-                        else -> "Not set"
-                    }
-                    Text(
-                        text = handleText,
-                        style = MaterialTheme.typography.bodyLarge,
-                        fontWeight = FontWeight.Medium
-                    )
-                    Text(
-                        text = "Username",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-
-                    Spacer(modifier = Modifier.height(12.dp))
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    Text(
-                        text = if (hideDetailsForPrivacy) "Profile details are hidden because you are blocked." else profile.bio.ifBlank { "No bio added yet." },
-                        style = MaterialTheme.typography.bodyLarge
-                    )
-                    Text(
-                        text = "Bio",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-
-                    Spacer(modifier = Modifier.height(18.dp))
-
-                    if (profile.isCurrentUser) {
-                        Button(
-                            onClick = onEditClick,
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Icon(imageVector = Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Edit Profile")
-                        }
-                    } else {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Button(
-                                onClick = {
-                                    onSendMessageClick()
-                                    onDismiss()
-                                },
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Icon(imageVector = Icons.Rounded.ChatBubbleOutline, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Message", maxLines = 1, softWrap = false)
-                            }
-                            OutlinedButton(
-                                onClick = onToggleBlock,
-                                shape = RoundedCornerShape(14.dp),
-                                colors = ButtonDefaults.outlinedButtonColors(
-                                    contentColor = if (isBlocked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
-                                ),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Icon(imageVector = Icons.Rounded.Block, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(if (isBlocked) "Unblock" else "Block", maxLines = 1, softWrap = false)
-                            }
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        TextButton(onClick = onDismiss) {
-                            Text("Close", fontWeight = FontWeight.SemiBold)
-                        }
-                    }
-                }
             }
         }
     }
@@ -1792,6 +1614,7 @@ private fun PulseChatModularHost(
     var currentUserName by remember(currentUserId) { mutableStateOf("PulseChat User") }
     var currentUserUsername by remember(currentUserId) { mutableStateOf("") }
     var currentUserAvatarBase64 by remember(currentUserId) { mutableStateOf("") }
+    var currentUserAvatarPhotos by remember(currentUserId) { mutableStateOf(emptyList<String>()) }
     var currentUserAvatarColor by remember(currentUserId) { mutableStateOf(0xFF22C55E) }
 
     val roomIds = remember(currentUserId) { mutableStateListOf<String>() }
@@ -2012,6 +1835,23 @@ private fun PulseChatModularHost(
     var showEditProfileDialog by remember(currentUserId) { mutableStateOf(false) }
     var showBlockedDialog by remember(currentUserId) { mutableStateOf(false) }
     var infoRoomId by remember(currentUserId) { mutableStateOf<String?>(null) }
+
+    fun syncCurrentUserPhotos(updatedPhotos: List<String>) {
+        val capped = updatedPhotos.map { it.trim() }.filter { it.isNotEmpty() }.take(MAX_PROFILE_PHOTOS)
+        val mainPhoto = capped.firstOrNull().orEmpty()
+        currentUserAvatarPhotos = capped
+        currentUserAvatarBase64 = mainPhoto
+        if (currentUserId.isNotBlank()) {
+            db.collection("users").document(currentUserId).set(
+                mapOf(
+                    "avatarBase64" to mainPhoto,
+                    "avatarPhotos" to capped,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                ),
+                SetOptions.merge()
+            )
+        }
+    }
 
     fun setBlockStateForTarget(targetUid: String, targetLabel: String, blockNow: Boolean) {
         val keysToToggle = buildList {
@@ -2327,6 +2167,16 @@ private fun PulseChatModularHost(
                 currentUserUsername = profile.username
                 currentUserAvatarBase64 = profile.avatarBase64
                 currentUserAvatarColor = profile.avatarColorHex
+
+                @Suppress("UNCHECKED_CAST")
+                val rawPhotos: List<String> = (data["avatarPhotos"] as? List<*>)
+                    ?.mapNotNull { it?.toString()?.trim() }
+                    ?.filter { it.isNotEmpty() }
+                    .orEmpty()
+                currentUserAvatarPhotos = buildList {
+                    if (profile.avatarBase64.isNotBlank()) add(profile.avatarBase64.trim())
+                    rawPhotos.forEach { p -> if (!contains(p)) add(p) }
+                }.take(MAX_PROFILE_PHOTOS)
 
                 @Suppress("UNCHECKED_CAST")
                 val blocked: Set<String> = (data["blockedUsers"] as? List<*>)?.mapNotNull { it?.toString() }?.toSet() ?: emptySet()
@@ -3249,8 +3099,19 @@ private fun PulseChatModularHost(
         viewingProfile?.let { prof ->
             val isBl: Boolean = isUserBlockedEntry(prof.uid, blockedUsers.value) || isUserBlockedEntry(prof.username, blockedUsers.value)
             val peerBlockedMe = isUserBlockedEntry(prof.uid, blockedByPeers.value)
-            TelegramStyleProfileModal(
+            val profileGallery = if (prof.isCurrentUser) {
+                currentUserAvatarPhotos.ifEmpty {
+                    listOfNotNull(prof.avatarBase64.trim().takeIf { it.isNotEmpty() })
+                }
+            } else {
+                listOfNotNull(prof.avatarBase64.trim().takeIf { it.isNotEmpty() })
+            }
+            val userStoriesForProfile = stories.filter { it.ownerUid == prof.uid }
+
+            TelegramUserProfileDialog(
                 profile = prof,
+                profilePhotos = profileGallery,
+                userStories = userStoriesForProfile,
                 isBlocked = isBl,
                 isBlockedByPeer = peerBlockedMe,
                 onToggleBlock = {
@@ -3260,6 +3121,35 @@ private fun PulseChatModularHost(
                 onEditClick = {
                     viewingProfile = null
                     showEditProfileDialog = true
+                },
+                onAddProfilePhotoBase64 = { newB64 ->
+                    if (prof.isCurrentUser) {
+                        syncCurrentUserPhotos(currentUserAvatarPhotos + newB64)
+                    }
+                },
+                onSelectMainPhotoIndex = { idx ->
+                    if (prof.isCurrentUser && idx in currentUserAvatarPhotos.indices) {
+                        val chosen = currentUserAvatarPhotos[idx]
+                        val reordered = buildList {
+                            add(chosen)
+                            currentUserAvatarPhotos.forEachIndexed { i, item ->
+                                if (i != idx) add(item)
+                            }
+                        }
+                        syncCurrentUserPhotos(reordered)
+                    }
+                },
+                onDeletePhotoIndex = { idx ->
+                    if (prof.isCurrentUser && idx in currentUserAvatarPhotos.indices) {
+                        syncCurrentUserPhotos(currentUserAvatarPhotos.filterIndexed { i, _ -> i != idx })
+                    }
+                },
+                onOpenStory = { story ->
+                    viewingProfile = null
+                    viewingStory = story
+                    if (story.ownerUid != currentUserId) {
+                        markStoryViewedInFirestore(db, story.id, currentUserId, currentUserName)
+                    }
                 },
                 onDismiss = { viewingProfile = null }
             )
@@ -3276,8 +3166,13 @@ private fun PulseChatModularHost(
                     avatarColorHex = currentUserAvatarColor,
                     isCurrentUser = true
                 ),
+                initialPhotos = currentUserAvatarPhotos,
                 currentUid = currentUserId,
-                onSave = { name, uname, phone, bio, color, avatarB64 ->
+                onSave = { name, uname, phone, bio, color, avatarB64, photosList ->
+                    val capped = photosList.map { it.trim() }.filter { it.isNotEmpty() }.take(MAX_PROFILE_PHOTOS)
+                    val mainPhoto = capped.firstOrNull().orEmpty().ifBlank { avatarB64.orEmpty() }
+                    currentUserAvatarPhotos = capped
+                    currentUserAvatarBase64 = mainPhoto
                     saveUserProfileToFirestore(
                         db = db,
                         uid = currentUserId,
@@ -3286,10 +3181,20 @@ private fun PulseChatModularHost(
                         phoneNumber = phone,
                         bio = bio,
                         avatarColorHex = color,
-                        avatarBase64 = avatarB64,
+                        avatarBase64 = mainPhoto,
                         previousUsername = currentUserUsername,
                         onResult = { _, _ -> }
                     )
+                    if (currentUserId.isNotBlank()) {
+                        db.collection("users").document(currentUserId).set(
+                            mapOf(
+                                "avatarBase64" to mainPhoto,
+                                "avatarPhotos" to capped,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            ),
+                            SetOptions.merge()
+                        )
+                    }
                     showEditProfileDialog = false
                 },
                 onDismiss = { showEditProfileDialog = false }
