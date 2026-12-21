@@ -391,9 +391,9 @@ internal fun EditTelegramProfileDialog(
 
 @Composable
 internal fun PhoneNumberPrivacySheetDialog(
-    initialVisibility: PhoneVisibilityMode,
-    initialFindability: PhoneFindabilityMode,
-    initialAlwaysAllow: List<String>,
+    initialVisibility: PhoneVisibilityMode = PhoneVisibilityMode.NOBODY,
+    initialFindability: PhoneFindabilityMode = PhoneFindabilityMode.MY_CONTACTS,
+    initialAlwaysAllow: List<String> = emptyList(),
     initialTwoFactorEnabled: Boolean = false,
     initialTwoFactorCode: String = "",
     activeSessions: List<ActiveSessionInfo> = emptyList(),
@@ -402,18 +402,13 @@ internal fun PhoneNumberPrivacySheetDialog(
         visibility: PhoneVisibilityMode,
         findability: PhoneFindabilityMode,
         alwaysAllow: List<String>
-    ) -> Unit,
+    ) -> Unit = { _, _, _ -> },
     onSaveTwoFactor: ((enabled: Boolean, code: String) -> Unit)? = null,
     onTerminateSession: ((String) -> Unit)? = null,
     onClearSecurityAlerts: (() -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
-    var selectedVisibility by remember(initialVisibility) { mutableStateOf(initialVisibility) }
-    var selectedFindability by remember(initialFindability) { mutableStateOf(initialFindability) }
-    var allowList by remember(initialAlwaysAllow) { mutableStateOf(initialAlwaysAllow.distinct()) }
-    var newAllowInput by remember { mutableStateOf("") }
-
     var twoFactorEnabled by remember(initialTwoFactorEnabled) { mutableStateOf(initialTwoFactorEnabled) }
     var twoFactorCodeInput by remember(initialTwoFactorEnabled) { mutableStateOf("") }
     var showChangeCodeField by remember(initialTwoFactorEnabled, initialTwoFactorCode) {
@@ -422,7 +417,7 @@ internal fun PhoneNumberPrivacySheetDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("🔒 Privacy, 2FA & Active Sessions") },
+        title = { Text("🔒 2FA & Active Sessions") },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
@@ -467,7 +462,7 @@ internal fun PhoneNumberPrivacySheetDialog(
                                     fontWeight = FontWeight.SemiBold
                                 )
                                 Text(
-                                    text = if (twoFactorEnabled) "On • Extra verification code is active" else "Off",
+                                    text = if (twoFactorEnabled) "On" else "Off",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -656,158 +651,21 @@ internal fun PhoneNumberPrivacySheetDialog(
                         }
                     }
                 }
-
-                HorizontalDivider()
-
-                Text(
-                    text = "Who can see my phone number?",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary
-                )
-                listOf(
-                    PhoneVisibilityMode.EVERYBODY to "Everybody — Anyone viewing your profile can see your number.",
-                    PhoneVisibilityMode.MY_CONTACTS to "My Contacts — Only people in your chat contacts can see it.",
-                    PhoneVisibilityMode.NOBODY to "Nobody — Hidden from others unless listed in Always Allow."
-                ).forEach { (mode, desc) ->
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (selectedVisibility == mode) {
-                            MaterialTheme.colorScheme.primaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.surfaceVariant
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { selectedVisibility = mode }
-                    ) {
-                        Column(modifier = Modifier.padding(10.dp)) {
-                            Text(
-                                text = (if (selectedVisibility == mode) "✓ " else "") + mode.label,
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Text(
-                                text = desc,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                }
-
-                HorizontalDivider()
-
-                Text(
-                    text = "Who can find me by my number?",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary
-                )
-                listOf(
-                    PhoneFindabilityMode.EVERYBODY to "Everybody — People who know your phone number can look you up.",
-                    PhoneFindabilityMode.MY_CONTACTS to "My Contacts — Only contacts can match you via phone lookup."
-                ).forEach { (mode, desc) ->
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (selectedFindability == mode) {
-                            MaterialTheme.colorScheme.primaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.surfaceVariant
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { selectedFindability = mode }
-                    ) {
-                        Column(modifier = Modifier.padding(10.dp)) {
-                            Text(
-                                text = (if (selectedFindability == mode) "✓ " else "") + mode.label,
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Text(
-                                text = desc,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                }
-
-                HorizontalDivider()
-
-                Text(
-                    text = "Always Allow (@username or ID)",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    OutlinedTextField(
-                        value = newAllowInput,
-                        onValueChange = { newAllowInput = it },
-                        label = { Text("@username or user ID") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Button(
-                        onClick = {
-                            val clean = newAllowInput.trim()
-                            if (clean.isNotBlank() && !allowList.any { it.equals(clean, ignoreCase = true) }) {
-                                allowList = allowList + clean
-                                newAllowInput = ""
-                            }
-                        }
-                    ) {
-                        Text("Add")
-                    }
-                }
-
-                if (allowList.isNotEmpty()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        allowList.forEach { entry ->
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(text = entry, style = MaterialTheme.typography.bodySmall)
-                                    TextButton(
-                                        onClick = { allowList = allowList.filterNot { it == entry } },
-                                        modifier = Modifier.height(28.dp)
-                                    ) {
-                                        Text("Remove", style = MaterialTheme.typography.labelSmall)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
             }
         },
         confirmButton = {
             Button(
                 onClick = {
-                    onSavePrivacy(selectedVisibility, selectedFindability, allowList)
+                    onSavePrivacy(initialVisibility, initialFindability, initialAlwaysAllow)
+                    onDismiss()
                 }
             ) {
-                Text("Save Privacy")
+                Text("Done")
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("Cancel")
+                Text("Close")
             }
         }
     )
