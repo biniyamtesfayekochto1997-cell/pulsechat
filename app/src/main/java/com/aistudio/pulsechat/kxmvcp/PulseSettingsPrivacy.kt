@@ -3,11 +3,8 @@ package com.aistudio.pulsechat.kxmvcp
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -44,6 +41,17 @@ enum class LastSeenAudience(val wireValue: String, val label: String) {
     NOBODY("nobody", "Nobody")
 }
 
+enum class ForwardedMessagesAudience(val wireValue: String, val label: String) {
+    EVERYBODY("everybody", "Everybody"),
+    CONTACTS("contacts", "Chats & Contacts"),
+    NOBODY("nobody", "Nobody")
+}
+
+enum class ProfileMediaAudience(val wireValue: String, val label: String) {
+    EVERYBODY("everybody", "Everybody"),
+    CONTACTS("contacts", "Chats & Contacts")
+}
+
 enum class AutoDeleteOption(val seconds: Long, val label: String) {
     OFF(0L, "Off"),
     HOURS_24(86_400L, "24 hours"),
@@ -59,10 +67,16 @@ enum class PasscodeLockTiming(val wireValue: String, val label: String) {
 
 data class PulsePrivacySettingsState(
     val lastSeenAudience: LastSeenAudience = LastSeenAudience.EVERYBODY,
+    val lastSeenAlwaysAllowUids: List<String> = emptyList(),
+    val lastSeenNeverAllowUids: List<String> = emptyList(),
+    val forwardedMessagesAudience: ForwardedMessagesAudience = ForwardedMessagesAudience.EVERYBODY,
+    val profilePhotoBioAudience: ProfileMediaAudience = ProfileMediaAudience.EVERYBODY,
     val autoDeleteOption: AutoDeleteOption = AutoDeleteOption.OFF,
     val passcodeEnabled: Boolean = false,
     val passcodeValue: String = "",
     val passcodeLockTiming: PasscodeLockTiming = PasscodeLockTiming.IMMEDIATELY,
+    val twoFactorEnabled: Boolean = false,
+    val twoFactorCode: String = "",
     val readReceiptsEnabled: Boolean = true,
     val allowGroupChannelInvites: Boolean = true
 )
@@ -74,6 +88,7 @@ fun PulseSettingsPrivacyDialog(
     currentUid: String,
     initialSettings: PulsePrivacySettingsState,
     onSettingsUpdated: (PulsePrivacySettingsState) -> Unit,
+    onOpenBlockedUsers: () -> Unit = {},
     onAccountDeleted: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
@@ -88,22 +103,44 @@ fun PulseSettingsPrivacyDialog(
     var newPasswordInput by remember { mutableStateOf("") }
     var confirmNewPasswordInput by remember { mutableStateOf("") }
 
-    // Permanent Account Deletion
+    // Strong Permanent Account Deletion (Password + Email Verification + Passcode/2FA)
     var showDeleteAccountConfirm by remember { mutableStateOf(false) }
+    var deleteAccountEmailConfirm by remember { mutableStateOf("") }
     var deleteAccountPassword by remember { mutableStateOf("") }
+    var deleteAccountPasscodeInput by remember { mutableStateOf("") }
+    var deleteAccountTwoFactorInput by remember { mutableStateOf("") }
+    var deleteEmailVerificationSent by remember { mutableStateOf(false) }
+    var deleteFinalPhraseInput by remember { mutableStateOf("") }
 
-    // Privacy & Security: Passcode, Auto-Delete, Last Seen, Extras
+    // Privacy & Security: Passcode (with confirmation & forgot-passcode reset), Auto-Delete, Last Seen & Exceptions, Forwarded/Profile visibility
     var lastSeenAudience by remember { mutableStateOf(initialSettings.lastSeenAudience) }
+    var lastSeenAlwaysAllowInput by remember {
+        mutableStateOf(initialSettings.lastSeenAlwaysAllowUids.joinToString(", "))
+    }
+    var lastSeenNeverAllowInput by remember {
+        mutableStateOf(initialSettings.lastSeenNeverAllowUids.joinToString(", "))
+    }
+    var forwardedAudience by remember { mutableStateOf(initialSettings.forwardedMessagesAudience) }
+    var profileMediaAudience by remember { mutableStateOf(initialSettings.profilePhotoBioAudience) }
     var autoDeleteOption by remember { mutableStateOf(initialSettings.autoDeleteOption) }
+
     var passcodeEnabled by remember { mutableStateOf(initialSettings.passcodeEnabled) }
     var passcodeInput by remember { mutableStateOf(initialSettings.passcodeValue) }
+    var confirmPasscodeInput by remember { mutableStateOf(initialSettings.passcodeValue) }
     var passcodeTiming by remember { mutableStateOf(initialSettings.passcodeLockTiming) }
+    var showForgotPasscodeDialog by remember { mutableStateOf(false) }
+    var forgotPasscodeAccountPassword by remember { mutableStateOf("") }
+
     var readReceipts by remember { mutableStateOf(initialSettings.readReceiptsEnabled) }
     var groupInvites by remember { mutableStateOf(initialSettings.allowGroupChannelInvites) }
 
     var statusText by remember { mutableStateOf<String?>(null) }
     var isError by remember { mutableStateOf(false) }
     var isBusy by remember { mutableStateOf(false) }
+
+    val effectivePasscodeEnabled = passcodeEnabled || initialSettings.passcodeEnabled
+    val effectivePasscodeValue = passcodeInput.ifBlank { initialSettings.passcodeValue }
+    val effectiveTwoFactorEnabled = initialSettings.twoFactorEnabled && initialSettings.twoFactorCode.isNotBlank()
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -315,7 +352,7 @@ fun PulseSettingsPrivacyDialog(
                         color = MaterialTheme.colorScheme.error
                     )
                     Text(
-                        "Permanently deletes your account, profile record, sessions, and authentication access.",
+                        "Requires password, email confirmation/verification link, and Passcode or 2FA code before permanent deletion.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -323,7 +360,12 @@ fun PulseSettingsPrivacyDialog(
                         enabled = !isBusy,
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
                         onClick = {
+                            deleteAccountEmailConfirm = ""
                             deleteAccountPassword = ""
+                            deleteAccountPasscodeInput = ""
+                            deleteAccountTwoFactorInput = ""
+                            deleteEmailVerificationSent = false
+                            deleteFinalPhraseInput = ""
                             showDeleteAccountConfirm = true
                         }
                     ) {
@@ -348,6 +390,14 @@ fun PulseSettingsPrivacyDialog(
                             visualTransformation = PasswordVisualTransformation(),
                             modifier = Modifier.fillMaxWidth()
                         )
+                        OutlinedTextField(
+                            value = confirmPasscodeInput,
+                            onValueChange = { confirmPasscodeInput = it.filter { ch -> ch.isDigit() }.take(6) },
+                            label = { Text("Confirm Passcode") },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            modifier = Modifier.fillMaxWidth()
+                        )
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             PasscodeLockTiming.entries.forEach { timing ->
                                 FilterChip(
@@ -356,6 +406,14 @@ fun PulseSettingsPrivacyDialog(
                                     label = { Text(timing.label) }
                                 )
                             }
+                        }
+                        TextButton(
+                            onClick = {
+                                forgotPasscodeAccountPassword = ""
+                                showForgotPasscodeDialog = true
+                            }
+                        ) {
+                            Text("Forgot Passcode? Reset with Account Password")
                         }
                     }
 
@@ -393,6 +451,44 @@ fun PulseSettingsPrivacyDialog(
                             )
                         }
                     }
+                    OutlinedTextField(
+                        value = lastSeenAlwaysAllowInput,
+                        onValueChange = { lastSeenAlwaysAllowInput = it },
+                        label = { Text("Always Share With (UIDs, comma-separated)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = lastSeenNeverAllowInput,
+                        onValueChange = { lastSeenNeverAllowInput = it },
+                        label = { Text("Never Share With (UIDs, comma-separated)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    HorizontalDivider()
+
+                    Text("Forwarded Messages Visibility", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        ForwardedMessagesAudience.entries.forEach { aud ->
+                            FilterChip(
+                                selected = forwardedAudience == aud,
+                                onClick = { forwardedAudience = aud },
+                                label = { Text(aud.label) }
+                            )
+                        }
+                    }
+
+                    Text("Profile Photo & Bio Visibility", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        ProfileMediaAudience.entries.forEach { aud ->
+                            FilterChip(
+                                selected = profileMediaAudience == aud,
+                                onClick = { profileMediaAudience = aud },
+                                label = { Text(aud.label) }
+                            )
+                        }
+                    }
 
                     HorizontalDivider()
 
@@ -413,20 +509,54 @@ fun PulseSettingsPrivacyDialog(
                         Switch(checked = groupInvites, onCheckedChange = { groupInvites = it })
                     }
 
+                    OutlinedButton(
+                        onClick = {
+                            onDismiss()
+                            onOpenBlockedUsers()
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Manage Blocked Users")
+                    }
+
                     Button(
                         onClick = {
-                            if (passcodeEnabled && passcodeInput.length < 4) {
-                                isError = true
-                                statusText = "Passcode must be 4 to 6 digits."
-                                return@Button
+                            if (passcodeEnabled) {
+                                if (passcodeInput.length < 4) {
+                                    isError = true
+                                    statusText = "Passcode must be 4 to 6 digits."
+                                    return@Button
+                                }
+                                if (passcodeInput != confirmPasscodeInput) {
+                                    isError = true
+                                    statusText = "Passcode and confirmation do not match."
+                                    return@Button
+                                }
                             }
                             val cleanCode = if (passcodeEnabled) passcodeInput.trim() else ""
+                            val alwaysAllowList = lastSeenAlwaysAllowInput
+                                .split(",")
+                                .map { it.trim() }
+                                .filter { it.isNotEmpty() }
+                                .distinct()
+                            val neverAllowList = lastSeenNeverAllowInput
+                                .split(",")
+                                .map { it.trim() }
+                                .filter { it.isNotEmpty() }
+                                .distinct()
+
                             val updatedState = PulsePrivacySettingsState(
                                 lastSeenAudience = lastSeenAudience,
+                                lastSeenAlwaysAllowUids = alwaysAllowList,
+                                lastSeenNeverAllowUids = neverAllowList,
+                                forwardedMessagesAudience = forwardedAudience,
+                                profilePhotoBioAudience = profileMediaAudience,
                                 autoDeleteOption = autoDeleteOption,
                                 passcodeEnabled = passcodeEnabled,
                                 passcodeValue = cleanCode,
                                 passcodeLockTiming = passcodeTiming,
+                                twoFactorEnabled = initialSettings.twoFactorEnabled,
+                                twoFactorCode = initialSettings.twoFactorCode,
                                 readReceiptsEnabled = readReceipts,
                                 allowGroupChannelInvites = groupInvites
                             )
@@ -435,6 +565,10 @@ fun PulseSettingsPrivacyDialog(
                                 db.collection("users").document(currentUid).set(
                                     mapOf(
                                         "lastSeenAudience" to lastSeenAudience.wireValue,
+                                        "lastSeenAlwaysAllowUids" to alwaysAllowList,
+                                        "lastSeenNeverAllowUids" to neverAllowList,
+                                        "forwardedMessagesAudience" to forwardedAudience.wireValue,
+                                        "profilePhotoBioAudience" to profileMediaAudience.wireValue,
                                         "autoDeleteSeconds" to autoDeleteOption.seconds,
                                         "passcodeEnabled" to passcodeEnabled,
                                         "passcodeValue" to cleanCode,
@@ -469,15 +603,108 @@ fun PulseSettingsPrivacyDialog(
         }
     )
 
-    if (showDeleteAccountConfirm) {
+    if (showForgotPasscodeDialog) {
         AlertDialog(
-            onDismissRequest = { if (!isBusy) showDeleteAccountConfirm = false },
-            title = { Text("Permanently Delete Account?", color = MaterialTheme.colorScheme.error) },
+            onDismissRequest = { if (!isBusy) showForgotPasscodeDialog = false },
+            title = { Text("Reset Passcode") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        "This action cannot be undone. Enter your current password to permanently delete your account and remove your profile data.",
+                        "Verify your account password to disable or clear your passcode lock.",
                         style = MaterialTheme.typography.bodyMedium
+                    )
+                    OutlinedTextField(
+                        value = forgotPasscodeAccountPassword,
+                        onValueChange = { forgotPasscodeAccountPassword = it },
+                        label = { Text("Account Password") },
+                        singleLine = true,
+                        enabled = !isBusy,
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !isBusy,
+                    onClick = {
+                        val user = auth.currentUser
+                        val emailStr = user?.email.orEmpty().trim()
+                        if (user == null || emailStr.isBlank()) {
+                            isError = true
+                            statusText = "No signed-in user found."
+                            showForgotPasscodeDialog = false
+                            return@Button
+                        }
+                        if (forgotPasscodeAccountPassword.isBlank()) {
+                            isError = true
+                            statusText = "Enter your account password."
+                            return@Button
+                        }
+                        isBusy = true
+                        val cred = EmailAuthProvider.getCredential(emailStr, forgotPasscodeAccountPassword)
+                        user.reauthenticate(cred)
+                            .addOnSuccessListener {
+                                isBusy = false
+                                passcodeEnabled = false
+                                passcodeInput = ""
+                                confirmPasscodeInput = ""
+                                showForgotPasscodeDialog = false
+                                if (currentUid.isNotBlank()) {
+                                    db.collection("users").document(currentUid).set(
+                                        mapOf(
+                                            "passcodeEnabled" to false,
+                                            "passcodeValue" to "",
+                                            "updatedAt" to FieldValue.serverTimestamp()
+                                        ),
+                                        SetOptions.merge()
+                                    )
+                                }
+                                isError = false
+                                statusText = "Passcode cleared after account password verification."
+                            }
+                            .addOnFailureListener { e ->
+                                isBusy = false
+                                showForgotPasscodeDialog = false
+                                isError = true
+                                statusText = e.localizedMessage ?: "Account password verification failed."
+                            }
+                    }
+                ) {
+                    Text("Verify & Clear")
+                }
+            },
+            dismissButton = {
+                TextButton(enabled = !isBusy, onClick = { showForgotPasscodeDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    if (showDeleteAccountConfirm) {
+        AlertDialog(
+            onDismissRequest = { if (!isBusy) showDeleteAccountConfirm = false },
+            title = { Text("Strict Account Deletion Verification", color = MaterialTheme.colorScheme.error) },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        "Permanent deletion cannot be undone. Complete all required security checks below:",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = deleteAccountEmailConfirm,
+                        onValueChange = { deleteAccountEmailConfirm = it },
+                        label = { Text("Confirm Account Email") },
+                        singleLine = true,
+                        enabled = !isBusy,
+                        modifier = Modifier.fillMaxWidth()
                     )
                     OutlinedTextField(
                         value = deleteAccountPassword,
@@ -486,6 +713,103 @@ fun PulseSettingsPrivacyDialog(
                         singleLine = true,
                         enabled = !isBusy,
                         visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    OutlinedButton(
+                        enabled = !isBusy,
+                        onClick = {
+                            val user = auth.currentUser
+                            val accountEmail = user?.email.orEmpty().trim()
+                            val typedEmail = deleteAccountEmailConfirm.trim()
+                            val pwdStr = deleteAccountPassword
+                            if (user == null || accountEmail.isBlank()) {
+                                isError = true
+                                statusText = "No signed-in account found."
+                                return@OutlinedButton
+                            }
+                            if (!typedEmail.equals(accountEmail, ignoreCase = true)) {
+                                isError = true
+                                statusText = "Entered email does not match your account email."
+                                return@OutlinedButton
+                            }
+                            if (pwdStr.isBlank()) {
+                                isError = true
+                                statusText = "Enter your current password first."
+                                return@OutlinedButton
+                            }
+                            isBusy = true
+                            val cred = EmailAuthProvider.getCredential(accountEmail, pwdStr)
+                            user.reauthenticate(cred)
+                                .addOnSuccessListener {
+                                    user.sendEmailVerification()
+                                        .addOnSuccessListener {
+                                            isBusy = false
+                                            deleteEmailVerificationSent = true
+                                            isError = false
+                                            statusText = "Verification email sent to $accountEmail. Open it, verify, and complete the checks below."
+                                        }
+                                        .addOnFailureListener { e ->
+                                            isBusy = false
+                                            isError = true
+                                            statusText = e.localizedMessage ?: "Failed to send verification email."
+                                        }
+                                }
+                                .addOnFailureListener { e ->
+                                    isBusy = false
+                                    isError = true
+                                    statusText = e.localizedMessage ?: "Password verification failed."
+                                }
+                        }
+                    ) {
+                        Text(if (deleteEmailVerificationSent) "Resend Verification Email" else "Send Verification Email")
+                    }
+
+                    if (deleteEmailVerificationSent) {
+                        Text(
+                            "Verification email sent. Confirm the link in your inbox, then tap Confirm Delete.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+
+                    if (effectivePasscodeEnabled) {
+                        OutlinedTextField(
+                            value = deleteAccountPasscodeInput,
+                            onValueChange = { deleteAccountPasscodeInput = it.filter { ch -> ch.isDigit() }.take(6) },
+                            label = { Text("App Passcode (Required)") },
+                            singleLine = true,
+                            enabled = !isBusy,
+                            visualTransformation = PasswordVisualTransformation(),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
+                    if (effectiveTwoFactorEnabled) {
+                        OutlinedTextField(
+                            value = deleteAccountTwoFactorInput,
+                            onValueChange = { deleteAccountTwoFactorInput = it.filter { ch -> ch.isDigit() }.take(8) },
+                            label = { Text("2FA Security Code (Required)") },
+                            singleLine = true,
+                            enabled = !isBusy,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
+                    if (!effectivePasscodeEnabled && !effectiveTwoFactorEnabled) {
+                        Text(
+                            "Note: Neither Passcode nor 2FA is currently active on this account; enable Passcode or 2FA first for stronger protection, or type DELETE below.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+
+                    OutlinedTextField(
+                        value = deleteFinalPhraseInput,
+                        onValueChange = { deleteFinalPhraseInput = it.trim() },
+                        label = { Text("Type DELETE to confirm") },
+                        singleLine = true,
+                        enabled = !isBusy,
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
@@ -497,45 +821,86 @@ fun PulseSettingsPrivacyDialog(
                     onClick = {
                         val user = auth.currentUser
                         val emailStr = user?.email.orEmpty().trim()
+                        val typedEmail = deleteAccountEmailConfirm.trim()
                         val pwdStr = deleteAccountPassword
+
                         if (user == null || emailStr.isBlank()) {
                             isError = true
                             statusText = "No signed-in account found."
                             showDeleteAccountConfirm = false
                             return@Button
                         }
-                        if (pwdStr.isBlank()) {
+                        if (!typedEmail.equals(emailStr, ignoreCase = true)) {
                             isError = true
-                            statusText = "Enter your current password to delete the account."
+                            statusText = "Confirm your exact account email address."
                             return@Button
                         }
+                        if (pwdStr.isBlank()) {
+                            isError = true
+                            statusText = "Enter your current password."
+                            return@Button
+                        }
+                        if (!deleteEmailVerificationSent) {
+                            isError = true
+                            statusText = "Send and confirm the email verification first."
+                            return@Button
+                        }
+                        if (effectivePasscodeEnabled && deleteAccountPasscodeInput.trim() != effectivePasscodeValue.trim()) {
+                            isError = true
+                            statusText = "Invalid App Passcode."
+                            return@Button
+                        }
+                        if (effectiveTwoFactorEnabled && deleteAccountTwoFactorInput.trim() != initialSettings.twoFactorCode.trim()) {
+                            isError = true
+                            statusText = "Invalid 2FA Security Code."
+                            return@Button
+                        }
+                        if (!effectivePasscodeEnabled && !effectiveTwoFactorEnabled) {
+                            isError = true
+                            statusText = "Passcode or 2FA must be enabled before permanently deleting this account."
+                            return@Button
+                        }
+                        if (!deleteFinalPhraseInput.equals("DELETE", ignoreCase = false)) {
+                            isError = true
+                            statusText = "Type DELETE in capital letters to confirm."
+                            return@Button
+                        }
+
                         isBusy = true
                         statusText = null
                         val cred = EmailAuthProvider.getCredential(emailStr, pwdStr)
                         user.reauthenticate(cred)
                             .addOnSuccessListener {
-                                val targetUid = currentUid.ifBlank { user.uid }
-                                val userDoc = db.collection("users").document(targetUid)
-                                userDoc.collection("sessions").get().addOnCompleteListener { sessSnap ->
-                                    val batch = db.batch()
-                                    sessSnap.result?.documents?.forEach { batch.delete(it.reference) }
-                                    userDoc.collection("securityAlerts").get().addOnCompleteListener { alertSnap ->
-                                        alertSnap.result?.documents?.forEach { batch.delete(it.reference) }
-                                        batch.delete(userDoc)
-                                        batch.commit().addOnCompleteListener {
-                                            user.delete()
-                                                .addOnSuccessListener {
-                                                    isBusy = false
-                                                    showDeleteAccountConfirm = false
-                                                    onDismiss()
-                                                    onAccountDeleted()
-                                                }
-                                                .addOnFailureListener { e ->
-                                                    isBusy = false
-                                                    showDeleteAccountConfirm = false
-                                                    isError = true
-                                                    statusText = e.localizedMessage ?: "Failed to delete auth account."
-                                                }
+                                user.reload().addOnCompleteListener {
+                                    if (!user.isEmailVerified) {
+                                        isBusy = false
+                                        isError = true
+                                        statusText = "Please verify your email in your inbox first, then try again."
+                                        return@addOnCompleteListener
+                                    }
+                                    val targetUid = currentUid.ifBlank { user.uid }
+                                    val userDoc = db.collection("users").document(targetUid)
+                                    userDoc.collection("sessions").get().addOnCompleteListener { sessSnap ->
+                                        val batch = db.batch()
+                                        sessSnap.result?.documents?.forEach { batch.delete(it.reference) }
+                                        userDoc.collection("securityAlerts").get().addOnCompleteListener { alertSnap ->
+                                            alertSnap.result?.documents?.forEach { batch.delete(it.reference) }
+                                            batch.delete(userDoc)
+                                            batch.commit().addOnCompleteListener {
+                                                user.delete()
+                                                    .addOnSuccessListener {
+                                                        isBusy = false
+                                                        showDeleteAccountConfirm = false
+                                                        onDismiss()
+                                                        onAccountDeleted()
+                                                    }
+                                                    .addOnFailureListener { e ->
+                                                        isBusy = false
+                                                        showDeleteAccountConfirm = false
+                                                        isError = true
+                                                        statusText = e.localizedMessage ?: "Failed to delete auth account."
+                                                    }
+                                            }
                                         }
                                     }
                                 }
