@@ -68,6 +68,7 @@ import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -144,6 +145,44 @@ internal fun formatMessageTimestamp(timestampMillis: Long): String {
     } catch (_: Exception) {
         ""
     }
+}
+
+internal fun dmRoomIdForPair(uidA: String, uidB: String): String {
+    val sorted = listOf(uidA, uidB).sorted()
+    return "dm_${sorted[0]}_${sorted[1]}"
+}
+
+internal fun extractPeerUidFromDm(roomId: String, currentUserId: String): String {
+    if (!roomId.startsWith("dm_")) return ""
+    return roomId.removePrefix("dm_").split("_").firstOrNull { it.isNotBlank() && it != currentUserId }.orEmpty()
+}
+
+internal fun isUserBlockedEntry(candidateKey: String, blockedSet: Set<String>): Boolean {
+    if (candidateKey.isBlank() || blockedSet.isEmpty()) return false
+    val norm = normalizeUserKey(candidateKey)
+    return blockedSet.any { entry ->
+        entry.equals(candidateKey, ignoreCase = true) ||
+            (norm.isNotBlank() && normalizeUserKey(entry) == norm)
+    }
+}
+
+internal fun isRoomBlockedForUser(
+    roomId: String,
+    roomTitle: String,
+    currentUserId: String,
+    blockedSet: Set<String>
+): Boolean {
+    if (blockedSet.isEmpty()) return false
+    if (isUserBlockedEntry(roomId, blockedSet) || isUserBlockedEntry(roomTitle, blockedSet)) {
+        return true
+    }
+    if (roomId.startsWith("dm_")) {
+        val peer = extractPeerUidFromDm(roomId, currentUserId)
+        if (peer.isNotBlank() && isUserBlockedEntry(peer, blockedSet)) {
+            return true
+        }
+    }
+    return false
 }
 
 internal fun RoomSummaryMeta.canPostMessages(uid: String): Boolean {
@@ -415,13 +454,15 @@ private fun EmailAuthGateScreen(
 private fun TelegramStyleProfileModal(
     profile: TelegramProfileInfo,
     isBlocked: Boolean,
+    isBlockedByPeer: Boolean = false,
     onToggleBlock: () -> Unit,
     onSendMessageClick: () -> Unit,
     onEditClick: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    val avatarBitmap = remember(profile.avatarBase64) {
-        if (profile.avatarBase64.isBlank()) null
+    val hideDetailsForPrivacy = !profile.isCurrentUser && isBlockedByPeer
+    val avatarBitmap = remember(profile.avatarBase64, hideDetailsForPrivacy) {
+        if (hideDetailsForPrivacy || profile.avatarBase64.isBlank()) null
         else runCatching {
             val cleanB64 = profile.avatarBase64.substringAfter("base64,", profile.avatarBase64)
             val bytes = Base64.decode(cleanB64, Base64.DEFAULT)
@@ -451,7 +492,7 @@ private fun TelegramStyleProfileModal(
                             modifier = Modifier
                                 .size(68.dp)
                                 .clip(CircleShape)
-                                .background(Color(profile.avatarColorHex)),
+                                .background(if (hideDetailsForPrivacy) Color.Gray else Color(profile.avatarColorHex)),
                             contentAlignment = Alignment.Center
                         ) {
                             if (avatarBitmap != null) {
@@ -481,9 +522,9 @@ private fun TelegramStyleProfileModal(
                             )
                             Spacer(modifier = Modifier.height(2.dp))
                             Text(
-                                text = profile.lastSeenLabel.ifBlank { "online" },
+                                text = if (hideDetailsForPrivacy) "restricted" else profile.lastSeenLabel.ifBlank { "online" },
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.primary,
+                                color = if (hideDetailsForPrivacy) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
                                 fontWeight = FontWeight.Medium
                             )
                         }
@@ -499,7 +540,11 @@ private fun TelegramStyleProfileModal(
                     )
                     Spacer(modifier = Modifier.height(10.dp))
 
-                    val handleText = if (profile.username.isNotBlank()) profile.username else "Not set"
+                    val handleText = when {
+                        hideDetailsForPrivacy -> "Hidden"
+                        profile.username.isNotBlank() -> profile.username
+                        else -> "Not set"
+                    }
                     Text(
                         text = handleText,
                         style = MaterialTheme.typography.bodyLarge,
@@ -516,7 +561,7 @@ private fun TelegramStyleProfileModal(
                     Spacer(modifier = Modifier.height(12.dp))
 
                     Text(
-                        text = profile.bio.ifBlank { "No bio added yet." },
+                        text = if (hideDetailsForPrivacy) "Profile details are unavailable." else profile.bio.ifBlank { "No bio added yet." },
                         style = MaterialTheme.typography.bodyLarge
                     )
                     Text(
@@ -761,6 +806,7 @@ private fun InternalChatRoomView(
     replyingTo: LiveChatBubble?,
     editingBubble: LiveChatBubble?,
     isBlocked: Boolean,
+    isBlockedByPeer: Boolean,
     isMuted: Boolean,
     isPinned: Boolean,
     onCancelReplyOrEdit: () -> Unit,
@@ -768,7 +814,7 @@ private fun InternalChatRoomView(
     onAudioCallClick: () -> Unit,
     onVideoCallClick: () -> Unit,
     onToggleBlockUser: () -> Unit,
-    onClearHistory: () -> Unit,
+    onClearHistory: (alsoForPeer: Boolean) -> Unit,
     onDeleteChat: () -> Unit,
     onOpenProfileView: () -> Unit,
     onToggleMute: () -> Unit,
@@ -785,8 +831,8 @@ private fun InternalChatRoomView(
     onSelectEdit: (LiveChatBubble) -> Unit,
     onDeleteMessage: (LiveChatBubble) -> Unit
 ) {
-    val peerBitmap = remember(peerAvatarBase64) {
-        if (peerAvatarBase64.isBlank()) null
+    val peerBitmap = remember(peerAvatarBase64, isBlockedByPeer) {
+        if (isBlockedByPeer || peerAvatarBase64.isBlank()) null
         else runCatching {
             val cleanB64 = peerAvatarBase64.substringAfter("base64,", peerAvatarBase64)
             val bytes = Base64.decode(cleanB64, Base64.DEFAULT)
@@ -799,9 +845,10 @@ private fun InternalChatRoomView(
     var inChatSearchActive by remember { mutableStateOf(false) }
     var chatSearchQuery by remember { mutableStateOf("") }
     var confirmClearHistory by remember { mutableStateOf(false) }
+    var alsoClearForPeer by remember { mutableStateOf(false) }
     var confirmDeleteChat by remember { mutableStateOf(false) }
     val pinnedBubble = remember(bubbles) { bubbles.lastOrNull { it.pinned } }
-    val peerUid = remember(roomId, currentUserId) { extractPeerUidFromRoomId(roomId, currentUserId) }
+    val peerUid = remember(roomId, currentUserId) { extractPeerUidFromDm(roomId, currentUserId) }
 
     val displayedBubbles = remember(bubbles, chatSearchQuery) {
         val q = chatSearchQuery.trim().lowercase()
@@ -877,25 +924,37 @@ private fun InternalChatRoomView(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    val subtitleDisplay = if (isMuted) "$peerSubtitle • Muted" else peerSubtitle
+                    val subtitleDisplay = when {
+                        isBlocked -> "Blocked user"
+                        isBlockedByPeer -> "Restricted by user"
+                        isMuted -> "$peerSubtitle • Muted"
+                        else -> peerSubtitle
+                    }
                     Text(
                         text = subtitleDisplay,
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary,
+                        color = if (isBlocked || isBlockedByPeer) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                IconButton(onClick = onAudioCallClick, modifier = Modifier.size(38.dp)) {
+                IconButton(
+                    onClick = { if (!isBlocked && !isBlockedByPeer) onAudioCallClick() },
+                    enabled = !isBlocked && !isBlockedByPeer,
+                    modifier = Modifier.size(38.dp)
+                ) {
                     Icon(
                         imageVector = Icons.Rounded.Call,
                         contentDescription = "Voice Call",
                         tint = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                // Video call ትንሽ ወደ ግራ ጠጋ እንዲል የተስተካከለ ቦታ
                 Spacer(modifier = Modifier.width(2.dp))
-                IconButton(onClick = onVideoCallClick, modifier = Modifier.size(38.dp)) {
+                IconButton(
+                    onClick = { if (!isBlocked && !isBlockedByPeer) onVideoCallClick() },
+                    enabled = !isBlocked && !isBlockedByPeer,
+                    modifier = Modifier.size(38.dp)
+                ) {
                     Icon(
                         imageVector = Icons.Rounded.Videocam,
                         contentDescription = "Video Call",
@@ -932,6 +991,7 @@ private fun InternalChatRoomView(
                             text = { Text("Clear history") },
                             onClick = {
                                 menuExpanded = false
+                                alsoClearForPeer = false
                                 confirmClearHistory = true
                             }
                         )
@@ -971,6 +1031,34 @@ private fun InternalChatRoomView(
                                 onTogglePinChat()
                             }
                         )
+                    }
+                }
+            }
+        }
+
+        if (isBlocked || isBlockedByPeer) {
+            Surface(
+                color = MaterialTheme.colorScheme.errorContainer,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = if (isBlocked) "You blocked $roomTitle. History is kept."
+                        else "You are blocked by $roomTitle. Messages and updates are restricted.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (isBlocked) {
+                        TextButton(onClick = onToggleBlockUser) {
+                            Text("Unblock", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
+                        }
                     }
                 }
             }
@@ -1241,6 +1329,7 @@ private fun InternalChatRoomView(
             }
         }
 
+        val canSendInRoom = !isBlocked && !isBlockedByPeer
         Surface(
             color = MaterialTheme.colorScheme.surface,
             tonalElevation = 3.dp,
@@ -1252,7 +1341,10 @@ private fun InternalChatRoomView(
                     .padding(horizontal = 8.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = onPickPhotoClick) {
+                IconButton(
+                    onClick = { if (canSendInRoom) onPickPhotoClick() },
+                    enabled = canSendInRoom
+                ) {
                     Icon(
                         imageVector = Icons.Rounded.PhotoCamera,
                         contentDescription = "Send Photo",
@@ -1262,14 +1354,26 @@ private fun InternalChatRoomView(
                 OutlinedTextField(
                     value = composerText,
                     onValueChange = onComposerTextChanged,
-                    placeholder = { Text("Message...", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    enabled = canSendInRoom,
+                    placeholder = {
+                        Text(
+                            text = when {
+                                isBlocked -> "Unblock to send messages..."
+                                isBlockedByPeer -> "Messaging disabled..."
+                                else -> "Message..."
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
                     singleLine = true,
                     shape = RoundedCornerShape(22.dp),
                     modifier = Modifier.weight(1f)
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Button(
-                    onClick = { onSendMessage(composerText) },
+                    onClick = { if (canSendInRoom) onSendMessage(composerText) },
+                    enabled = canSendInRoom,
                     shape = CircleShape,
                     contentPadding = PaddingValues(12.dp),
                     modifier = Modifier.size(46.dp)
@@ -1287,16 +1391,38 @@ private fun InternalChatRoomView(
     if (confirmClearHistory) {
         AlertDialog(
             onDismissRequest = { confirmClearHistory = false },
-            title = { Text("Clear history") },
-            text = { Text("All messages in this chat will be cleared permanently.") },
+            title = { Text("Wipe conversation logs?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Messages in this thread with $roomTitle will be cleared.")
+                    if (peerUid.isNotBlank()) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { alsoClearForPeer = !alsoClearForPeer }
+                        ) {
+                            Checkbox(
+                                checked = alsoClearForPeer,
+                                onCheckedChange = { alsoClearForPeer = it }
+                            )
+                            Text(
+                                text = "Remove for $roomTitle as well",
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                        }
+                    }
+                }
+            },
             confirmButton = {
                 Button(
                     onClick = {
+                        val peerFlag = alsoClearForPeer
                         confirmClearHistory = false
-                        onClearHistory()
+                        onClearHistory(peerFlag)
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
-                ) { Text("Clear") }
+                ) { Text("Wipe") }
             },
             dismissButton = {
                 TextButton(onClick = { confirmClearHistory = false }) { Text("Cancel") }
@@ -1307,8 +1433,8 @@ private fun InternalChatRoomView(
     if (confirmDeleteChat) {
         AlertDialog(
             onDismissRequest = { confirmDeleteChat = false },
-            title = { Text("Delete chat") },
-            text = { Text("Remove this chat from your list and delete room data?") },
+            title = { Text("Drop this conversation?") },
+            text = { Text("This chat thread with $roomTitle will be removed from your active list.") },
             confirmButton = {
                 Button(
                     onClick = {
@@ -1316,7 +1442,7 @@ private fun InternalChatRoomView(
                         onDeleteChat()
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
-                ) { Text("Delete") }
+                ) { Text("Remove") }
             },
             dismissButton = {
                 TextButton(onClick = { confirmDeleteChat = false }) { Text("Cancel") }
@@ -1356,9 +1482,9 @@ private fun PulseFrontChatList(
     val q = searchQuery.trim().lowercase()
     val filteredIds = remember(roomIds.toList(), roomMetaMap, blockedUsers, pinnedRooms, q) {
         roomIds.distinct().filter { rId ->
-            if (isUserInBlockedSet(rId, blockedUsers)) return@filter false
             val meta = roomMetaMap[rId]
             val title = meta?.roomTitle.orEmpty().ifBlank { rId }
+            if (isRoomBlockedForUser(rId, title, currentUserId, blockedUsers)) return@filter false
             val preview = meta?.lastText.orEmpty()
             if (q.isBlank()) true
             else title.lowercase().contains(q) || preview.lowercase().contains(q)
@@ -1530,6 +1656,7 @@ private fun PulseChatModularHost(
     val roomReceiptMap = remember(currentUserId) { mutableStateOf(emptyMap<String, RoomReceiptInfo>()) }
     val stories = remember(currentUserId) { mutableStateListOf<PhotoStoryItem>() }
     val blockedUsers = remember(currentUserId) { mutableStateOf(emptySet<String>()) }
+    val blockedByPeers = remember(currentUserId) { mutableStateOf(emptySet<String>()) }
     val mutedRooms = remember(currentUserId) { mutableStateOf(emptySet<String>()) }
     val pinnedRooms = remember(currentUserId) { mutableStateOf(emptySet<String>()) }
 
@@ -1563,10 +1690,56 @@ private fun PulseChatModularHost(
     var showBlockedDialog by remember(currentUserId) { mutableStateOf(false) }
     var infoRoomId by remember(currentUserId) { mutableStateOf<String?>(null) }
 
+    fun setBlockStateForTarget(targetUid: String, targetLabel: String, blockNow: Boolean) {
+        val keysToToggle = buildList {
+            if (targetUid.isNotBlank()) add(targetUid)
+            if (targetLabel.isNotBlank()) add(targetLabel)
+            val matchedUser = allUsersList.firstOrNull { it.uid == targetUid }
+            if (matchedUser != null && matchedUser.username.isNotBlank()) {
+                add(matchedUser.username)
+            }
+        }.distinct()
+        if (keysToToggle.isEmpty()) return
+
+        val updated = blockedUsers.value.toMutableSet()
+        if (!blockNow) {
+            updated.removeAll { entry ->
+                keysToToggle.any { k ->
+                    entry.equals(k, ignoreCase = true) ||
+                        (normalizeUserKey(k).isNotBlank() && normalizeUserKey(entry) == normalizeUserKey(k))
+                }
+            }
+        } else {
+            updated.addAll(keysToToggle)
+        }
+        blockedUsers.value = updated
+
+        val dmId = if (targetUid.isNotBlank()) dmRoomIdForPair(currentUserId, targetUid) else ""
+        if (currentUserId.isNotBlank()) {
+            val userUpdates = mutableMapOf<String, Any>(
+                "blockedUsers" to updated.toList()
+            )
+            if (dmId.isNotBlank()) {
+                userUpdates["joinedRooms"] = if (blockNow) FieldValue.arrayRemove(dmId) else FieldValue.arrayUnion(dmId)
+            }
+            db.collection("users").document(currentUserId).set(userUpdates, SetOptions.merge())
+        }
+        if (targetUid.isNotBlank()) {
+            db.collection("users").document(targetUid).set(
+                mapOf(
+                    "blockedByUsers" to if (blockNow) FieldValue.arrayUnion(currentUserId) else FieldValue.arrayRemove(currentUserId)
+                ),
+                SetOptions.merge()
+            )
+        }
+        if (!blockNow && dmId.isNotBlank() && !roomIds.contains(dmId)) {
+            roomIds.add(dmId)
+        }
+    }
+
     fun openDirectChatWithUser(target: TelegramProfileInfo) {
         if (target.uid.isBlank() || target.uid == currentUserId) return
-        val sorted = listOf(currentUserId, target.uid).sorted()
-        val dmId = "dm_${sorted[0]}_${sorted[1]}"
+        val dmId = dmRoomIdForPair(currentUserId, target.uid)
         if (!roomIds.contains(dmId)) roomIds.add(dmId)
         val map = roomMetaMap.value.toMutableMap()
         val fallbackPeer: String = target.displayName.ifBlank { target.username }
@@ -1581,11 +1754,7 @@ private fun PulseChatModularHost(
 
     fun startCallInRoom(rId: String, callType: String) {
         if (rId.isBlank() || currentUserId.isBlank()) return
-        val calleeUid = if (rId.startsWith("dm_")) {
-            rId.removePrefix("dm_").split("_").firstOrNull { it != currentUserId }.orEmpty()
-        } else {
-            ""
-        }
+        val calleeUid = extractPeerUidFromDm(rId, currentUserId)
         val session = ActiveCallSession(
             roomId = rId,
             callerUid = currentUserId,
@@ -1612,6 +1781,11 @@ private fun PulseChatModularHost(
     fun sendOrSaveMessage(textInput: String = draftText, overridePhotoBase64: String? = null) {
         val rId: String = activeRoomId ?: return
         if (currentUserId.isBlank()) return
+        val peerUid = extractPeerUidFromDm(rId, currentUserId)
+        val metaTitle = roomMetaMap.value[rId]?.roomTitle.orEmpty()
+        if (isRoomBlockedForUser(rId, metaTitle, currentUserId, blockedUsers.value)) return
+        if (peerUid.isNotBlank() && isUserBlockedEntry(peerUid, blockedByPeers.value)) return
+
         val text: String = textInput.trim()
         val img: String = (overridePhotoBase64 ?: pendingPhotoBase64).trim()
         if (text.isEmpty() && img.isEmpty()) return
@@ -1790,6 +1964,7 @@ private fun PulseChatModularHost(
                         "displayName" to resolvedName,
                         "joinedRooms" to listOf(GENERAL_PULSE_ROOM_ID),
                         "blockedUsers" to emptyList<String>(),
+                        "blockedByUsers" to emptyList<String>(),
                         "mutedRooms" to emptyList<String>(),
                         "pinnedRooms" to emptyList<String>(),
                         "updatedAt" to FieldValue.serverTimestamp()
@@ -1822,14 +1997,21 @@ private fun PulseChatModularHost(
                 currentUserAvatarColor = profile.avatarColorHex
 
                 @Suppress("UNCHECKED_CAST")
-                val joined: List<String> = (data["joinedRooms"] as? List<*>)?.mapNotNull { it?.toString() } ?: emptyList()
-                (listOf(GENERAL_PULSE_ROOM_ID) + joined).distinct().forEach { rId ->
-                    if (!roomIds.contains(rId)) roomIds.add(rId)
-                }
-
-                @Suppress("UNCHECKED_CAST")
                 val blocked: Set<String> = (data["blockedUsers"] as? List<*>)?.mapNotNull { it?.toString() }?.toSet() ?: emptySet()
                 blockedUsers.value = blocked
+
+                @Suppress("UNCHECKED_CAST")
+                val blockedBy: Set<String> = (data["blockedByUsers"] as? List<*>)?.mapNotNull { it?.toString() }?.toSet() ?: emptySet()
+                blockedByPeers.value = blockedBy
+
+                @Suppress("UNCHECKED_CAST")
+                val joined: List<String> = (data["joinedRooms"] as? List<*>)?.mapNotNull { it?.toString() } ?: emptyList()
+                (listOf(GENERAL_PULSE_ROOM_ID) + joined).distinct().forEach { rId ->
+                    val titleCandidate = roomMetaMap.value[rId]?.roomTitle.orEmpty()
+                    if (!isRoomBlockedForUser(rId, titleCandidate, currentUserId, blocked) && !roomIds.contains(rId)) {
+                        roomIds.add(rId)
+                    }
+                }
 
                 @Suppress("UNCHECKED_CAST")
                 val muted: Set<String> = (data["mutedRooms"] as? List<*>)?.mapNotNull { it?.toString() }?.toSet() ?: emptySet()
@@ -1842,13 +2024,20 @@ private fun PulseChatModularHost(
         }
     }
 
-    LaunchedEffect(currentUserId) {
+    LaunchedEffect(currentUserId, blockedUsers.value, blockedByPeers.value) {
         if (currentUserId.isBlank()) return@LaunchedEffect
         db.collection("stories").orderBy("createdAtMillis", Query.Direction.DESCENDING)
             .addSnapshotListener { snap, _ ->
                 if (snap != null) {
+                    val visibleStories = snap.documents.mapNotNull { parsePhotoStoryDoc(it.id, it.data.orEmpty()) }
+                        .filter { st ->
+                            st.ownerUid == currentUserId ||
+                                (!isUserBlockedEntry(st.ownerUid, blockedUsers.value) &&
+                                    !isUserBlockedEntry(st.ownerUsername, blockedUsers.value) &&
+                                    !isUserBlockedEntry(st.ownerUid, blockedByPeers.value))
+                        }
                     stories.clear()
-                    stories.addAll(snap.documents.mapNotNull { parsePhotoStoryDoc(it.id, it.data.orEmpty()) })
+                    stories.addAll(visibleStories)
                 }
             }
         db.collection("users").limit(100).addSnapshotListener { snap, _ ->
@@ -1861,18 +2050,21 @@ private fun PulseChatModularHost(
                 val currentMap = roomMetaMap.value.toMutableMap()
                 users.forEach { u ->
                     if (u.uid.isNotBlank() && u.uid != currentUserId) {
-                        val sorted = listOf(currentUserId, u.uid).sorted()
-                        val dmId = "dm_${sorted[0]}_${sorted[1]}"
-                        if (!roomIds.contains(dmId)) {
+                        val dmId = dmRoomIdForPair(currentUserId, u.uid)
+                        val isBlockedPeer = isUserBlockedEntry(u.uid, blockedUsers.value) ||
+                            isUserBlockedEntry(u.username, blockedUsers.value) ||
+                            isUserBlockedEntry(u.displayName, blockedUsers.value)
+                        if (!isBlockedPeer && !roomIds.contains(dmId)) {
                             roomIds.add(dmId)
                         }
                         val prev = currentMap[dmId] ?: RoomSummaryMeta()
                         val prevAvatar = prev.peerAvatarBase64.orEmpty()
                         val prevLastText = prev.lastText.orEmpty()
                         val displayNameOrFallback: String = u.displayName.ifBlank { u.username }
+                        val peerBlockedMe = isUserBlockedEntry(u.uid, blockedByPeers.value)
 
-                        val nextAvatar: String = if (prevAvatar.isNotBlank()) prevAvatar else u.avatarBase64
-                        val nextLastText: String = if (prevLastText.isNotBlank()) prevLastText else u.lastSeenLabel
+                        val nextAvatar: String = if (peerBlockedMe) "" else if (prevAvatar.isNotBlank()) prevAvatar else u.avatarBase64
+                        val nextLastText: String = if (peerBlockedMe) "restricted" else if (prevLastText.isNotBlank()) prevLastText else u.lastSeenLabel
                         currentMap[dmId] = prev.copy(
                             roomTitle = displayNameOrFallback,
                             peerLabel = displayNameOrFallback,
@@ -2058,11 +2250,9 @@ private fun PulseChatModularHost(
             val meta = roomMetaMap.value[currentRoomId] ?: RoomSummaryMeta()
             val resolvedTitle = if (meta.roomTitle.isNotBlank()) meta.roomTitle else currentRoomId
             val resolvedSubtitle = meta.lastText.orEmpty().ifBlank { "online" }
-            val peerUid = extractPeerUidFromRoomId(currentRoomId, currentUserId)
-            val isPeerBlocked = peerUid.isNotBlank() && (
-                isUserInBlockedSet(peerUid, blockedUsers.value) ||
-                    isUserInBlockedSet(resolvedTitle, blockedUsers.value)
-                )
+            val peerUid = extractPeerUidFromDm(currentRoomId, currentUserId)
+            val isPeerBlocked = isRoomBlockedForUser(currentRoomId, resolvedTitle, currentUserId, blockedUsers.value)
+            val isBlockedByPeer = peerUid.isNotBlank() && isUserBlockedEntry(peerUid, blockedByPeers.value)
             val isRoomMuted = mutedRooms.value.contains(currentRoomId)
             val isRoomPinned = pinnedRooms.value.contains(currentRoomId)
 
@@ -2077,6 +2267,7 @@ private fun PulseChatModularHost(
                 replyingTo = replyingToBubble,
                 editingBubble = editingBubble,
                 isBlocked = isPeerBlocked,
+                isBlockedByPeer = isBlockedByPeer,
                 isMuted = isRoomMuted,
                 isPinned = isRoomPinned,
                 onCancelReplyOrEdit = {
@@ -2092,33 +2283,50 @@ private fun PulseChatModularHost(
                 onAudioCallClick = { startCallInRoom(currentRoomId, "audio") },
                 onVideoCallClick = { startCallInRoom(currentRoomId, "video") },
                 onToggleBlockUser = {
-                    if (peerUid.isNotBlank()) {
-                        val targetKey = resolvedTitle.ifBlank { peerUid }
-                        val updated = blockedUsers.value.toMutableSet().apply {
-                            if (isPeerBlocked) {
-                                remove(peerUid)
-                                remove(targetKey)
-                            } else {
-                                add(targetKey)
-                            }
-                        }
-                        blockedUsers.value = updated
-                        if (currentUserId.isNotBlank()) {
-                            db.collection("users").document(currentUserId)
-                                .set(mapOf("blockedUsers" to updated.toList()), SetOptions.merge())
-                        }
-                    }
-                },
-                onClearHistory = {
-                    clearChatHistoryInFirestore(db, currentRoomId) {
-                        liveBubbles.clear()
-                    }
-                },
-                onDeleteChat = {
-                    deleteChatRoomInFirestore(db, currentRoomId, currentUserId) {
-                        roomIds.remove(currentRoomId)
+                    val nextBlock = !isPeerBlocked
+                    setBlockStateForTarget(peerUid, resolvedTitle, nextBlock)
+                    if (nextBlock) {
                         activeRoomId = null
                     }
+                },
+                onClearHistory = { alsoForPeer ->
+                    db.collection("rooms").document(currentRoomId).collection("messages").get()
+                        .addOnSuccessListener { snap ->
+                            val batch = db.batch()
+                            snap.documents.forEach { doc ->
+                                if (alsoForPeer || doc.getString("senderId") == currentUserId || !alsoForPeer) {
+                                    batch.delete(doc.reference)
+                                }
+                            }
+                            batch.set(
+                                db.collection("rooms").document(currentRoomId),
+                                mapOf(
+                                    "lastMessage" to "",
+                                    "lastSenderName" to "",
+                                    "lastSenderId" to "",
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                ),
+                                SetOptions.merge()
+                            )
+                            batch.commit().addOnCompleteListener {
+                                liveBubbles.clear()
+                            }
+                        }
+                },
+                onDeleteChat = {
+                    if (currentUserId.isNotBlank()) {
+                        db.collection("users").document(currentUserId).set(
+                            mapOf(
+                                "joinedRooms" to FieldValue.arrayRemove(currentRoomId),
+                                "pinnedRooms" to FieldValue.arrayRemove(currentRoomId),
+                                "mutedRooms" to FieldValue.arrayRemove(currentRoomId)
+                            ),
+                            SetOptions.merge()
+                        )
+                    }
+                    db.collection("rooms").document(currentRoomId).delete()
+                    roomIds.remove(currentRoomId)
+                    activeRoomId = null
                 },
                 onOpenProfileView = {
                     val matched = allUsersList.firstOrNull { it.uid == peerUid }
@@ -2584,10 +2792,17 @@ private fun PulseChatModularHost(
             )
         }
         if (showSearchUsersDialog) {
-            val filteredUsers = remember(allUsersList, userSearchQuery) {
+            val filteredUsers = remember(allUsersList, userSearchQuery, blockedUsers.value, blockedByPeers.value) {
                 val q: String = userSearchQuery.trim().lowercase()
-                if (q.isBlank()) allUsersList
-                else allUsersList.filter { it.displayName.lowercase().contains(q) || it.username.lowercase().contains(q) }
+                val base = allUsersList.filter { u ->
+                    !isUserBlockedEntry(u.uid, blockedByPeers.value)
+                }.map { u ->
+                    if (isUserBlockedEntry(u.uid, blockedByPeers.value)) {
+                        u.copy(avatarBase64 = "", bio = "Unavailable", lastSeenLabel = "restricted")
+                    } else u
+                }
+                if (q.isBlank()) base
+                else base.filter { it.displayName.lowercase().contains(q) || it.username.lowercase().contains(q) }
             }
             SearchUsersDialog(
                 query = userSearchQuery,
@@ -2642,15 +2857,14 @@ private fun PulseChatModularHost(
             ChatPhotoFullscreenDialog(photoBase64 = b64, senderName = sender, onDismiss = { fullscreenPhoto = null })
         }
         viewingProfile?.let { prof ->
-            val isBl: Boolean = isUserInBlockedSet(prof.uid, blockedUsers.value) || isUserInBlockedSet(prof.username, blockedUsers.value)
+            val isBl: Boolean = isUserBlockedEntry(prof.uid, blockedUsers.value) || isUserBlockedEntry(prof.username, blockedUsers.value)
+            val peerBlockedMe = isUserBlockedEntry(prof.uid, blockedByPeers.value)
             TelegramStyleProfileModal(
                 profile = prof,
                 isBlocked = isBl,
+                isBlockedByPeer = peerBlockedMe,
                 onToggleBlock = {
-                    val key: String = if (prof.username.isNotBlank()) prof.username else prof.uid
-                    val updated = blockedUsers.value.toMutableSet().apply { if (isBl) remove(key) else add(key) }
-                    blockedUsers.value = updated
-                    if (currentUserId.isNotBlank()) db.collection("users").document(currentUserId).set(mapOf("blockedUsers" to updated.toList()), SetOptions.merge())
+                    setBlockStateForTarget(prof.uid, prof.displayName.ifBlank { prof.username }, !isBl)
                 },
                 onSendMessageClick = { openDirectChatWithUser(prof) },
                 onEditClick = {
@@ -2695,9 +2909,12 @@ private fun PulseChatModularHost(
             BlockedUsersSheetDialog(
                 blockedUsers = blockedUsers.value.toList(),
                 onUnblockUser = { entry ->
-                    val updated = blockedUsers.value.toMutableSet().apply { remove(entry) }
-                    blockedUsers.value = updated
-                    if (currentUserId.isNotBlank()) db.collection("users").document(currentUserId).set(mapOf("blockedUsers" to updated.toList()), SetOptions.merge())
+                    val matchedUid = allUsersList.firstOrNull {
+                        it.uid.equals(entry, ignoreCase = true) ||
+                            it.username.equals(entry, ignoreCase = true) ||
+                            it.displayName.equals(entry, ignoreCase = true)
+                    }?.uid.orEmpty()
+                    setBlockStateForTarget(matchedUid, entry, false)
                 },
                 onDismiss = { showBlockedDialog = false }
             )
