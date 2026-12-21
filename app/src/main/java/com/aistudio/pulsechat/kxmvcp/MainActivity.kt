@@ -326,6 +326,8 @@ private fun EmailAuthGateScreen(
     onAuthenticated: (String) -> Unit
 ) {
     var isSignUpMode by remember { mutableStateOf(false) }
+    var firstNameInput by remember { mutableStateOf("") }
+    var lastNameInput by remember { mutableStateOf("") }
     var emailInput by remember { mutableStateOf("") }
     var passwordInput by remember { mutableStateOf("") }
     var passwordVisible by remember { mutableStateOf(false) }
@@ -350,6 +352,30 @@ private fun EmailAuthGateScreen(
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
         Spacer(modifier = Modifier.height(20.dp))
+        if (isSignUpMode) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = firstNameInput,
+                    onValueChange = { firstNameInput = it },
+                    label = { Text("First Name") },
+                    singleLine = true,
+                    enabled = !isLoading,
+                    modifier = Modifier.weight(1f)
+                )
+                OutlinedTextField(
+                    value = lastNameInput,
+                    onValueChange = { lastNameInput = it },
+                    label = { Text("Last Name") },
+                    singleLine = true,
+                    enabled = !isLoading,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            Spacer(modifier = Modifier.height(12.dp))
+        }
         OutlinedTextField(
             value = emailInput,
             onValueChange = { emailInput = it },
@@ -400,7 +426,12 @@ private fun EmailAuthGateScreen(
                 isLoading = true
                 statusMessage = null
                 if (isSignUpMode) {
-                    authManager.signUpWithEmail(emailInput, passwordInput) { ok, message ->
+                    authManager.signUpWithEmail(
+                        email = emailInput,
+                        password = passwordInput,
+                        firstName = firstNameInput,
+                        lastName = lastNameInput
+                    ) { ok, message ->
                         isLoading = false
                         isErrorMessage = !ok
                         statusMessage = message
@@ -2122,9 +2153,11 @@ private fun PulseChatModularHost(
     LaunchedEffect(currentUserId) {
         if (currentUserId.isBlank()) return@LaunchedEffect
         val emailVal: String = auth.currentUser?.email.orEmpty()
-        val display: String = auth.currentUser?.displayName.orEmpty()
-        val emailPrefix: String = emailVal.substringBefore("@")
-        val resolvedName: String = if (display.isNotBlank()) display else if (emailPrefix.isNotBlank()) emailPrefix else "PulseChat User"
+        val display: String = auth.currentUser?.displayName.orEmpty().trim()
+        val resolvedName: String = if (display.isNotBlank()) display else "PulseChat User"
+        val nameParts = resolvedName.split(" ", limit = 2)
+        val firstPart = nameParts.getOrNull(0).orEmpty()
+        val lastPart = nameParts.getOrNull(1).orEmpty()
         currentUserName = resolvedName
 
         val userDocRef = db.collection("users").document(currentUserId)
@@ -2135,6 +2168,8 @@ private fun PulseChatModularHost(
                         "uid" to currentUserId,
                         "email" to emailVal,
                         "displayName" to resolvedName,
+                        "firstName" to firstPart,
+                        "lastName" to lastPart,
                         "joinedRooms" to listOf(GENERAL_PULSE_ROOM_ID),
                         "blockedUsers" to emptyList<String>(),
                         "mutedRooms" to emptyList<String>(),
