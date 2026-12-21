@@ -153,7 +153,7 @@ private data class UndoActionRecord(
     val sharedWithPeer: Boolean = false
 )
 
-private val QUICK_REACTIONS = listOf("❤️", "😂", "👍", "🔥", "😮", "😢")
+private val QUICK_REACTIONS = listOf("鉂わ笍", "馃槀", "馃憤", "馃敟", "馃槷", "馃槩")
 
 internal fun formatMessageTimestamp(timestampMillis: Long): String {
     if (timestampMillis <= 0L) return ""
@@ -410,7 +410,7 @@ private fun EmailAuthGateScreen(
             OutlinedTextField(
                 value = newTwoFactorCodeInput,
                 onValueChange = { newTwoFactorCodeInput = it.take(8) },
-                label = { Text("New 2FA Code (4–8 chars)") },
+                label = { Text("New 2FA Code (4鈥�8 chars)") },
                 singleLine = true,
                 enabled = !isLoading,
                 visualTransformation = if (newTwoFactorCodeVisible) VisualTransformation.None else PasswordVisualTransformation(),
@@ -578,7 +578,7 @@ private fun EmailAuthGateScreen(
                         newTwoFactorCodeVisible = false
                         settingNewTwoFactorAfterReset = true
                         isErrorMessage = false
-                        statusMessage = "Enter a new 4–8 character 2FA code to save."
+                        statusMessage = "Enter a new 4鈥�8 character 2FA code to save."
                     },
                     enabled = !isLoading,
                     modifier = Modifier.fillMaxWidth()
@@ -1001,7 +1001,7 @@ private fun ForwardRoomPickerDialog(
         confirmButton = {
             TextButton(onClick = onDismiss) { Text("Close") }
         }
-    }
+    )
 }
 
 @Composable
@@ -1140,7 +1140,7 @@ private fun InternalChatRoomView(
                     val subtitleDisplay = when {
                         isBlocked -> "Blocked user"
                         isBlockedByPeer -> "Blocked by $roomTitle"
-                        isMuted -> "$peerSubtitle • Muted"
+                        isMuted -> "$peerSubtitle 鈥� Muted"
                         else -> peerSubtitle
                     }
                     Text(
@@ -1264,7 +1264,7 @@ private fun InternalChatRoomView(
                 ) {
                     Text(
                         text = if (isBlocked) "You blocked $roomTitle. History is kept."
-                        else "Blocked by $roomTitle — You cannot send messages.",
+                        else "Blocked by $roomTitle 鈥� You cannot send messages.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onErrorContainer,
                         modifier = Modifier.weight(1f)
@@ -1886,7 +1886,7 @@ private fun PulseFrontChatList(
                             Spacer(modifier = Modifier.width(4.dp))
                         }
                         Text(
-                            text = if (isRoomMuted) "Muted • $preview" else preview,
+                            text = if (isRoomMuted) "Muted 鈥� $preview" else preview,
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -3081,7 +3081,7 @@ private fun PulseChatModularHost(
                             shape = CircleShape
                         ) {
                             Text(
-                                text = "• Online",
+                                text = "鈥� Online",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSecondaryContainer,
                                 maxLines = 1,
@@ -3256,7 +3256,7 @@ private fun PulseChatModularHost(
                                 )
                             }
                             val handleLabel = if (currentUserUsername.isNotBlank()) {
-                                "$currentUserName • $currentUserUsername"
+                                "$currentUserName 鈥� $currentUserUsername"
                             } else {
                                 currentUserName
                             }
@@ -3269,7 +3269,7 @@ private fun PulseChatModularHost(
                             )
                             Spacer(modifier = Modifier.height(4.dp))
                             Text(
-                                text = "Email Verified • Coins: 100",
+                                text = "Email Verified 鈥� Coins: 100",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.primary
                             )
