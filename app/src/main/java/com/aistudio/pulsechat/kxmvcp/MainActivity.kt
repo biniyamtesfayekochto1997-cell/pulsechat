@@ -829,8 +829,8 @@ private fun ForwardRoomPickerDialog(
         },
         confirmButton = {
             TextButton(onClick = onDismiss) { Text("Close") }
-        
-    }
+        }
+    )
 }
 
 @Composable
