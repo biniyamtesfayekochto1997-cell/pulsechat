@@ -12,6 +12,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -73,9 +74,10 @@ fun PulseSettingsPrivacyDialog(
     currentUid: String,
     initialSettings: PulsePrivacySettingsState,
     onSettingsUpdated: (PulsePrivacySettingsState) -> Unit,
+    onAccountDeleted: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
-    var selectedTab by remember { mutableIntStateOf(0) } // 0 = Account, 1 = Privacy & Security
+    var selectedTab by remember { mutableIntStateOf(0) } // 0 = Account, 1 = Privacy & Lock
 
     // Account: Change Email & Password
     var currentEmail by remember { mutableStateOf(auth.currentUser?.email.orEmpty()) }
@@ -85,6 +87,10 @@ fun PulseSettingsPrivacyDialog(
     var oldPasswordInput by remember { mutableStateOf("") }
     var newPasswordInput by remember { mutableStateOf("") }
     var confirmNewPasswordInput by remember { mutableStateOf("") }
+
+    // Permanent Account Deletion
+    var showDeleteAccountConfirm by remember { mutableStateOf(false) }
+    var deleteAccountPassword by remember { mutableStateOf("") }
 
     // Privacy & Security: Passcode, Auto-Delete, Last Seen, Extras
     var lastSeenAudience by remember { mutableStateOf(initialSettings.lastSeenAudience) }
@@ -152,9 +158,10 @@ fun PulseSettingsPrivacyDialog(
                         enabled = !isBusy,
                         onClick = {
                             val user = auth.currentUser
+                            val oldEmail = user?.email.orEmpty().trim()
                             val targetEmail = newEmailInput.trim()
                             val curPwd = emailConfirmPassword
-                            if (user == null || user.email.isNullOrBlank()) {
+                            if (user == null || oldEmail.isBlank()) {
                                 isError = true
                                 statusText = "No signed-in user found."
                                 return@OutlinedButton
@@ -171,17 +178,19 @@ fun PulseSettingsPrivacyDialog(
                             }
                             isBusy = true
                             statusText = null
-                            val cred = EmailAuthProvider.getCredential(user.email!!, curPwd)
+                            val cred = EmailAuthProvider.getCredential(oldEmail, curPwd)
                             user.reauthenticate(cred)
                                 .addOnSuccessListener {
                                     user.verifyBeforeUpdateEmail(targetEmail)
                                         .addOnSuccessListener {
                                             isBusy = false
                                             isError = false
-                                            statusText = "Verification link sent to $targetEmail. Confirm it in your inbox to complete email change."
+                                            statusText = "Verification link sent to $targetEmail. Confirm it in your inbox; old email record cleared from Firestore."
                                             if (currentUid.isNotBlank()) {
                                                 db.collection("users").document(currentUid).set(
                                                     mapOf(
+                                                        "email" to FieldValue.delete(),
+                                                        "previousEmail" to oldEmail,
                                                         "pendingEmail" to targetEmail,
                                                         "updatedAt" to FieldValue.serverTimestamp()
                                                     ),
@@ -295,6 +304,30 @@ fun PulseSettingsPrivacyDialog(
                         }
                     ) {
                         Text("Update Password")
+                    }
+
+                    HorizontalDivider()
+
+                    Text(
+                        "Danger Zone",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                    Text(
+                        "Permanently deletes your account, profile record, sessions, and authentication access.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedButton(
+                        enabled = !isBusy,
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                        onClick = {
+                            deleteAccountPassword = ""
+                            showDeleteAccountConfirm = true
+                        }
+                    ) {
+                        Text("Delete Account Permanently")
                     }
                 } else {
                     Text("Passcode Lock", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
@@ -435,6 +468,98 @@ fun PulseSettingsPrivacyDialog(
             TextButton(onClick = onDismiss) { Text("Close") }
         }
     )
+
+    if (showDeleteAccountConfirm) {
+        AlertDialog(
+            onDismissRequest = { if (!isBusy) showDeleteAccountConfirm = false },
+            title = { Text("Permanently Delete Account?", color = MaterialTheme.colorScheme.error) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "This action cannot be undone. Enter your current password to permanently delete your account and remove your profile data.",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    OutlinedTextField(
+                        value = deleteAccountPassword,
+                        onValueChange = { deleteAccountPassword = it },
+                        label = { Text("Current Password") },
+                        singleLine = true,
+                        enabled = !isBusy,
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !isBusy,
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    onClick = {
+                        val user = auth.currentUser
+                        val emailStr = user?.email.orEmpty().trim()
+                        val pwdStr = deleteAccountPassword
+                        if (user == null || emailStr.isBlank()) {
+                            isError = true
+                            statusText = "No signed-in account found."
+                            showDeleteAccountConfirm = false
+                            return@Button
+                        }
+                        if (pwdStr.isBlank()) {
+                            isError = true
+                            statusText = "Enter your current password to delete the account."
+                            return@Button
+                        }
+                        isBusy = true
+                        statusText = null
+                        val cred = EmailAuthProvider.getCredential(emailStr, pwdStr)
+                        user.reauthenticate(cred)
+                            .addOnSuccessListener {
+                                val targetUid = currentUid.ifBlank { user.uid }
+                                val userDoc = db.collection("users").document(targetUid)
+                                userDoc.collection("sessions").get().addOnCompleteListener { sessSnap ->
+                                    val batch = db.batch()
+                                    sessSnap.result?.documents?.forEach { batch.delete(it.reference) }
+                                    userDoc.collection("securityAlerts").get().addOnCompleteListener { alertSnap ->
+                                        alertSnap.result?.documents?.forEach { batch.delete(it.reference) }
+                                        batch.delete(userDoc)
+                                        batch.commit().addOnCompleteListener {
+                                            user.delete()
+                                                .addOnSuccessListener {
+                                                    isBusy = false
+                                                    showDeleteAccountConfirm = false
+                                                    onDismiss()
+                                                    onAccountDeleted()
+                                                }
+                                                .addOnFailureListener { e ->
+                                                    isBusy = false
+                                                    showDeleteAccountConfirm = false
+                                                    isError = true
+                                                    statusText = e.localizedMessage ?: "Failed to delete auth account."
+                                                }
+                                        }
+                                    }
+                                }
+                            }
+                            .addOnFailureListener { e ->
+                                isBusy = false
+                                isError = true
+                                statusText = e.localizedMessage ?: "Password verification failed."
+                            }
+                    }
+                ) {
+                    Text("Confirm Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !isBusy,
+                    onClick = { showDeleteAccountConfirm = false }
+                ) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
 }
 
 @Composable
