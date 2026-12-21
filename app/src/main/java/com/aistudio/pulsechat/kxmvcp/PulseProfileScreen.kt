@@ -35,16 +35,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.Block
-import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.Star
-import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -286,12 +284,12 @@ internal fun TelegramFullProfileScreen(
     userStories: List<PhotoStoryItem>,
     isBlocked: Boolean,
     isBlockedByPeer: Boolean,
-    isMuted: Boolean,
+    isMuted: Boolean = false,
     onBackClick: () -> Unit,
     onMessageClick: () -> Unit,
-    onMuteClick: () -> Unit,
-    onAudioCallClick: () -> Unit,
-    onVideoCallClick: () -> Unit,
+    onMuteClick: () -> Unit = {},
+    onAudioCallClick: () -> Unit = {},
+    onVideoCallClick: () -> Unit = {},
     onToggleBlockClick: () -> Unit,
     onEditProfileClick: () -> Unit,
     onAddProfilePhotoBase64: (String) -> Unit,
@@ -519,87 +517,24 @@ internal fun TelegramFullProfileScreen(
             Spacer(modifier = Modifier.height(18.dp))
 
             if (!profile.isCurrentUser) {
-                Row(
+                Button(
+                    onClick = { onMessageClick() },
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        .padding(horizontal = 16.dp)
                 ) {
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = Color(0xFF1E293B),
-                        modifier = Modifier
-                            .weight(1f)
-                            .clickable { onMessageClick() }
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(vertical = 12.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Icon(Icons.Rounded.ChatBubbleOutline, contentDescription = null, tint = Color.White)
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text("Message", color = Color.White, style = MaterialTheme.typography.labelMedium)
-                        }
-                    }
-
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = Color(0xFF1E293B),
-                        modifier = Modifier
-                            .weight(1f)
-                            .clickable { onMuteClick() }
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(vertical = 12.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Icon(
-                                Icons.Rounded.NotificationsOff,
-                                contentDescription = null,
-                                tint = if (isMuted) Color(0xFF4ADE80) else Color.White
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(if (isMuted) "Unmute" else "Mute", color = Color.White, style = MaterialTheme.typography.labelMedium)
-                        }
-                    }
-
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = Color(0xFF1E293B),
-                        modifier = Modifier
-                            .weight(1f)
-                            .clickable {
-                                if (!isBlocked && !isBlockedByPeer) onAudioCallClick()
-                            }
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(vertical = 12.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Icon(Icons.Rounded.Call, contentDescription = null, tint = Color.White)
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text("Call", color = Color.White, style = MaterialTheme.typography.labelMedium)
-                        }
-                    }
-
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = Color(0xFF1E293B),
-                        modifier = Modifier
-                            .weight(1f)
-                            .clickable {
-                                if (!isBlocked && !isBlockedByPeer) onVideoCallClick()
-                            }
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(vertical = 12.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Icon(Icons.Rounded.Videocam, contentDescription = null, tint = Color.White)
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text("Video", color = Color.White, style = MaterialTheme.typography.labelMedium)
-                        }
-                    }
+                    Icon(
+                        imageVector = Icons.Rounded.ChatBubbleOutline,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Send Message",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
                 }
 
                 Spacer(modifier = Modifier.height(16.dp))
