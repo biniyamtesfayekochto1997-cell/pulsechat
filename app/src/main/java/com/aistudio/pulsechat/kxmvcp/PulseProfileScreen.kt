@@ -692,7 +692,6 @@ internal fun TelegramFullProfileScreen(
                             .height(220.dp)
                     ) {
                         items(userStories, key = { it.id }) { st ->
-                            val stBmp = remember(st.imageBase64) { decodeBase64ToImageBitmap(st.imageBase64) }
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
                                 color = Color(0xFF1E293B),
@@ -700,12 +699,18 @@ internal fun TelegramFullProfileScreen(
                                     .height(104.dp)
                                     .clickable { onOpenStory(st) }
                             ) {
-                                if (stBmp != null) {
-                                    Image(
-                                        bitmap = stBmp,
-                                        contentDescription = st.caption.ifBlank { "24h Story" },
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize()
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(8.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = st.caption.ifBlank { "24h Story" },
+                                        color = Color.White,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        maxLines = 3,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                             }
