@@ -375,6 +375,7 @@ private fun EmailAuthGateScreen(
     var twoFactorEntryInput by remember { mutableStateOf("") }
     var twoFactorCodeVisible by remember { mutableStateOf(false) }
     var twoFactorResetSent by remember { mutableStateOf(false) }
+    var twoFactorResetPendingOnServer by remember { mutableStateOf(false) }
 
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var isErrorMessage by remember { mutableStateOf(false) }
@@ -465,10 +466,10 @@ private fun EmailAuthGateScreen(
                     authManager.sendPasswordReset(targetEmail) { ok, message ->
                         if (ok) {
                             twoFactorResetSent = true
+                            twoFactorResetPendingOnServer = true
                             db.collection("users").document(uidToReset).set(
                                 mapOf(
-                                    "twoFactorEnabled" to false,
-                                    "twoFactorCode" to "",
+                                    "twoFactorResetPending" to true,
                                     "twoFactorResetRequestedAt" to FieldValue.serverTimestamp(),
                                     "updatedAt" to FieldValue.serverTimestamp()
                                 ),
@@ -476,7 +477,7 @@ private fun EmailAuthGateScreen(
                             ).addOnCompleteListener {
                                 isLoading = false
                                 isErrorMessage = false
-                                statusMessage = "2FA reset email sent to $targetEmail. After completing email verification, sign in with your new password and set a new 2FA code."
+                                statusMessage = "Reset link sent to $targetEmail. Open the email link and complete password reset first; only then will 2FA clear when you sign in again."
                             }
                         } else {
                             isLoading = false
@@ -487,7 +488,7 @@ private fun EmailAuthGateScreen(
                 },
                 enabled = !isLoading
             ) {
-                Text(if (twoFactorResetSent) "Resend 2FA Reset Email" else "Forgot 2FA Code? Reset via Email")
+                Text(if (twoFactorResetSent) "Resend Reset Link" else "Forgot 2FA Code? Reset via Email")
             }
             Spacer(modifier = Modifier.height(2.dp))
             TextButton(
@@ -498,6 +499,7 @@ private fun EmailAuthGateScreen(
                     twoFactorEntryInput = ""
                     twoFactorCodeVisible = false
                     twoFactorResetSent = false
+                    twoFactorResetPendingOnServer = false
                     statusMessage = null
                     isErrorMessage = false
                     authManager.signOut()
@@ -611,16 +613,49 @@ private fun EmailAuthGateScreen(
                                         val data = snap?.data.orEmpty()
                                         val tfaEnabled = (data["twoFactorEnabled"] as? Boolean) ?: false
                                         val tfaCode = (data["twoFactorCode"] as? String).orEmpty().trim()
-                                        if (tfaEnabled && tfaCode.isNotEmpty()) {
+                                        val resetPending = (data["twoFactorResetPending"] as? Boolean) ?: false
+                                        val usedNewPassword = passwordInput.isNotEmpty()
+                                        if (tfaEnabled && tfaCode.isNotEmpty() && resetPending && usedNewPassword) {
+                                            db.collection("users").document(signedInUser.uid).set(
+                                                mapOf(
+                                                    "twoFactorEnabled" to false,
+                                                    "twoFactorCode" to "",
+                                                    "twoFactorResetPending" to false,
+                                                    "twoFactorResetCompletedAt" to FieldValue.serverTimestamp(),
+                                                    "updatedAt" to FieldValue.serverTimestamp()
+                                                ),
+                                                SetOptions.merge()
+                                            ).addOnCompleteListener {
+                                                pendingTwoFactorUid = null
+                                                pendingTwoFactorEmail = ""
+                                                expectedTwoFactorCode = ""
+                                                twoFactorEntryInput = ""
+                                                twoFactorCodeVisible = false
+                                                twoFactorResetSent = false
+                                                twoFactorResetPendingOnServer = false
+                                                onAuthenticated(signedInUser.uid)
+                                            }
+                                        } else if (tfaEnabled && tfaCode.isNotEmpty()) {
                                             pendingTwoFactorUid = signedInUser.uid
                                             pendingTwoFactorEmail = (signedInUser.email ?: emailInput).trim()
                                             expectedTwoFactorCode = tfaCode
                                             twoFactorEntryInput = ""
                                             twoFactorCodeVisible = false
                                             twoFactorResetSent = false
+                                            twoFactorResetPendingOnServer = resetPending
                                             isErrorMessage = false
-                                            statusMessage = "Two-Factor Authentication is enabled. Enter your code."
+                                            statusMessage = if (resetPending) {
+                                                "Complete the email reset link first, then sign in with your updated password to clear 2FA."
+                                            } else {
+                                                "Two-Factor Authentication is enabled. Enter your code."
+                                            }
                                         } else {
+                                            if (resetPending) {
+                                                db.collection("users").document(signedInUser.uid).set(
+                                                    mapOf("twoFactorResetPending" to false),
+                                                    SetOptions.merge()
+                                                )
+                                            }
                                             onAuthenticated(signedInUser.uid)
                                         }
                                     }
