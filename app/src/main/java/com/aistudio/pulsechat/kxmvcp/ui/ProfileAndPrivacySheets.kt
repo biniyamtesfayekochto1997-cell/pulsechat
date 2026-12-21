@@ -4,6 +4,7 @@ import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -20,7 +21,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -32,6 +32,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -47,7 +48,22 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.foundation.Image
+
+internal data class ActiveSessionInfo(
+    val sessionId: String,
+    val deviceName: String,
+    val osVersion: String,
+    val lastActiveLabel: String,
+    val isCurrentSession: Boolean = false
+)
+
+internal data class SecurityLoginAlert(
+    val id: String,
+    val title: String,
+    val detail: String,
+    val timestampLabel: String,
+    val suspicious: Boolean = false
+)
 
 @Composable
 internal fun TelegramUserProfileDialog(
@@ -377,26 +393,231 @@ internal fun PhoneNumberPrivacySheetDialog(
     initialVisibility: PhoneVisibilityMode,
     initialFindability: PhoneFindabilityMode,
     initialAlwaysAllow: List<String>,
+    initialTwoFactorEnabled: Boolean = false,
+    initialTwoFactorCode: String = "",
+    activeSessions: List<ActiveSessionInfo> = emptyList(),
+    securityAlerts: List<SecurityLoginAlert> = emptyList(),
     onSavePrivacy: (
         visibility: PhoneVisibilityMode,
         findability: PhoneFindabilityMode,
         alwaysAllow: List<String>
     ) -> Unit,
+    onSaveTwoFactor: ((enabled: Boolean, code: String) -> Unit)? = null,
+    onTerminateSession: ((String) -> Unit)? = null,
+    onClearSecurityAlerts: (() -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
+    val context = LocalContext.current
     var selectedVisibility by remember(initialVisibility) { mutableStateOf(initialVisibility) }
     var selectedFindability by remember(initialFindability) { mutableStateOf(initialFindability) }
     var allowList by remember(initialAlwaysAllow) { mutableStateOf(initialAlwaysAllow.distinct()) }
     var newAllowInput by remember { mutableStateOf("") }
 
+    var twoFactorEnabled by remember(initialTwoFactorEnabled) { mutableStateOf(initialTwoFactorEnabled) }
+    var twoFactorCodeInput by remember(initialTwoFactorCode) { mutableStateOf(initialTwoFactorCode) }
+
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("🔒 Phone Number Privacy") },
+        title = { Text("🔒 Privacy, 2FA & Active Sessions") },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                Text(
+                    text = "Two-Factor Authentication (2FA)",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Enable Extra Security Code (2FA)",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = "Adds a 4–8 character verification code check for your account.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = twoFactorEnabled,
+                                onCheckedChange = { twoFactorEnabled = it }
+                            )
+                        }
+                        if (twoFactorEnabled) {
+                            OutlinedTextField(
+                                value = twoFactorCodeInput,
+                                onValueChange = { twoFactorCodeInput = it.take(8) },
+                                label = { Text("2FA Code (4–8 chars)") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Button(
+                                onClick = {
+                                    val cleanCode = twoFactorCodeInput.trim()
+                                    if (cleanCode.length < 4) {
+                                        Toast.makeText(
+                                            context,
+                                            "Enter at least 4 characters for 2FA code.",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    } else {
+                                        onSaveTwoFactor?.invoke(true, cleanCode)
+                                        Toast.makeText(context, "2FA code saved", Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Save 2FA Settings")
+                            }
+                        } else if (initialTwoFactorEnabled) {
+                            OutlinedButton(
+                                onClick = {
+                                    twoFactorCodeInput = ""
+                                    onSaveTwoFactor?.invoke(false, "")
+                                    Toast.makeText(context, "2FA turned off", Toast.LENGTH_SHORT).show()
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Turn Off 2FA")
+                            }
+                        }
+                    }
+                }
+
+                HorizontalDivider()
+
+                Text(
+                    text = "Active Sessions (${activeSessions.size})",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                if (activeSessions.isEmpty()) {
+                    Text(
+                        text = "Current device session is active.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    activeSessions.forEach { sess ->
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (sess.isCurrentSession) "${sess.deviceName} (This device)" else sess.deviceName,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        text = "${sess.osVersion} • ${sess.lastActiveLabel}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                if (!sess.isCurrentSession && onTerminateSession != null) {
+                                    TextButton(
+                                        onClick = { onTerminateSession(sess.sessionId) },
+                                        modifier = Modifier.height(32.dp)
+                                    ) {
+                                        Text(
+                                            text = "Terminate",
+                                            color = MaterialTheme.colorScheme.error,
+                                            style = MaterialTheme.typography.labelSmall
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (securityAlerts.isNotEmpty()) {
+                    HorizontalDivider()
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Login & Security Alerts (${securityAlerts.size})",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        if (onClearSecurityAlerts != null) {
+                            TextButton(
+                                onClick = onClearSecurityAlerts,
+                                modifier = Modifier.height(30.dp)
+                            ) {
+                                Text("Clear", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+                    securityAlerts.forEach { alert ->
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (alert.suspicious) {
+                                MaterialTheme.colorScheme.errorContainer
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = alert.title,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = alert.detail,
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                                if (alert.timestampLabel.isNotBlank()) {
+                                    Text(
+                                        text = alert.timestampLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                HorizontalDivider()
+
                 Text(
                     text = "Who can see my phone number?",
                     style = MaterialTheme.typography.labelLarge,
