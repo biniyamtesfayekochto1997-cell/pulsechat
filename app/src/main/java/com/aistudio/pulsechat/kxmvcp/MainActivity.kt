@@ -153,7 +153,7 @@ private data class UndoActionRecord(
     val sharedWithPeer: Boolean = false
 )
 
-private val QUICK_REACTIONS = listOf("鉂わ笍", "馃槀", "馃憤", "馃敟", "馃槷", "馃槩")
+private val QUICK_REACTIONS = listOf("❤️", "😂", "👍", "🔥", "😮", "😢")
 
 internal fun formatMessageTimestamp(timestampMillis: Long): String {
     if (timestampMillis <= 0L) return ""
@@ -370,9 +370,11 @@ private fun EmailAuthGateScreen(
     var passwordVisible by remember { mutableStateOf(false) }
 
     var pendingTwoFactorUid by remember { mutableStateOf<String?>(null) }
+    var pendingTwoFactorEmail by remember { mutableStateOf("") }
     var expectedTwoFactorCode by remember { mutableStateOf("") }
     var twoFactorEntryInput by remember { mutableStateOf("") }
     var twoFactorCodeVisible by remember { mutableStateOf(false) }
+    var twoFactorResetSent by remember { mutableStateOf(false) }
 
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var isErrorMessage by remember { mutableStateOf(false) }
@@ -432,9 +434,11 @@ private fun EmailAuthGateScreen(
                     val uidToFinish = pendingTwoFactorUid ?: return@Button
                     if (twoFactorEntryInput.trim() == expectedTwoFactorCode.trim()) {
                         pendingTwoFactorUid = null
+                        pendingTwoFactorEmail = ""
                         expectedTwoFactorCode = ""
                         twoFactorEntryInput = ""
                         twoFactorCodeVisible = false
+                        twoFactorResetSent = false
                         onAuthenticated(uidToFinish)
                     } else {
                         isErrorMessage = true
@@ -446,13 +450,54 @@ private fun EmailAuthGateScreen(
             ) {
                 Text("Verify & Continue")
             }
-            Spacer(modifier = Modifier.height(6.dp))
+            Spacer(modifier = Modifier.height(8.dp))
+            TextButton(
+                onClick = {
+                    val uidToReset = pendingTwoFactorUid ?: return@TextButton
+                    val targetEmail = pendingTwoFactorEmail.ifBlank { authManager.currentUser()?.email.orEmpty() }.trim()
+                    if (targetEmail.isBlank()) {
+                        isErrorMessage = true
+                        statusMessage = "No email found for this account."
+                        return@TextButton
+                    }
+                    isLoading = true
+                    statusMessage = null
+                    authManager.sendPasswordReset(targetEmail) { ok, message ->
+                        if (ok) {
+                            twoFactorResetSent = true
+                            db.collection("users").document(uidToReset).set(
+                                mapOf(
+                                    "twoFactorEnabled" to false,
+                                    "twoFactorCode" to "",
+                                    "twoFactorResetRequestedAt" to FieldValue.serverTimestamp(),
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                ),
+                                SetOptions.merge()
+                            ).addOnCompleteListener {
+                                isLoading = false
+                                isErrorMessage = false
+                                statusMessage = "2FA reset email sent to $targetEmail. After completing email verification, sign in with your new password and set a new 2FA code."
+                            }
+                        } else {
+                            isLoading = false
+                            isErrorMessage = true
+                            statusMessage = message
+                        }
+                    }
+                },
+                enabled = !isLoading
+            ) {
+                Text(if (twoFactorResetSent) "Resend 2FA Reset Email" else "Forgot 2FA Code? Reset via Email")
+            }
+            Spacer(modifier = Modifier.height(2.dp))
             TextButton(
                 onClick = {
                     pendingTwoFactorUid = null
+                    pendingTwoFactorEmail = ""
                     expectedTwoFactorCode = ""
                     twoFactorEntryInput = ""
                     twoFactorCodeVisible = false
+                    twoFactorResetSent = false
                     statusMessage = null
                     isErrorMessage = false
                     authManager.signOut()
@@ -568,9 +613,11 @@ private fun EmailAuthGateScreen(
                                         val tfaCode = (data["twoFactorCode"] as? String).orEmpty().trim()
                                         if (tfaEnabled && tfaCode.isNotEmpty()) {
                                             pendingTwoFactorUid = signedInUser.uid
+                                            pendingTwoFactorEmail = (signedInUser.email ?: emailInput).trim()
                                             expectedTwoFactorCode = tfaCode
                                             twoFactorEntryInput = ""
                                             twoFactorCodeVisible = false
+                                            twoFactorResetSent = false
                                             isErrorMessage = false
                                             statusMessage = "Two-Factor Authentication is enabled. Enter your code."
                                         } else {
@@ -988,7 +1035,7 @@ private fun InternalChatRoomView(
                     val subtitleDisplay = when {
                         isBlocked -> "Blocked user"
                         isBlockedByPeer -> "Blocked by $roomTitle"
-                        isMuted -> "$peerSubtitle 鈥� Muted"
+                        isMuted -> "$peerSubtitle • Muted"
                         else -> peerSubtitle
                     }
                     Text(
@@ -1112,7 +1159,7 @@ private fun InternalChatRoomView(
                 ) {
                     Text(
                         text = if (isBlocked) "You blocked $roomTitle. History is kept."
-                        else "Blocked by $roomTitle 鈥� You cannot send messages.",
+                        else "Blocked by $roomTitle • You cannot send messages.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onErrorContainer,
                         modifier = Modifier.weight(1f)
@@ -1734,7 +1781,7 @@ private fun PulseFrontChatList(
                             Spacer(modifier = Modifier.width(4.dp))
                         }
                         Text(
-                            text = if (isRoomMuted) "Muted 鈥� $preview" else preview,
+                            text = if (isRoomMuted) "Muted • $preview" else preview,
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -2929,7 +2976,7 @@ private fun PulseChatModularHost(
                             shape = CircleShape
                         ) {
                             Text(
-                                text = "鈥� Online",
+                                text = "• Online",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSecondaryContainer,
                                 maxLines = 1,
@@ -3104,7 +3151,7 @@ private fun PulseChatModularHost(
                                 )
                             }
                             val handleLabel = if (currentUserUsername.isNotBlank()) {
-                                "$currentUserName 鈥� $currentUserUsername"
+                                "$currentUserName • $currentUserUsername"
                             } else {
                                 currentUserName
                             }
@@ -3117,7 +3164,7 @@ private fun PulseChatModularHost(
                             )
                             Spacer(modifier = Modifier.height(4.dp))
                             Text(
-                                text = "Email Verified 鈥� Coins: 100",
+                                text = "Email Verified • Coins: 100",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.primary
                             )
