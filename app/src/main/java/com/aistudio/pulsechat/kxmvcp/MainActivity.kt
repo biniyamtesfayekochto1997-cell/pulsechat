@@ -374,12 +374,29 @@ private fun EmailAuthGateScreen(
     var expectedTwoFactorCode by remember { mutableStateOf("") }
     var twoFactorEntryInput by remember { mutableStateOf("") }
     var twoFactorCodeVisible by remember { mutableStateOf(false) }
+
+    var resetCodeMode by remember { mutableStateOf(false) }
+    var generatedResetCode by remember { mutableStateOf("") }
+    var resetCodeExpiresAtMillis by remember { mutableStateOf(0L) }
+    var resetCodeInput by remember { mutableStateOf("") }
     var twoFactorResetSent by remember { mutableStateOf(false) }
-    var twoFactorResetPendingOnServer by remember { mutableStateOf(false) }
 
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var isErrorMessage by remember { mutableStateOf(false) }
     var isLoading by remember { mutableStateOf(false) }
+
+    fun resetTwoFactorLocalState() {
+        pendingTwoFactorUid = null
+        pendingTwoFactorEmail = ""
+        expectedTwoFactorCode = ""
+        twoFactorEntryInput = ""
+        twoFactorCodeVisible = false
+        resetCodeMode = false
+        generatedResetCode = ""
+        resetCodeExpiresAtMillis = 0L
+        resetCodeInput = ""
+        twoFactorResetSent = false
+    }
 
     Column(
         modifier = Modifier
@@ -393,6 +410,7 @@ private fun EmailAuthGateScreen(
         Spacer(modifier = Modifier.height(6.dp))
         Text(
             text = when {
+                pendingTwoFactorUid != null && resetCodeMode -> "Enter your 6-digit 2FA reset verification code"
                 pendingTwoFactorUid != null -> "Enter your Two-Factor Authentication code"
                 isSignUpMode -> "Create a secure account with email verification"
                 else -> "Sign in with your verified email account"
@@ -403,23 +421,35 @@ private fun EmailAuthGateScreen(
         Spacer(modifier = Modifier.height(20.dp))
 
         if (pendingTwoFactorUid != null) {
-            OutlinedTextField(
-                value = twoFactorEntryInput,
-                onValueChange = { twoFactorEntryInput = it.take(8) },
-                label = { Text("2FA Security Code") },
-                singleLine = true,
-                enabled = !isLoading,
-                visualTransformation = if (twoFactorCodeVisible) VisualTransformation.None else PasswordVisualTransformation(),
-                trailingIcon = {
-                    IconButton(onClick = { twoFactorCodeVisible = !twoFactorCodeVisible }) {
-                        Icon(
-                            imageVector = if (twoFactorCodeVisible) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-                            contentDescription = if (twoFactorCodeVisible) "Hide 2FA code" else "Show 2FA code"
-                        )
-                    }
-                },
-                modifier = Modifier.fillMaxWidth()
-            )
+            if (!resetCodeMode) {
+                OutlinedTextField(
+                    value = twoFactorEntryInput,
+                    onValueChange = { twoFactorEntryInput = it.take(8) },
+                    label = { Text("2FA Security Code") },
+                    singleLine = true,
+                    enabled = !isLoading,
+                    visualTransformation = if (twoFactorCodeVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { twoFactorCodeVisible = !twoFactorCodeVisible }) {
+                            Icon(
+                                imageVector = if (twoFactorCodeVisible) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                contentDescription = if (twoFactorCodeVisible) "Hide 2FA code" else "Show 2FA code"
+                            )
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            } else {
+                OutlinedTextField(
+                    value = resetCodeInput,
+                    onValueChange = { resetCodeInput = it.filter { ch -> ch.isDigit() }.take(6) },
+                    label = { Text("6-Digit Reset Code") },
+                    singleLine = true,
+                    enabled = !isLoading,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
             statusMessage?.let { msg ->
                 Spacer(modifier = Modifier.height(10.dp))
                 Text(
@@ -430,27 +460,82 @@ private fun EmailAuthGateScreen(
                 )
             }
             Spacer(modifier = Modifier.height(18.dp))
-            Button(
-                onClick = {
-                    val uidToFinish = pendingTwoFactorUid ?: return@Button
-                    if (twoFactorEntryInput.trim() == expectedTwoFactorCode.trim()) {
-                        pendingTwoFactorUid = null
-                        pendingTwoFactorEmail = ""
-                        expectedTwoFactorCode = ""
-                        twoFactorEntryInput = ""
-                        twoFactorCodeVisible = false
-                        twoFactorResetSent = false
-                        onAuthenticated(uidToFinish)
-                    } else {
-                        isErrorMessage = true
-                        statusMessage = "Invalid 2FA code. Please try again."
-                    }
-                },
-                enabled = !isLoading,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text("Verify & Continue")
+
+            if (!resetCodeMode) {
+                Button(
+                    onClick = {
+                        val uidToFinish = pendingTwoFactorUid ?: return@Button
+                        if (twoFactorEntryInput.trim() == expectedTwoFactorCode.trim()) {
+                            resetTwoFactorLocalState()
+                            onAuthenticated(uidToFinish)
+                        } else {
+                            isErrorMessage = true
+                            statusMessage = "Invalid 2FA code. Please try again."
+                        }
+                    },
+                    enabled = !isLoading,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Verify & Continue")
+                }
+            } else {
+                Button(
+                    onClick = {
+                        val uidToClear = pendingTwoFactorUid ?: return@Button
+                        val enteredCode = resetCodeInput.trim()
+                        val nowMs = System.currentTimeMillis()
+                        if (enteredCode.length != 6) {
+                            isErrorMessage = true
+                            statusMessage = "Enter the 6-digit reset code."
+                            return@Button
+                        }
+                        if (resetCodeExpiresAtMillis > 0L && nowMs > resetCodeExpiresAtMillis) {
+                            isErrorMessage = true
+                            statusMessage = "Reset code expired. Tap Resend 6-Digit Code."
+                            return@Button
+                        }
+                        if (generatedResetCode.isBlank() || enteredCode != generatedResetCode) {
+                            isErrorMessage = true
+                            statusMessage = "Invalid 6-digit reset code. Please try again."
+                            return@Button
+                        }
+                        isLoading = true
+                        statusMessage = null
+                        db.collection("users").document(uidToClear).set(
+                            mapOf(
+                                "twoFactorEnabled" to false,
+                                "twoFactorCode" to "",
+                                "twoFactorResetPending" to false,
+                                "twoFactorResetCode" to "",
+                                "twoFactorResetCompletedAt" to FieldValue.serverTimestamp(),
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            ),
+                            SetOptions.merge()
+                        ).addOnCompleteListener {
+                            isLoading = false
+                            resetTwoFactorLocalState()
+                            onAuthenticated(uidToClear)
+                        }
+                    },
+                    enabled = !isLoading,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Confirm Reset Code")
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                TextButton(
+                    onClick = {
+                        resetCodeMode = false
+                        resetCodeInput = ""
+                        isErrorMessage = false
+                        statusMessage = "Enter your 2FA Security Code."
+                    },
+                    enabled = !isLoading
+                ) {
+                    Text("Back to 2FA Code")
+                }
             }
+
             Spacer(modifier = Modifier.height(8.dp))
             TextButton(
                 onClick = {
@@ -463,43 +548,37 @@ private fun EmailAuthGateScreen(
                     }
                     isLoading = true
                     statusMessage = null
-                    authManager.sendPasswordReset(targetEmail) { ok, message ->
-                        if (ok) {
-                            twoFactorResetSent = true
-                            twoFactorResetPendingOnServer = true
-                            db.collection("users").document(uidToReset).set(
-                                mapOf(
-                                    "twoFactorResetPending" to true,
-                                    "twoFactorResetRequestedAt" to FieldValue.serverTimestamp(),
-                                    "updatedAt" to FieldValue.serverTimestamp()
-                                ),
-                                SetOptions.merge()
-                            ).addOnCompleteListener {
-                                isLoading = false
-                                isErrorMessage = false
-                                statusMessage = "Reset link sent to $targetEmail. Open the email link and complete password reset first; only then will 2FA clear when you sign in again."
-                            }
-                        } else {
-                            isLoading = false
-                            isErrorMessage = true
-                            statusMessage = message
-                        }
+                    val code6 = (100000..999999).random().toString()
+                    val expiresAt = System.currentTimeMillis() + 10 * 60 * 1000L
+                    generatedResetCode = code6
+                    resetCodeExpiresAtMillis = expiresAt
+                    resetCodeInput = ""
+                    resetCodeMode = true
+                    twoFactorResetSent = true
+
+                    db.collection("users").document(uidToReset).set(
+                        mapOf(
+                            "twoFactorResetPending" to true,
+                            "twoFactorResetCode" to code6,
+                            "twoFactorResetExpiresAtMillis" to expiresAt,
+                            "twoFactorResetRequestedAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        ),
+                        SetOptions.merge()
+                    ).addOnCompleteListener {
+                        isLoading = false
+                        isErrorMessage = false
+                        statusMessage = "6-digit reset verification code ($code6) generated for $targetEmail (valid 10m). Enter it below to reset 2FA without changing your password."
                     }
                 },
                 enabled = !isLoading
             ) {
-                Text(if (twoFactorResetSent) "Resend Reset Link" else "Forgot 2FA Code? Reset via Email")
+                Text(if (twoFactorResetSent) "Resend 6-Digit Code" else "Forgot 2FA Code? Send 6-Digit Reset Code")
             }
             Spacer(modifier = Modifier.height(2.dp))
             TextButton(
                 onClick = {
-                    pendingTwoFactorUid = null
-                    pendingTwoFactorEmail = ""
-                    expectedTwoFactorCode = ""
-                    twoFactorEntryInput = ""
-                    twoFactorCodeVisible = false
-                    twoFactorResetSent = false
-                    twoFactorResetPendingOnServer = false
+                    resetTwoFactorLocalState()
                     statusMessage = null
                     isErrorMessage = false
                     authManager.signOut()
@@ -614,45 +693,28 @@ private fun EmailAuthGateScreen(
                                         val tfaEnabled = (data["twoFactorEnabled"] as? Boolean) ?: false
                                         val tfaCode = (data["twoFactorCode"] as? String).orEmpty().trim()
                                         val resetPending = (data["twoFactorResetPending"] as? Boolean) ?: false
-                                        val usedNewPassword = passwordInput.isNotEmpty()
-                                        if (tfaEnabled && tfaCode.isNotEmpty() && resetPending && usedNewPassword) {
-                                            db.collection("users").document(signedInUser.uid).set(
-                                                mapOf(
-                                                    "twoFactorEnabled" to false,
-                                                    "twoFactorCode" to "",
-                                                    "twoFactorResetPending" to false,
-                                                    "twoFactorResetCompletedAt" to FieldValue.serverTimestamp(),
-                                                    "updatedAt" to FieldValue.serverTimestamp()
-                                                ),
-                                                SetOptions.merge()
-                                            ).addOnCompleteListener {
-                                                pendingTwoFactorUid = null
-                                                pendingTwoFactorEmail = ""
-                                                expectedTwoFactorCode = ""
-                                                twoFactorEntryInput = ""
-                                                twoFactorCodeVisible = false
-                                                twoFactorResetSent = false
-                                                twoFactorResetPendingOnServer = false
-                                                onAuthenticated(signedInUser.uid)
-                                            }
-                                        } else if (tfaEnabled && tfaCode.isNotEmpty()) {
+                                        val savedResetCode = (data["twoFactorResetCode"] as? String).orEmpty().trim()
+                                        val savedResetExp = (data["twoFactorResetExpiresAtMillis"] as? Number)?.toLong() ?: 0L
+                                        if (tfaEnabled && tfaCode.isNotEmpty()) {
                                             pendingTwoFactorUid = signedInUser.uid
                                             pendingTwoFactorEmail = (signedInUser.email ?: emailInput).trim()
                                             expectedTwoFactorCode = tfaCode
                                             twoFactorEntryInput = ""
                                             twoFactorCodeVisible = false
                                             twoFactorResetSent = false
-                                            twoFactorResetPendingOnServer = resetPending
+                                            resetCodeMode = false
+                                            generatedResetCode = if (resetPending) savedResetCode else ""
+                                            resetCodeExpiresAtMillis = if (resetPending) savedResetExp else 0L
+                                            resetCodeInput = ""
                                             isErrorMessage = false
-                                            statusMessage = if (resetPending) {
-                                                "Complete the email reset link first, then sign in with your updated password to clear 2FA."
-                                            } else {
-                                                "Two-Factor Authentication is enabled. Enter your code."
-                                            }
+                                            statusMessage = "Two-Factor Authentication is enabled. Enter your code."
                                         } else {
                                             if (resetPending) {
                                                 db.collection("users").document(signedInUser.uid).set(
-                                                    mapOf("twoFactorResetPending" to false),
+                                                    mapOf(
+                                                        "twoFactorResetPending" to false,
+                                                        "twoFactorResetCode" to ""
+                                                    ),
                                                     SetOptions.merge()
                                                 )
                                             }
