@@ -443,172 +443,171 @@ private fun EmailAuthGateScreen(
             ) {
                 Text("Cancel & Sign Out")
             }
-            return@Column
-        }
-
-        if (isSignUpMode) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                OutlinedTextField(
-                    value = firstNameInput,
-                    onValueChange = { firstNameInput = it },
-                    label = { Text("First Name") },
-                    singleLine = true,
-                    enabled = !isLoading,
-                    modifier = Modifier.weight(1f)
-                )
-                OutlinedTextField(
-                    value = lastNameInput,
-                    onValueChange = { lastNameInput = it },
-                    label = { Text("Last Name") },
-                    singleLine = true,
-                    enabled = !isLoading,
-                    modifier = Modifier.weight(1f)
-                )
-            }
-            Spacer(modifier = Modifier.height(12.dp))
-        }
-        OutlinedTextField(
-            value = emailInput,
-            onValueChange = { emailInput = it },
-            label = { Text("Email") },
-            singleLine = true,
-            enabled = !isLoading,
-            modifier = Modifier.fillMaxWidth()
-        )
-        Spacer(modifier = Modifier.height(12.dp))
-        OutlinedTextField(
-            value = passwordInput,
-            onValueChange = { passwordInput = it },
-            label = { Text("Password") },
-            singleLine = true,
-            enabled = !isLoading,
-            visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
-            trailingIcon = {
-                IconButton(onClick = { passwordVisible = !passwordVisible }) {
-                    Icon(
-                        imageVector = if (passwordVisible) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-                        contentDescription = if (passwordVisible) "Hide password" else "Show password"
+        } else {
+            if (isSignUpMode) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = firstNameInput,
+                        onValueChange = { firstNameInput = it },
+                        label = { Text("First Name") },
+                        singleLine = true,
+                        enabled = !isLoading,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = lastNameInput,
+                        onValueChange = { lastNameInput = it },
+                        label = { Text("Last Name") },
+                        singleLine = true,
+                        enabled = !isLoading,
+                        modifier = Modifier.weight(1f)
                     )
                 }
-            },
-            modifier = Modifier.fillMaxWidth()
-        )
-        if (isSignUpMode) {
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                text = "Use 8+ chars with uppercase, lowercase, number, and symbol.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.fillMaxWidth()
-            )
-        }
-        statusMessage?.let { msg ->
-            Spacer(modifier = Modifier.height(10.dp))
-            Text(
-                text = msg,
-                style = MaterialTheme.typography.bodySmall,
-                color = if (isErrorMessage) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-                modifier = Modifier.fillMaxWidth()
-            )
-        }
-        Spacer(modifier = Modifier.height(18.dp))
-        Button(
-            onClick = {
-                isLoading = true
-                statusMessage = null
-                if (isSignUpMode) {
-                    authManager.signUpWithEmail(
-                        email = emailInput,
-                        password = passwordInput,
-                        firstName = firstNameInput,
-                        lastName = lastNameInput
-                    ) { ok, message ->
-                        isLoading = false
-                        isErrorMessage = !ok
-                        statusMessage = message
-                        if (ok) {
-                            isSignUpMode = false
-                            passwordInput = ""
-                        }
-                    }
-                } else {
-                    authManager.signInWithEmail(emailInput, passwordInput) { ok, message ->
-                        if (!ok) {
-                            isLoading = false
-                            isErrorMessage = true
-                            statusMessage = message
-                            return@signInWithEmail
-                        }
-                        val signedInUser = authManager.currentUser()
-                        if (signedInUser != null && signedInUser.isEmailVerified) {
-                            db.collection("users").document(signedInUser.uid).get()
-                                .addOnSuccessListener { snap ->
-                                    isLoading = false
-                                    val data = snap?.data.orEmpty()
-                                    val tfaEnabled = (data["twoFactorEnabled"] as? Boolean) ?: false
-                                    val tfaCode = (data["twoFactorCode"] as? String).orEmpty().trim()
-                                    if (tfaEnabled && tfaCode.isNotEmpty()) {
-                                        pendingTwoFactorUid = signedInUser.uid
-                                        expectedTwoFactorCode = tfaCode
-                                        twoFactorEntryInput = ""
-                                        isErrorMessage = false
-                                        statusMessage = "Two-Factor Authentication is enabled. Enter your code."
-                                    } else {
-                                        onAuthenticated(signedInUser.uid)
-                                    }
-                                }
-                                .addOnFailureListener {
-                                    isLoading = false
-                                    onAuthenticated(signedInUser.uid)
-                                }
-                        } else if (signedInUser != null) {
-                            isLoading = false
-                            authManager.resendVerificationEmail { _, _ -> }
-                            authManager.signOut()
-                            isErrorMessage = true
-                            statusMessage = "Please verify your email address before signing in."
-                        } else {
-                            isLoading = false
-                        }
-                    }
-                }
-            },
-            enabled = !isLoading,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Text(
-                if (isLoading) "Please wait..."
-                else if (isSignUpMode) "Sign Up & Send Link"
-                else "Sign In"
-            )
-        }
-        Spacer(modifier = Modifier.height(8.dp))
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            TextButton(
-                onClick = {
-                    isSignUpMode = !isSignUpMode
-                    statusMessage = null
-                    isErrorMessage = false
-                },
-                enabled = !isLoading
-            ) {
-                Text(if (isSignUpMode) "Already have an account? Sign In" else "Need an account? Sign Up")
+                Spacer(modifier = Modifier.height(12.dp))
             }
-            TextButton(
+            OutlinedTextField(
+                value = emailInput,
+                onValueChange = { emailInput = it },
+                label = { Text("Email") },
+                singleLine = true,
+                enabled = !isLoading,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+            OutlinedTextField(
+                value = passwordInput,
+                onValueChange = { passwordInput = it },
+                label = { Text("Password") },
+                singleLine = true,
+                enabled = !isLoading,
+                visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                trailingIcon = {
+                    IconButton(onClick = { passwordVisible = !passwordVisible }) {
+                        Icon(
+                            imageVector = if (passwordVisible) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                            contentDescription = if (passwordVisible) "Hide password" else "Show password"
+                        )
+                    }
+                },
+                modifier = Modifier.fillMaxWidth()
+            )
+            if (isSignUpMode) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "Use 8+ chars with uppercase, lowercase, number, and symbol.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+            statusMessage?.let { msg ->
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
+                    text = msg,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (isErrorMessage) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+            Spacer(modifier = Modifier.height(18.dp))
+            Button(
                 onClick = {
                     isLoading = true
                     statusMessage = null
-                    authManager.sendPasswordReset(emailInput) { ok, message ->
-                        isLoading = false
-                        isErrorMessage = !ok
-                        statusMessage = message
+                    if (isSignUpMode) {
+                        authManager.signUpWithEmail(
+                            email = emailInput,
+                            password = passwordInput,
+                            firstName = firstNameInput,
+                            lastName = lastNameInput
+                        ) { ok, message ->
+                            isLoading = false
+                            isErrorMessage = !ok
+                            statusMessage = message
+                            if (ok) {
+                                isSignUpMode = false
+                                passwordInput = ""
+                            }
+                        }
+                    } else {
+                        authManager.signInWithEmail(emailInput, passwordInput) { ok, message ->
+                            if (!ok) {
+                                isLoading = false
+                                isErrorMessage = true
+                                statusMessage = message
+                                return@signInWithEmail
+                            }
+                            val signedInUser = authManager.currentUser()
+                            if (signedInUser != null && signedInUser.isEmailVerified) {
+                                db.collection("users").document(signedInUser.uid).get()
+                                    .addOnSuccessListener { snap ->
+                                        isLoading = false
+                                        val data = snap?.data.orEmpty()
+                                        val tfaEnabled = (data["twoFactorEnabled"] as? Boolean) ?: false
+                                        val tfaCode = (data["twoFactorCode"] as? String).orEmpty().trim()
+                                        if (tfaEnabled && tfaCode.isNotEmpty()) {
+                                            pendingTwoFactorUid = signedInUser.uid
+                                            expectedTwoFactorCode = tfaCode
+                                            twoFactorEntryInput = ""
+                                            isErrorMessage = false
+                                            statusMessage = "Two-Factor Authentication is enabled. Enter your code."
+                                        } else {
+                                            onAuthenticated(signedInUser.uid)
+                                        }
+                                    }
+                                    .addOnFailureListener {
+                                        isLoading = false
+                                        onAuthenticated(signedInUser.uid)
+                                    }
+                            } else if (signedInUser != null) {
+                                isLoading = false
+                                authManager.resendVerificationEmail { _, _ -> }
+                                authManager.signOut()
+                                isErrorMessage = true
+                                statusMessage = "Please verify your email address before signing in."
+                            } else {
+                                isLoading = false
+                            }
+                        }
                     }
                 },
-                enabled = !isLoading
-            ) { Text("Reset Password") }
+                enabled = !isLoading,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    if (isLoading) "Please wait..."
+                    else if (isSignUpMode) "Sign Up & Send Link"
+                    else "Sign In"
+                )
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                TextButton(
+                    onClick = {
+                        isSignUpMode = !isSignUpMode
+                        statusMessage = null
+                        isErrorMessage = false
+                    },
+                    enabled = !isLoading
+                ) {
+                    Text(if (isSignUpMode) "Already have an account? Sign In" else "Need an account? Sign Up")
+                }
+                TextButton(
+                    onClick = {
+                        isLoading = true
+                        statusMessage = null
+                        authManager.sendPasswordReset(emailInput) { ok, message ->
+                            isLoading = false
+                            isErrorMessage = !ok
+                            statusMessage = message
+                        }
+                    },
+                    enabled = !isLoading
+                ) { Text("Reset Password") }
+            }
         }
     }
 }
