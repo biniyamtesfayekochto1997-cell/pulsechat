@@ -68,7 +68,6 @@ import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -141,7 +140,7 @@ private data class RoomReceiptInfo(
 
 private data class UndoActionRecord(
     val id: Long,
-    val kind: String, // "message", "history", "chat"
+    val kind: String,
     val roomId: String,
     val roomTitle: String,
     val label: String,
@@ -595,7 +594,7 @@ private fun TelegramStyleProfileModal(
                             )
                             Spacer(modifier = Modifier.height(2.dp))
                             Text(
-                                text = if (hideDetailsForPrivacy) "restricted" else profile.lastSeenLabel.ifBlank { "online" },
+                                text = if (hideDetailsForPrivacy) "Blocked by ${profile.displayName}" else profile.lastSeenLabel.ifBlank { "online" },
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = if (hideDetailsForPrivacy) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
                                 fontWeight = FontWeight.Medium
@@ -634,7 +633,7 @@ private fun TelegramStyleProfileModal(
                     Spacer(modifier = Modifier.height(12.dp))
 
                     Text(
-                        text = if (hideDetailsForPrivacy) "Profile details are unavailable." else profile.bio.ifBlank { "No bio added yet." },
+                        text = if (hideDetailsForPrivacy) "Profile details are hidden because you are blocked." else profile.bio.ifBlank { "No bio added yet." },
                         style = MaterialTheme.typography.bodyLarge
                     )
                     Text(
@@ -1000,7 +999,7 @@ private fun InternalChatRoomView(
                     )
                     val subtitleDisplay = when {
                         isBlocked -> "Blocked user"
-                        isBlockedByPeer -> "Restricted by user"
+                        isBlockedByPeer -> "Blocked by $roomTitle"
                         isMuted -> "$peerSubtitle • Muted"
                         else -> peerSubtitle
                     }
@@ -1125,7 +1124,7 @@ private fun InternalChatRoomView(
                 ) {
                     Text(
                         text = if (isBlocked) "You blocked $roomTitle. History is kept."
-                        else "You are blocked by $roomTitle. Messages and updates are restricted.",
+                        else "Blocked by $roomTitle — You cannot send messages.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onErrorContainer,
                         modifier = Modifier.weight(1f)
@@ -1466,7 +1465,7 @@ private fun InternalChatRoomView(
                         Text(
                             text = when {
                                 isBlocked -> "Unblock to send messages..."
-                                isBlockedByPeer -> "Messaging disabled..."
+                                isBlockedByPeer -> "Blocked by $roomTitle"
                                 else -> "Message..."
                             },
                             maxLines = 1,
@@ -1503,21 +1502,11 @@ private fun InternalChatRoomView(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Remove this message from $roomTitle?")
                     if (peerUid.isNotBlank()) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { alsoDeleteMessageForPeer = !alsoDeleteMessageForPeer }
-                        ) {
-                            Checkbox(
-                                checked = alsoDeleteMessageForPeer,
-                                onCheckedChange = { alsoDeleteMessageForPeer = it }
-                            )
-                            Text(
-                                text = "Purge for $roomTitle too",
-                                style = MaterialTheme.typography.bodyMedium
-                            )
-                        }
+                        PeerOptionCheckboxRow(
+                            checked = alsoDeleteMessageForPeer,
+                            onCheckedChange = { alsoDeleteMessageForPeer = it },
+                            label = "Purge for $roomTitle too"
+                        )
                     }
                 }
             },
@@ -1545,21 +1534,11 @@ private fun InternalChatRoomView(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Messages in this thread with $roomTitle will be cleared.")
                     if (peerUid.isNotBlank()) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { alsoClearForPeer = !alsoClearForPeer }
-                        ) {
-                            Checkbox(
-                                checked = alsoClearForPeer,
-                                onCheckedChange = { alsoClearForPeer = it }
-                            )
-                            Text(
-                                text = "Purge for $roomTitle too",
-                                style = MaterialTheme.typography.bodyMedium
-                            )
-                        }
+                        PeerOptionCheckboxRow(
+                            checked = alsoClearForPeer,
+                            onCheckedChange = { alsoClearForPeer = it },
+                            label = "Purge for $roomTitle too"
+                        )
                     }
                 }
             },
@@ -1587,21 +1566,11 @@ private fun InternalChatRoomView(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("This chat thread with $roomTitle will be removed from your active list.")
                     if (peerUid.isNotBlank()) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { alsoDeleteChatForPeer = !alsoDeleteChatForPeer }
-                        ) {
-                            Checkbox(
-                                checked = alsoDeleteChatForPeer,
-                                onCheckedChange = { alsoDeleteChatForPeer = it }
-                            )
-                            Text(
-                                text = "Purge for $roomTitle too",
-                                style = MaterialTheme.typography.bodyMedium
-                            )
-                        }
+                        PeerOptionCheckboxRow(
+                            checked = alsoDeleteChatForPeer,
+                            onCheckedChange = { alsoDeleteChatForPeer = it },
+                            label = "Purge for $roomTitle too"
+                        )
                     }
                 }
             },
@@ -2079,12 +2048,7 @@ private fun PulseChatModularHost(
             db.collection("users").document(currentUserId).set(userUpdates, SetOptions.merge())
         }
         if (targetUid.isNotBlank()) {
-            db.collection("users").document(targetUid).set(
-                mapOf(
-                    "blockedByUsers" to if (blockNow) FieldValue.arrayUnion(currentUserId) else FieldValue.arrayRemove(currentUserId)
-                ),
-                SetOptions.merge()
-            )
+            syncDmBlockStateInFirestore(db, currentUserId, targetUid, currentUserName, blockNow)
         }
         if (!blockNow && dmId.isNotBlank() && !roomIds.contains(dmId)) {
             roomIds.add(dmId)
@@ -2333,7 +2297,6 @@ private fun PulseChatModularHost(
                         "displayName" to resolvedName,
                         "joinedRooms" to listOf(GENERAL_PULSE_ROOM_ID),
                         "blockedUsers" to emptyList<String>(),
-                        "blockedByUsers" to emptyList<String>(),
                         "mutedRooms" to emptyList<String>(),
                         "pinnedRooms" to emptyList<String>(),
                         "updatedAt" to FieldValue.serverTimestamp()
@@ -2368,10 +2331,6 @@ private fun PulseChatModularHost(
                 @Suppress("UNCHECKED_CAST")
                 val blocked: Set<String> = (data["blockedUsers"] as? List<*>)?.mapNotNull { it?.toString() }?.toSet() ?: emptySet()
                 blockedUsers.value = blocked
-
-                @Suppress("UNCHECKED_CAST")
-                val blockedBy: Set<String> = (data["blockedByUsers"] as? List<*>)?.mapNotNull { it?.toString() }?.toSet() ?: emptySet()
-                blockedByPeers.value = blockedBy
 
                 @Suppress("UNCHECKED_CAST")
                 val joined: List<String> = (data["joinedRooms"] as? List<*>)?.mapNotNull { it?.toString() } ?: emptyList()
@@ -2433,7 +2392,7 @@ private fun PulseChatModularHost(
                         val peerBlockedMe = isUserBlockedEntry(u.uid, blockedByPeers.value)
 
                         val nextAvatar: String = if (peerBlockedMe) "" else if (prevAvatar.isNotBlank()) prevAvatar else u.avatarBase64
-                        val nextLastText: String = if (peerBlockedMe) "restricted" else if (prevLastText.isNotBlank()) prevLastText else u.lastSeenLabel
+                        val nextLastText: String = if (peerBlockedMe) "Blocked by $displayNameOrFallback" else if (prevLastText.isNotBlank()) prevLastText else u.lastSeenLabel
                         currentMap[dmId] = prev.copy(
                             roomTitle = displayNameOrFallback,
                             peerLabel = displayNameOrFallback,
@@ -2463,11 +2422,23 @@ private fun PulseChatModularHost(
                     val lastTs: Long = (data["updatedAt"] as? Timestamp)?.toDate()?.time ?: prev.lastActivityMillis
                     val rawTitle: String = (data["title"] as? String).orEmpty()
                     val rawLastMsg: String = (data["lastMessage"] as? String).orEmpty()
+                    val blockedByUid: String = (data["blockedByUid"] as? String).orEmpty()
+                    val peerUid = extractPeerUidFromDm(rId, currentUserId)
+
+                    val nextBlockedBy = blockedByPeers.value.toMutableSet()
+                    if (blockedByUid.isNotBlank() && blockedByUid != currentUserId) {
+                        nextBlockedBy.add(blockedByUid)
+                    } else if (peerUid.isNotBlank() && blockedByUid.isBlank()) {
+                        nextBlockedBy.remove(peerUid)
+                    }
+                    blockedByPeers.value = nextBlockedBy
+
                     val resolvedTitle = when {
                         rId.startsWith("dm_") && prev.roomTitle.orEmpty().isNotBlank() -> prev.roomTitle.orEmpty()
                         rawTitle.isNotBlank() -> rawTitle
                         else -> prev.roomTitle.orEmpty()
                     }
+                    val isBlockedMeHere = peerUid.isNotBlank() && nextBlockedBy.contains(peerUid)
                     currentMap[rId] = prev.copy(
                         roomTitle = resolvedTitle,
                         roomKind = kind,
@@ -2476,7 +2447,7 @@ private fun PulseChatModularHost(
                         ownerUid = (data["ownerUid"] as? String).orEmpty(),
                         admins = admins,
                         moderators = moderators,
-                        lastText = if (rawLastMsg.isNotBlank()) rawLastMsg else prev.lastText,
+                        lastText = if (isBlockedMeHere) "Blocked by $resolvedTitle" else if (rawLastMsg.isNotBlank()) rawLastMsg else prev.lastText,
                         lastTime = formatMessageTimestamp(lastTs),
                         lastActivityMillis = lastTs
                     )
@@ -3217,7 +3188,7 @@ private fun PulseChatModularHost(
                     !isUserBlockedEntry(u.uid, blockedByPeers.value)
                 }.map { u ->
                     if (isUserBlockedEntry(u.uid, blockedByPeers.value)) {
-                        u.copy(avatarBase64 = "", bio = "Unavailable", lastSeenLabel = "restricted")
+                        u.copy(avatarBase64 = "", bio = "Unavailable", lastSeenLabel = "Blocked by ${u.displayName}")
                     } else u
                 }
                 if (q.isBlank()) base
@@ -3325,15 +3296,29 @@ private fun PulseChatModularHost(
             )
         }
         if (showBlockedDialog) {
-            BlockedUsersSheetDialog(
-                blockedUsers = blockedUsers.value.toList(),
-                onUnblockUser = { entry ->
-                    val matchedUid = allUsersList.firstOrNull {
-                        it.uid.equals(entry, ignoreCase = true) ||
-                            it.username.equals(entry, ignoreCase = true) ||
-                            it.displayName.equals(entry, ignoreCase = true)
-                    }?.uid.orEmpty()
-                    setBlockStateForTarget(matchedUid, entry, false)
+            PulseBlockedUsersDialog(
+                blockedEntries = blockedUsers.value.toList(),
+                knownUsers = allUsersList,
+                onUnblockEntries = { entriesToRemove, resolvedUid ->
+                    val updated = blockedUsers.value.toMutableSet().apply {
+                        removeAll(entriesToRemove.toSet())
+                    }
+                    blockedUsers.value = updated
+                    val uidToRestore = resolvedUid.ifBlank {
+                        allUsersList.firstOrNull { u ->
+                            entriesToRemove.any { e ->
+                                u.uid.equals(e, ignoreCase = true) ||
+                                    u.username.equals(e, ignoreCase = true) ||
+                                    u.displayName.equals(e, ignoreCase = true)
+                            }
+                        }?.uid.orEmpty()
+                    }
+                    if (uidToRestore.isNotBlank()) {
+                        setBlockStateForTarget(uidToRestore, "", false)
+                    } else if (currentUserId.isNotBlank()) {
+                        db.collection("users").document(currentUserId)
+                            .set(mapOf("blockedUsers" to updated.toList()), SetOptions.merge())
+                    }
                 },
                 onDismiss = { showBlockedDialog = false }
             )
