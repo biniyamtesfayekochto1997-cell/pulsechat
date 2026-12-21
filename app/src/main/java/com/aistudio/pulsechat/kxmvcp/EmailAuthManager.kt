@@ -3,6 +3,7 @@ package com.aistudio.pulsechat.kxmvcp
 import android.util.Patterns
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
+import com.google.firebase.auth.UserProfileChangeRequest
 import kotlinx.coroutines.tasks.await
 
 object AuthPasswordValidator {
@@ -36,9 +37,22 @@ class EmailAuthManager(
     fun signUpWithEmail(
         email: String,
         password: String,
+        firstName: String = "",
+        lastName: String = "",
         onResult: (Boolean, String) -> Unit
     ) {
         val cleanEmail = email.trim()
+        val cleanFirstName = firstName.trim()
+        val cleanLastName = lastName.trim()
+
+        if (cleanFirstName.isBlank()) {
+            onResult(false, "Please enter your first name.")
+            return
+        }
+        if (cleanLastName.isBlank()) {
+            onResult(false, "Please enter your last name.")
+            return
+        }
         if (!Patterns.EMAIL_ADDRESS.matcher(cleanEmail).matches()) {
             onResult(false, "Please enter a valid email address.")
             return
@@ -49,24 +63,42 @@ class EmailAuthManager(
             return
         }
 
+        val fullDisplayName = "$cleanFirstName $cleanLastName".trim()
+
         auth.createUserWithEmailAndPassword(cleanEmail, password)
             .addOnCompleteListener { task ->
                 if (task.isSuccessful) {
                     val createdUser = task.result?.user
-                    createdUser?.sendEmailVerification()
-                        ?.addOnCompleteListener { verifyTask ->
-                            if (verifyTask.isSuccessful) {
-                                onResult(
-                                    true,
-                                    "Account created. A verification link has been sent to your email. Please verify your email before signing in."
-                                )
-                            } else {
-                                onResult(
-                                    true,
-                                    "Account created, but we couldn't send the verification email. Please try again."
-                                )
-                            }
-                        }
+                    val profileUpdates = UserProfileChangeRequest.Builder()
+                        .setDisplayName(fullDisplayName)
+                        .build()
+
+                    val updateProfileTask = createdUser?.updateProfile(profileUpdates)
+                    val finishVerification = {
+                        createdUser?.sendEmailVerification()
+                            ?.addOnCompleteListener { verifyTask ->
+                                if (verifyTask.isSuccessful) {
+                                    onResult(
+                                        true,
+                                        "Account created for $fullDisplayName. A verification link has been sent to your email. Please verify your email before signing in."
+                                    )
+                                } else {
+                                    onResult(
+                                        true,
+                                        "Account created for $fullDisplayName, but we couldn't send the verification email. Please try again."
+                                    )
+                                }
+                            } ?: onResult(
+                            true,
+                            "Account created for $fullDisplayName."
+                        )
+                    }
+
+                    if (updateProfileTask != null) {
+                        updateProfileTask.addOnCompleteListener { finishVerification() }
+                    } else {
+                        finishVerification()
+                    }
                 } else {
                     onResult(
                         false,
