@@ -7,24 +7,31 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AddPhotoAlternate
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -34,202 +41,84 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.Image
 
 @Composable
 internal fun TelegramUserProfileDialog(
     profile: TelegramProfileInfo,
+    profilePhotos: List<String> = emptyList(),
+    userStories: List<PhotoStoryItem> = emptyList(),
     isBlocked: Boolean = false,
+    isBlockedByPeer: Boolean = false,
+    isMuted: Boolean = false,
     onToggleBlock: (() -> Unit)? = null,
     onSendMessageClick: (() -> Unit)? = null,
+    onMuteClick: (() -> Unit)? = null,
+    onAudioCallClick: (() -> Unit)? = null,
+    onVideoCallClick: (() -> Unit)? = null,
     onEditClick: (() -> Unit)? = null,
+    onAddProfilePhotoBase64: ((String) -> Unit)? = null,
+    onSelectMainPhotoIndex: ((Int) -> Unit)? = null,
+    onDeletePhotoIndex: ((Int) -> Unit)? = null,
+    onOpenStory: ((PhotoStoryItem) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
-    var showFullPhoto by remember { mutableStateOf(false) }
 
-    if (showFullPhoto) {
-        ProfilePhotoFullscreenDialog(
-            displayName = profile.displayName,
-            username = profile.username,
-            avatarBase64 = profile.avatarBase64,
-            colorHex = profile.avatarColorHex,
-            onDismiss = { showFullPhoto = false }
-        )
-    }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                UserAvatarCircle(
-                    displayName = profile.displayName,
-                    avatarBase64 = profile.avatarBase64,
-                    colorHex = profile.avatarColorHex,
-                    sizeDp = 56,
-                    modifier = Modifier.clickable { showFullPhoto = true }
-                )
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = profile.displayName,
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = profile.lastSeenLabel,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (profile.lastSeenLabel == "online") {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        }
-                    )
-                }
-            }
+    TelegramFullProfileScreen(
+        profile = profile,
+        profilePhotos = profilePhotos,
+        userStories = userStories,
+        isBlocked = isBlocked,
+        isBlockedByPeer = isBlockedByPeer,
+        isMuted = isMuted,
+        onBackClick = onDismiss,
+        onMessageClick = {
+            onDismiss()
+            onSendMessageClick?.invoke()
         },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            text = "Account & Contact",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                        if (profile.username.isNotBlank()) {
-                            Column {
-                                Text(
-                                    text = "Username",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Text(
-                                    text = profile.username,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Medium
-                                )
-                            }
-                        }
-                        if (profile.phoneNumber.isNotBlank()) {
-                            HorizontalDivider()
-                            Column {
-                                Text(
-                                    text = "Phone Number",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Text(
-                                    text = profile.phoneNumber,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Medium
-                                )
-                            }
-                        }
-                        HorizontalDivider()
-                        Column {
-                            Text(
-                                text = "Bio",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Text(
-                                text = profile.bio.ifBlank { "No bio added yet." },
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = if (profile.bio.isBlank()) {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                } else {
-                                    MaterialTheme.colorScheme.onSurface
-                                }
-                            )
-                        }
-                        if (profile.isCurrentUser && profile.coins != null) {
-                            HorizontalDivider()
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = "Pulse Balance",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Text(
-                                    text = "🪙 ${profile.coins}",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                            }
-                        }
-                    }
-                }
-
-                if (profile.isCurrentUser && onEditClick != null) {
-                    Button(
-                        onClick = {
-                            onDismiss()
-                            onEditClick()
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("✏️ Edit Profile")
-                    }
-                } else if (!profile.isCurrentUser) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        if (onSendMessageClick != null) {
-                            Button(
-                                onClick = {
-                                    onDismiss()
-                                    onSendMessageClick()
-                                },
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Text("💬 Message")
-                            }
-                        }
-                        if (onToggleBlock != null) {
-                            OutlinedButton(
-                                onClick = {
-                                    onToggleBlock()
-                                    Toast.makeText(
-                                        context,
-                                        if (isBlocked) "User unblocked" else "User blocked",
-                                        Toast.LENGTH_SHORT
-                                    ).show()
-                                },
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Text(if (isBlocked) "Unblock" else "Block")
-                            }
-                        }
-                    }
-                }
-            }
+        onMuteClick = {
+            onMuteClick?.invoke()
         },
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Close")
-            }
+        onAudioCallClick = {
+            onAudioCallClick?.invoke()
+        },
+        onVideoCallClick = {
+            onVideoCallClick?.invoke()
+        },
+        onToggleBlockClick = {
+            onToggleBlock?.invoke()
+            Toast.makeText(
+                context,
+                if (isBlocked) "User unblocked" else "User blocked",
+                Toast.LENGTH_SHORT
+            ).show()
+        },
+        onEditProfileClick = {
+            onDismiss()
+            onEditClick?.invoke()
+        },
+        onAddProfilePhotoBase64 = { newB64 ->
+            onAddProfilePhotoBase64?.invoke(newB64)
+            Toast.makeText(context, "Profile photo added (Max $MAX_PROFILE_PHOTOS)", Toast.LENGTH_SHORT).show()
+        },
+        onSelectMainPhotoIndex = { idx ->
+            onSelectMainPhotoIndex?.invoke(idx)
+            Toast.makeText(context, "Main profile photo updated", Toast.LENGTH_SHORT).show()
+        },
+        onDeletePhotoIndex = { idx ->
+            onDeletePhotoIndex?.invoke(idx)
+            Toast.makeText(context, "Profile photo removed", Toast.LENGTH_SHORT).show()
+        },
+        onOpenStory = { story ->
+            onDismiss()
+            onOpenStory?.invoke(story)
         }
     )
 }
@@ -237,6 +126,7 @@ internal fun TelegramUserProfileDialog(
 @Composable
 internal fun EditTelegramProfileDialog(
     initialProfile: TelegramProfileInfo,
+    initialPhotos: List<String> = emptyList(),
     currentUid: String,
     onSave: (
         displayName: String,
@@ -244,7 +134,8 @@ internal fun EditTelegramProfileDialog(
         phoneNumber: String,
         bio: String,
         avatarColorHex: Long,
-        avatarBase64: String?
+        avatarBase64: String?,
+        avatarPhotos: List<String>
     ) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -263,29 +154,46 @@ internal fun EditTelegramProfileDialog(
     var phoneInput by remember(initialProfile) { mutableStateOf(initialProfile.phoneNumber) }
     var bioInput by remember(initialProfile) { mutableStateOf(initialProfile.bio) }
     var selectedColor by remember(initialProfile) { mutableStateOf(initialProfile.avatarColorHex) }
-    var pendingAvatarBase64 by remember(initialProfile) {
-        mutableStateOf(initialProfile.avatarBase64.takeIf { it.isNotBlank() })
+
+    val startingPhotos = remember(initialProfile, initialPhotos) {
+        buildList {
+            if (initialProfile.avatarBase64.isNotBlank()) add(initialProfile.avatarBase64.trim())
+            initialPhotos.forEach { p ->
+                if (p.isNotBlank() && !contains(p.trim())) add(p.trim())
+            }
+        }.take(MAX_PROFILE_PHOTOS)
     }
+    var photosList by remember(startingPhotos) { mutableStateOf(startingPhotos) }
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
     ) { uri: Uri? ->
         if (uri != null) {
+            if (photosList.size >= MAX_PROFILE_PHOTOS) {
+                Toast.makeText(context, "You can post up to $MAX_PROFILE_PHOTOS profile photos.", Toast.LENGTH_SHORT).show()
+                return@rememberLauncherForActivityResult
+            }
             val encoded = uriToCompressedBase64(
                 context = context,
                 uri = uri,
-                maxDimension = 320,
-                quality = 68,
-                maxBase64Chars = 130_000
+                maxDimension = 760,
+                quality = 65,
+                maxBase64Chars = 240_000
             )
             if (encoded != null) {
-                pendingAvatarBase64 = encoded
-                Toast.makeText(context, "Profile photo selected. Tap Save to apply.", Toast.LENGTH_SHORT).show()
+                photosList = (photosList + encoded).distinct().take(MAX_PROFILE_PHOTOS)
+                Toast.makeText(
+                    context,
+                    "Photo ${photosList.size}/$MAX_PROFILE_PHOTOS added. Tap Save to apply.",
+                    Toast.LENGTH_SHORT
+                ).show()
             } else {
                 Toast.makeText(context, "Could not process selected photo.", Toast.LENGTH_SHORT).show()
             }
         }
     }
+
+    val mainAvatarPreview = photosList.firstOrNull().orEmpty()
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -301,20 +209,79 @@ internal fun EditTelegramProfileDialog(
                 ) {
                     UserAvatarCircle(
                         displayName = nameInput.ifBlank { "User" },
-                        avatarBase64 = pendingAvatarBase64.orEmpty(),
+                        avatarBase64 = mainAvatarPreview,
                         colorHex = selectedColor,
                         sizeDp = 58
                     )
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        OutlinedButton(onClick = { photoPickerLauncher.launch("image/*") }) {
-                            Text("📷 Choose Photo")
+                        OutlinedButton(
+                            onClick = { photoPickerLauncher.launch("image/*") },
+                            enabled = photosList.size < MAX_PROFILE_PHOTOS
+                        ) {
+                            Text(
+                                if (photosList.size < MAX_PROFILE_PHOTOS) {
+                                    "📷 Add Photo (${photosList.size}/$MAX_PROFILE_PHOTOS)"
+                                } else {
+                                    "Max $MAX_PROFILE_PHOTOS Photos Reached"
+                                }
+                            )
                         }
-                        if (!pendingAvatarBase64.isNullOrBlank()) {
+                        if (photosList.isNotEmpty()) {
                             TextButton(
-                                onClick = { pendingAvatarBase64 = "" },
+                                onClick = { photosList = emptyList() },
                                 modifier = Modifier.height(32.dp)
                             ) {
-                                Text("Remove Photo", style = MaterialTheme.typography.labelSmall)
+                                Text("Remove All Photos", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+                }
+
+                if (photosList.isNotEmpty()) {
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        contentPadding = PaddingValues(vertical = 2.dp)
+                    ) {
+                        itemsIndexed(photosList) { idx, b64 ->
+                            val bmp = remember(b64) { decodeBase64ToImageBitmap(b64) }
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                modifier = Modifier.size(64.dp)
+                            ) {
+                                if (bmp != null) {
+                                    Image(
+                                        bitmap = bmp,
+                                        contentDescription = "Photo ${idx + 1}",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(64.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .clickable {
+                                                val reordered = buildList {
+                                                    add(b64)
+                                                    photosList.forEachIndexed { i, item ->
+                                                        if (i != idx) add(item)
+                                                    }
+                                                }
+                                                photosList = reordered
+                                            }
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        photosList = photosList.filterIndexed { i, _ -> i != idx }
+                                    },
+                                    modifier = Modifier.size(24.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Delete,
+                                        contentDescription = "Remove photo",
+                                        tint = Color(0xFFEF4444),
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -333,7 +300,7 @@ internal fun EditTelegramProfileDialog(
                         val active = selectedColor == hex
                         Surface(
                             shape = RoundedCornerShape(50),
-                            color = androidx.compose.ui.graphics.Color(hex).copy(alpha = if (active) 1f else 0.35f),
+                            color = Color(hex).copy(alpha = if (active) 1f else 0.35f),
                             modifier = Modifier
                                 .height(26.dp)
                                 .width(26.dp)
@@ -382,13 +349,15 @@ internal fun EditTelegramProfileDialog(
                             fallbackUid = currentUid
                         )
                     }
+                    val cappedPhotos = photosList.take(MAX_PROFILE_PHOTOS)
                     onSave(
                         nameInput.trim().ifBlank { initialProfile.displayName },
                         finalUsername,
                         phoneInput.trim(),
                         bioInput.trim(),
                         selectedColor,
-                        pendingAvatarBase64
+                        cappedPhotos.firstOrNull().orEmpty(),
+                        cappedPhotos
                     )
                 }
             ) {
