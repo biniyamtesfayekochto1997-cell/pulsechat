@@ -195,13 +195,17 @@ class EmailAuthManager(
             }
     }
 
+    /**
+     * Note: Firebase Auth password reset emails only change the account sign-in password,
+     * not a custom 2FA code. Keep 2FA code changes/disabling behind current 2FA verification.
+     */
     fun sendTwoFactorResetEmail(
         email: String,
         onResult: (Boolean, String) -> Unit
     ) {
         val cleanEmail = email.trim()
         if (!Patterns.EMAIL_ADDRESS.matcher(cleanEmail).matches()) {
-            onResult(false, "Please enter a valid email address for 2FA recovery.")
+            onResult(false, "Please enter a valid email address.")
             return
         }
         auth.sendPasswordResetEmail(cleanEmail)
@@ -209,12 +213,12 @@ class EmailAuthManager(
                 if (task.isSuccessful) {
                     onResult(
                         true,
-                        "A 2FA recovery/reset email link has been sent to $cleanEmail. Open it, then set your new 2FA code."
+                        "A password reset link has been sent to $cleanEmail. Note: this resets your sign-in password, not your 2FA code."
                     )
                 } else {
                     onResult(
                         false,
-                        task.exception?.localizedMessage ?: "Failed to send 2FA recovery email."
+                        task.exception?.localizedMessage ?: "Failed to send password reset email."
                     )
                 }
             }
