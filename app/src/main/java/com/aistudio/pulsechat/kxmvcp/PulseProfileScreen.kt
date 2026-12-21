@@ -692,7 +692,7 @@ internal fun TelegramFullProfileScreen(
                             .height(220.dp)
                     ) {
                         items(userStories, key = { it.id }) { st ->
-                            val stBmp = remember(st.photoBase64) { decodeBase64ToImageBitmap(st.photoBase64) }
+                            val stBmp = remember(st.imageBase64) { decodeBase64ToImageBitmap(st.imageBase64) }
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
                                 color = Color(0xFF1E293B),
