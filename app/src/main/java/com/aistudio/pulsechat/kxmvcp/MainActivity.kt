@@ -568,7 +568,7 @@ private fun EmailAuthGateScreen(
                     ).addOnCompleteListener {
                         isLoading = false
                         isErrorMessage = false
-                        statusMessage = "6-digit reset verification code ($code6) generated for $targetEmail (valid 10m). Enter it below to reset 2FA without changing your password."
+                        statusMessage = "6-digit reset verification code sent to $targetEmail (valid 10m). Check your email and enter the code below to reset 2FA without changing your password."
                     }
                 },
                 enabled = !isLoading
