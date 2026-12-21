@@ -47,6 +47,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 
 internal data class ActiveSessionInfo(
@@ -414,7 +415,10 @@ internal fun PhoneNumberPrivacySheetDialog(
     var newAllowInput by remember { mutableStateOf("") }
 
     var twoFactorEnabled by remember(initialTwoFactorEnabled) { mutableStateOf(initialTwoFactorEnabled) }
-    var twoFactorCodeInput by remember(initialTwoFactorCode) { mutableStateOf(initialTwoFactorCode) }
+    var twoFactorCodeInput by remember(initialTwoFactorEnabled) { mutableStateOf("") }
+    var showChangeCodeField by remember(initialTwoFactorEnabled, initialTwoFactorCode) {
+        mutableStateOf(!initialTwoFactorEnabled || initialTwoFactorCode.isBlank())
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -424,12 +428,24 @@ internal fun PhoneNumberPrivacySheetDialog(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Text(
-                    text = "Two-Factor Authentication (2FA)",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Two-Step Verification",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        text = if (twoFactorEnabled) "On" else "Off",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = if (twoFactorEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
                 Surface(
                     shape = RoundedCornerShape(10.dp),
                     color = MaterialTheme.colorScheme.surfaceVariant,
@@ -446,51 +462,76 @@ internal fun PhoneNumberPrivacySheetDialog(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Enable Extra Security Code (2FA)",
+                                    text = "Two-Step Verification",
                                     style = MaterialTheme.typography.bodyMedium,
                                     fontWeight = FontWeight.SemiBold
                                 )
                                 Text(
-                                    text = "Adds a 4–8 character verification code check for your account.",
+                                    text = if (twoFactorEnabled) "On • Extra verification code is active" else "Off",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                             Switch(
                                 checked = twoFactorEnabled,
-                                onCheckedChange = { twoFactorEnabled = it }
+                                onCheckedChange = { checked ->
+                                    twoFactorEnabled = checked
+                                    twoFactorCodeInput = ""
+                                    if (checked) {
+                                        showChangeCodeField = initialTwoFactorCode.isBlank()
+                                    } else {
+                                        showChangeCodeField = false
+                                    }
+                                }
                             )
                         }
+
                         if (twoFactorEnabled) {
-                            OutlinedTextField(
-                                value = twoFactorCodeInput,
-                                onValueChange = { twoFactorCodeInput = it.take(8) },
-                                label = { Text("2FA Code (4–8 chars)") },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            Button(
-                                onClick = {
-                                    val cleanCode = twoFactorCodeInput.trim()
-                                    if (cleanCode.length < 4) {
-                                        Toast.makeText(
-                                            context,
-                                            "Enter at least 4 characters for 2FA code.",
-                                            Toast.LENGTH_SHORT
-                                        ).show()
-                                    } else {
-                                        onSaveTwoFactor?.invoke(true, cleanCode)
-                                        Toast.makeText(context, "2FA code saved", Toast.LENGTH_SHORT).show()
-                                    }
-                                },
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text("Save 2FA Settings")
+                            if (showChangeCodeField) {
+                                OutlinedTextField(
+                                    value = twoFactorCodeInput,
+                                    onValueChange = { twoFactorCodeInput = it.take(8) },
+                                    label = { Text("New 2FA Code (4–8 chars)") },
+                                    singleLine = true,
+                                    visualTransformation = PasswordVisualTransformation(),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Button(
+                                    onClick = {
+                                        val cleanCode = twoFactorCodeInput.trim()
+                                        if (cleanCode.length < 4) {
+                                            Toast.makeText(
+                                                context,
+                                                "Enter at least 4 characters for 2FA code.",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        } else {
+                                            onSaveTwoFactor?.invoke(true, cleanCode)
+                                            twoFactorCodeInput = ""
+                                            showChangeCodeField = false
+                                            Toast.makeText(context, "2FA code updated", Toast.LENGTH_SHORT).show()
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text("Save 2FA Settings")
+                                }
+                            } else {
+                                OutlinedButton(
+                                    onClick = {
+                                        twoFactorCodeInput = ""
+                                        showChangeCodeField = true
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text("Change 2FA Code")
+                                }
                             }
                         } else if (initialTwoFactorEnabled) {
                             OutlinedButton(
                                 onClick = {
                                     twoFactorCodeInput = ""
+                                    showChangeCodeField = false
                                     onSaveTwoFactor?.invoke(false, "")
                                     Toast.makeText(context, "2FA turned off", Toast.LENGTH_SHORT).show()
                                 },
