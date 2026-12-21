@@ -214,7 +214,7 @@ internal fun EditTelegramProfileDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("✏️ Edit Profile") },
+        title = { Text("鉁忥笍 Edit Profile") },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
@@ -237,7 +237,7 @@ internal fun EditTelegramProfileDialog(
                         ) {
                             Text(
                                 if (photosList.size < MAX_PROFILE_PHOTOS) {
-                                    "📷 Add Photo (${photosList.size}/$MAX_PROFILE_PHOTOS)"
+                                    "馃摲 Add Photo (${photosList.size}/$MAX_PROFILE_PHOTOS)"
                                 } else {
                                     "Max $MAX_PROFILE_PHOTOS Photos Reached"
                                 }
@@ -409,15 +409,28 @@ internal fun PhoneNumberPrivacySheetDialog(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
-    var twoFactorEnabled by remember(initialTwoFactorEnabled) { mutableStateOf(initialTwoFactorEnabled) }
-    var twoFactorCodeInput by remember(initialTwoFactorEnabled) { mutableStateOf("") }
-    var showChangeCodeField by remember(initialTwoFactorEnabled, initialTwoFactorCode) {
-        mutableStateOf(!initialTwoFactorEnabled || initialTwoFactorCode.isBlank())
+    val normalizedSavedCode = remember(initialTwoFactorCode) { initialTwoFactorCode.trim() }
+    val hasExistingCode = initialTwoFactorEnabled && normalizedSavedCode.isNotEmpty()
+
+    var twoFactorEnabled by remember(initialTwoFactorEnabled, normalizedSavedCode) {
+        mutableStateOf(initialTwoFactorEnabled)
+    }
+    var pendingDisablePrompt by remember(initialTwoFactorEnabled, normalizedSavedCode) {
+        mutableStateOf(false)
+    }
+    var showChangeCodeSection by remember(initialTwoFactorEnabled, normalizedSavedCode) {
+        mutableStateOf(!initialTwoFactorEnabled || normalizedSavedCode.isEmpty())
+    }
+    var currentCodeInput by remember(initialTwoFactorEnabled, normalizedSavedCode) {
+        mutableStateOf("")
+    }
+    var newCodeInput by remember(initialTwoFactorEnabled, normalizedSavedCode) {
+        mutableStateOf("")
     }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("🔒 2FA & Active Sessions") },
+        title = { Text("馃敀 2FA & Active Sessions") },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
@@ -435,12 +448,17 @@ internal fun PhoneNumberPrivacySheetDialog(
                         color = MaterialTheme.colorScheme.primary
                     )
                     Text(
-                        text = if (twoFactorEnabled) "On" else "Off",
+                        text = if (twoFactorEnabled || pendingDisablePrompt) "On" else "Off",
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.Bold,
-                        color = if (twoFactorEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                        color = if (twoFactorEnabled || pendingDisablePrompt) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        }
                     )
                 }
+
                 Surface(
                     shape = RoundedCornerShape(10.dp),
                     color = MaterialTheme.colorScheme.surfaceVariant,
@@ -462,77 +480,172 @@ internal fun PhoneNumberPrivacySheetDialog(
                                     fontWeight = FontWeight.SemiBold
                                 )
                                 Text(
-                                    text = if (twoFactorEnabled) "On" else "Off",
+                                    text = when {
+                                        pendingDisablePrompt -> "Enter current 2FA code to turn off"
+                                        twoFactorEnabled -> "On"
+                                        else -> "Off"
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                             Switch(
-                                checked = twoFactorEnabled,
+                                checked = twoFactorEnabled || pendingDisablePrompt,
                                 onCheckedChange = { checked ->
-                                    twoFactorEnabled = checked
-                                    twoFactorCodeInput = ""
-                                    if (checked) {
-                                        showChangeCodeField = initialTwoFactorCode.isBlank()
+                                    if (!checked && hasExistingCode) {
+                                        // Require current 2FA code before turning off active 2FA
+                                        pendingDisablePrompt = true
+                                        showChangeCodeSection = false
+                                        currentCodeInput = ""
+                                        newCodeInput = ""
+                                    } else if (!checked) {
+                                        pendingDisablePrompt = false
+                                        showChangeCodeSection = false
+                                        twoFactorEnabled = false
+                                        currentCodeInput = ""
+                                        newCodeInput = ""
+                                        onSaveTwoFactor?.invoke(false, "")
                                     } else {
-                                        showChangeCodeField = false
+                                        pendingDisablePrompt = false
+                                        twoFactorEnabled = true
+                                        showChangeCodeSection = normalizedSavedCode.isEmpty()
+                                        currentCodeInput = ""
+                                        newCodeInput = ""
                                     }
                                 }
                             )
                         }
 
-                        if (twoFactorEnabled) {
-                            if (showChangeCodeField) {
+                        if (pendingDisablePrompt && hasExistingCode) {
+                            OutlinedTextField(
+                                value = currentCodeInput,
+                                onValueChange = { currentCodeInput = it.take(8) },
+                                label = { Text("Current 2FA Code") },
+                                singleLine = true,
+                                visualTransformation = PasswordVisualTransformation(),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Button(
+                                    onClick = {
+                                        if (currentCodeInput.trim() != normalizedSavedCode) {
+                                            Toast.makeText(
+                                                context,
+                                                "Incorrect current 2FA code.",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        } else {
+                                            pendingDisablePrompt = false
+                                            showChangeCodeSection = false
+                                            twoFactorEnabled = false
+                                            currentCodeInput = ""
+                                            newCodeInput = ""
+                                            onSaveTwoFactor?.invoke(false, "")
+                                            Toast.makeText(context, "2FA turned off", Toast.LENGTH_SHORT).show()
+                                        }
+                                    },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = MaterialTheme.colorScheme.error
+                                    ),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("Confirm Off")
+                                }
+                                TextButton(
+                                    onClick = {
+                                        pendingDisablePrompt = false
+                                        twoFactorEnabled = true
+                                        currentCodeInput = ""
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("Cancel")
+                                }
+                            }
+                        } else if (twoFactorEnabled) {
+                            if (showChangeCodeSection) {
+                                if (hasExistingCode) {
+                                    OutlinedTextField(
+                                        value = currentCodeInput,
+                                        onValueChange = { currentCodeInput = it.take(8) },
+                                        label = { Text("Current 2FA Code") },
+                                        singleLine = true,
+                                        visualTransformation = PasswordVisualTransformation(),
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
                                 OutlinedTextField(
-                                    value = twoFactorCodeInput,
-                                    onValueChange = { twoFactorCodeInput = it.take(8) },
-                                    label = { Text("New 2FA Code (4–8 chars)") },
+                                    value = newCodeInput,
+                                    onValueChange = { newCodeInput = it.take(8) },
+                                    label = {
+                                        Text(
+                                            if (hasExistingCode) "New 2FA Code (4鈥�8 chars)"
+                                            else "Set 2FA Code (4鈥�8 chars)"
+                                        )
+                                    },
                                     singleLine = true,
                                     visualTransformation = PasswordVisualTransformation(),
                                     modifier = Modifier.fillMaxWidth()
                                 )
-                                Button(
-                                    onClick = {
-                                        val cleanCode = twoFactorCodeInput.trim()
-                                        if (cleanCode.length < 4) {
-                                            Toast.makeText(
-                                                context,
-                                                "Enter at least 4 characters for 2FA code.",
-                                                Toast.LENGTH_SHORT
-                                            ).show()
-                                        } else {
-                                            onSaveTwoFactor?.invoke(true, cleanCode)
-                                            twoFactorCodeInput = ""
-                                            showChangeCodeField = false
-                                            Toast.makeText(context, "2FA code updated", Toast.LENGTH_SHORT).show()
-                                        }
-                                    },
-                                    modifier = Modifier.fillMaxWidth()
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    Text("Save 2FA Settings")
+                                    Button(
+                                        onClick = {
+                                            val cleanNew = newCodeInput.trim()
+                                            if (hasExistingCode && currentCodeInput.trim() != normalizedSavedCode) {
+                                                Toast.makeText(
+                                                    context,
+                                                    "Current 2FA code is incorrect.",
+                                                    Toast.LENGTH_SHORT
+                                                ).show()
+                                                return@Button
+                                            }
+                                            if (cleanNew.length < 4) {
+                                                Toast.makeText(
+                                                    context,
+                                                    "Enter at least 4 characters for 2FA code.",
+                                                    Toast.LENGTH_SHORT
+                                                ).show()
+                                                return@Button
+                                            }
+                                            onSaveTwoFactor?.invoke(true, cleanNew)
+                                            currentCodeInput = ""
+                                            newCodeInput = ""
+                                            showChangeCodeSection = false
+                                            Toast.makeText(context, "2FA code saved", Toast.LENGTH_SHORT).show()
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Text("Save 2FA")
+                                    }
+                                    if (hasExistingCode) {
+                                        TextButton(
+                                            onClick = {
+                                                currentCodeInput = ""
+                                                newCodeInput = ""
+                                                showChangeCodeSection = false
+                                            }
+                                        ) {
+                                            Text("Cancel")
+                                        }
+                                    }
                                 }
                             } else {
                                 OutlinedButton(
                                     onClick = {
-                                        twoFactorCodeInput = ""
-                                        showChangeCodeField = true
+                                        currentCodeInput = ""
+                                        newCodeInput = ""
+                                        showChangeCodeSection = true
                                     },
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Text("Change 2FA Code")
                                 }
-                            }
-                        } else if (initialTwoFactorEnabled) {
-                            OutlinedButton(
-                                onClick = {
-                                    twoFactorCodeInput = ""
-                                    showChangeCodeField = false
-                                    onSaveTwoFactor?.invoke(false, "")
-                                    Toast.makeText(context, "2FA turned off", Toast.LENGTH_SHORT).show()
-                                },
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text("Turn Off 2FA")
                             }
                         }
                     }
@@ -573,7 +686,7 @@ internal fun PhoneNumberPrivacySheetDialog(
                                         fontWeight = FontWeight.SemiBold
                                     )
                                     Text(
-                                        text = "${sess.osVersion} • ${sess.lastActiveLabel}",
+                                        text = "${sess.osVersion} 鈥� ${sess.lastActiveLabel}",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -679,7 +792,7 @@ internal fun BlockedUsersSheetDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("🚫 Blocked Users (${blockedUsers.size})") },
+        title = { Text("馃毇 Blocked Users (${blockedUsers.size})") },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
@@ -783,7 +896,7 @@ internal fun RoomGroupInfoDialog(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "${meta.roomKind.badgeSymbol} ${meta.roomKind.label} • ${meta.memberCount} members (${meta.onlineCount} online)",
+                        text = "${meta.roomKind.badgeSymbol} ${meta.roomKind.label} 鈥� ${meta.memberCount} members (${meta.onlineCount} online)",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -848,7 +961,7 @@ internal fun RoomGroupInfoDialog(
                         },
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text("💾 Save ${meta.roomKind.label} Info")
+                        Text("馃捑 Save ${meta.roomKind.label} Info")
                     }
                 } else {
                     Text(
@@ -871,7 +984,7 @@ internal fun RoomGroupInfoDialog(
                         ),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text("🚪 Leave ${meta.roomKind.label}")
+                        Text("馃毆 Leave ${meta.roomKind.label}")
                     }
                 }
             }
