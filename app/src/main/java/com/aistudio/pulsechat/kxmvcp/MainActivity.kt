@@ -7,7 +7,9 @@ import android.graphics.BitmapFactory
 import android.media.AudioManager
 import android.media.ToneGenerator
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.util.Base64
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -162,6 +164,39 @@ internal fun formatMessageTimestamp(timestampMillis: Long): String {
     }
 }
 
+internal fun formatFullDateTimeLabel(timestampMillis: Long): String {
+    if (timestampMillis <= 0L) return ""
+    return try {
+        SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault()).format(Date(timestampMillis))
+    } catch (_: Exception) {
+        ""
+    }
+}
+
+internal fun buildDeviceSessionId(context: Context): String {
+    val androidId = runCatching {
+        Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID)
+    }.getOrNull().orEmpty()
+    val raw = if (androidId.isNotBlank()) androidId else "${Build.MANUFACTURER}_${Build.MODEL}_${Build.VERSION.SDK_INT}"
+    val sanitized = raw.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(48)
+    return if (sanitized.isNotBlank()) "sess_$sanitized" else "sess_default"
+}
+
+internal fun buildCurrentDeviceName(): String {
+    val manufacturer = Build.MANUFACTURER.orEmpty().trim().replaceFirstChar {
+        if (it.isLowerCase()) it.titlecase(Locale.getDefault()) else it.toString()
+    }
+    val model = Build.MODEL.orEmpty().trim()
+    val combined = listOf(manufacturer, model).filter { it.isNotBlank() }.distinct().joinToString(" ")
+    return combined.ifBlank { "Android Device" }
+}
+
+internal fun buildCurrentOsLabel(): String {
+    val release = Build.VERSION.RELEASE.orEmpty().trim()
+    val sdk = Build.VERSION.SDK_INT
+    return if (release.isNotBlank()) "Android $release (API $sdk)" else "Android API $sdk"
+}
+
 internal fun dmRoomIdForPair(uidA: String, uidB: String): String {
     val sorted = listOf(uidA, uidB).sorted()
     return "dm_${sorted[0]}_${sorted[1]}"
@@ -299,6 +334,7 @@ private fun PulseChatRootHost(
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         if (authenticatedUid.isBlank()) {
             EmailAuthGateScreen(
+                db = db,
                 authManager = authManager,
                 onAuthenticated = { uid -> authenticatedUid = uid }
             )
@@ -322,6 +358,7 @@ private fun PulseChatRootHost(
 
 @Composable
 private fun EmailAuthGateScreen(
+    db: FirebaseFirestore,
     authManager: EmailAuthManager,
     onAuthenticated: (String) -> Unit
 ) {
@@ -331,6 +368,11 @@ private fun EmailAuthGateScreen(
     var emailInput by remember { mutableStateOf("") }
     var passwordInput by remember { mutableStateOf("") }
     var passwordVisible by remember { mutableStateOf(false) }
+
+    var pendingTwoFactorUid by remember { mutableStateOf<String?>(null) }
+    var expectedTwoFactorCode by remember { mutableStateOf("") }
+    var twoFactorEntryInput by remember { mutableStateOf("") }
+
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var isErrorMessage by remember { mutableStateOf(false) }
     var isLoading by remember { mutableStateOf(false) }
@@ -346,12 +388,64 @@ private fun EmailAuthGateScreen(
         Text("Pulse", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
         Spacer(modifier = Modifier.height(6.dp))
         Text(
-            text = if (isSignUpMode) "Create a secure account with email verification"
+            text = if (pendingTwoFactorUid != null) "Enter your Two-Factor Authentication code"
+            else if (isSignUpMode) "Create a secure account with email verification"
             else "Sign in with your verified email account",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
         Spacer(modifier = Modifier.height(20.dp))
+
+        if (pendingTwoFactorUid != null) {
+            OutlinedTextField(
+                value = twoFactorEntryInput,
+                onValueChange = { twoFactorEntryInput = it.take(8) },
+                label = { Text("2FA Security Code") },
+                singleLine = true,
+                enabled = !isLoading,
+                modifier = Modifier.fillMaxWidth()
+            )
+            statusMessage?.let { msg ->
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
+                    text = msg,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (isErrorMessage) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+            Spacer(modifier = Modifier.height(18.dp))
+            Button(
+                onClick = {
+                    val uidToFinish = pendingTwoFactorUid ?: return@Button
+                    if (twoFactorEntryInput.trim() == expectedTwoFactorCode.trim()) {
+                        pendingTwoFactorUid = null
+                        twoFactorEntryInput = ""
+                        onAuthenticated(uidToFinish)
+                    } else {
+                        isErrorMessage = true
+                        statusMessage = "Invalid 2FA code. Please try again."
+                    }
+                },
+                enabled = !isLoading,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Verify & Continue")
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            TextButton(
+                onClick = {
+                    pendingTwoFactorUid = null
+                    expectedTwoFactorCode = ""
+                    twoFactorEntryInput = ""
+                    authManager.signOut()
+                }
+            ) {
+                Text("Cancel & Sign Out")
+            }
+            return@Column
+        }
+
         if (isSignUpMode) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -442,19 +536,42 @@ private fun EmailAuthGateScreen(
                     }
                 } else {
                     authManager.signInWithEmail(emailInput, passwordInput) { ok, message ->
-                        isLoading = false
-                        isErrorMessage = !ok
-                        statusMessage = message
-                        if (ok) {
-                            val signedInUser = authManager.currentUser()
-                            if (signedInUser != null && signedInUser.isEmailVerified) {
-                                onAuthenticated(signedInUser.uid)
-                            } else if (signedInUser != null) {
-                                authManager.resendVerificationEmail { _, _ -> }
-                                authManager.signOut()
-                                isErrorMessage = true
-                                statusMessage = "Please verify your email address before signing in."
-                            }
+                        if (!ok) {
+                            isLoading = false
+                            isErrorMessage = true
+                            statusMessage = message
+                            return@signInWithEmail
+                        }
+                        val signedInUser = authManager.currentUser()
+                        if (signedInUser != null && signedInUser.isEmailVerified) {
+                            db.collection("users").document(signedInUser.uid).get()
+                                .addOnSuccessListener { snap ->
+                                    isLoading = false
+                                    val data = snap?.data.orEmpty()
+                                    val tfaEnabled = (data["twoFactorEnabled"] as? Boolean) ?: false
+                                    val tfaCode = (data["twoFactorCode"] as? String).orEmpty().trim()
+                                    if (tfaEnabled && tfaCode.isNotEmpty()) {
+                                        pendingTwoFactorUid = signedInUser.uid
+                                        expectedTwoFactorCode = tfaCode
+                                        twoFactorEntryInput = ""
+                                        isErrorMessage = false
+                                        statusMessage = "Two-Factor Authentication is enabled. Enter your code."
+                                    } else {
+                                        onAuthenticated(signedInUser.uid)
+                                    }
+                                }
+                                .addOnFailureListener {
+                                    isLoading = false
+                                    onAuthenticated(signedInUser.uid)
+                                }
+                        } else if (signedInUser != null) {
+                            isLoading = false
+                            authManager.resendVerificationEmail { _, _ -> }
+                            authManager.signOut()
+                            isErrorMessage = true
+                            statusMessage = "Please verify your email address before signing in."
+                        } else {
+                            isLoading = false
                         }
                     }
                 }
@@ -714,7 +831,7 @@ private fun ForwardRoomPickerDialog(
         confirmButton = {
             TextButton(onClick = onDismiss) { Text("Close") }
         }
-    )
+    }
 }
 
 @Composable
@@ -1648,6 +1765,16 @@ private fun PulseChatModularHost(
     var currentUserAvatarPhotos by remember(currentUserId) { mutableStateOf(emptyList<String>()) }
     var currentUserAvatarColor by remember(currentUserId) { mutableStateOf(0xFF22C55E) }
 
+    var twoFactorEnabled by remember(currentUserId) { mutableStateOf(false) }
+    var twoFactorCode by remember(currentUserId) { mutableStateOf("") }
+    val activeSessions = remember(currentUserId) { mutableStateListOf<ActiveSessionInfo>() }
+    val securityAlerts = remember(currentUserId) { mutableStateListOf<SecurityLoginAlert>() }
+    var showSecuritySheetDialog by remember(currentUserId) { mutableStateOf(false) }
+
+    val localSessionId = remember(context) { buildDeviceSessionId(context) }
+    val localDeviceName = remember { buildCurrentDeviceName() }
+    val localOsLabel = remember { buildCurrentOsLabel() }
+
     val roomIds = remember(currentUserId) { mutableStateListOf<String>() }
     val roomMetaMap = remember(currentUserId) { mutableStateOf(emptyMap<String, RoomSummaryMeta>()) }
     val roomReceiptMap = remember(currentUserId) { mutableStateOf(emptyMap<String, RoomReceiptInfo>()) }
@@ -2174,12 +2301,41 @@ private fun PulseChatModularHost(
                         "blockedUsers" to emptyList<String>(),
                         "mutedRooms" to emptyList<String>(),
                         "pinnedRooms" to emptyList<String>(),
+                        "twoFactorEnabled" to false,
+                        "twoFactorCode" to "",
                         "updatedAt" to FieldValue.serverTimestamp()
                     ),
                     SetOptions.merge()
                 )
             }
         }
+
+        val sessionDocRef = userDocRef.collection("sessions").document(localSessionId)
+        val nowMillis = System.currentTimeMillis()
+        sessionDocRef.get().addOnSuccessListener { existingSess ->
+            val alreadyKnown = existingSess != null && existingSess.exists()
+            sessionDocRef.set(
+                mapOf(
+                    "sessionId" to localSessionId,
+                    "deviceName" to localDeviceName,
+                    "osVersion" to localOsLabel,
+                    "lastActiveMillis" to nowMillis,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                ),
+                SetOptions.merge()
+            )
+            if (!alreadyKnown) {
+                userDocRef.collection("securityAlerts").add(
+                    mapOf(
+                        "title" to "New Device Login Detected",
+                        "detail" to "Signed in on $localDeviceName ($localOsLabel).",
+                        "timestampMillis" to nowMillis,
+                        "suspicious" to true
+                    )
+                )
+            }
+        }
+
         ensureGeneralPulseRoomExists(db, currentUserId)
         ensureFileSaverRoomForUser(db, currentUserId) { saverId ->
             if (!roomIds.contains(saverId)) roomIds.add(0, saverId)
@@ -2191,6 +2347,9 @@ private fun PulseChatModularHost(
         db.collection("users").document(currentUserId).addSnapshotListener { doc, _ ->
             if (doc != null && doc.exists()) {
                 val data = doc.data.orEmpty()
+                twoFactorEnabled = (data["twoFactorEnabled"] as? Boolean) ?: false
+                twoFactorCode = (data["twoFactorCode"] as? String).orEmpty()
+
                 val profile = buildTelegramProfileFromDoc(
                     uid = currentUserId,
                     data = data,
@@ -2235,6 +2394,47 @@ private fun PulseChatModularHost(
                 pinnedRooms.value = pinned
             }
         }
+
+        db.collection("users").document(currentUserId).collection("sessions")
+            .addSnapshotListener { snap, _ ->
+                if (snap != null) {
+                    val parsed = snap.documents.map { d ->
+                        val dMap = d.data.orEmpty()
+                        val sId = (dMap["sessionId"] as? String).orEmpty().ifBlank { d.id }
+                        val lastMs = (dMap["lastActiveMillis"] as? Number)?.toLong() ?: 0L
+                        ActiveSessionInfo(
+                            sessionId = sId,
+                            deviceName = (dMap["deviceName"] as? String).orEmpty().ifBlank { "Android Device" },
+                            osVersion = (dMap["osVersion"] as? String).orEmpty().ifBlank { "Android" },
+                            lastActiveLabel = formatFullDateTimeLabel(lastMs).ifBlank { "Active" },
+                            isCurrentSession = sId == localSessionId
+                        )
+                    }.sortedByDescending { it.isCurrentSession }
+                    activeSessions.clear()
+                    activeSessions.addAll(parsed)
+                }
+            }
+
+        db.collection("users").document(currentUserId).collection("securityAlerts")
+            .orderBy("timestampMillis", Query.Direction.DESCENDING)
+            .limit(20)
+            .addSnapshotListener { snap, _ ->
+                if (snap != null) {
+                    val parsed = snap.documents.map { d ->
+                        val dMap = d.data.orEmpty()
+                        val tsMs = (dMap["timestampMillis"] as? Number)?.toLong() ?: 0L
+                        SecurityLoginAlert(
+                            id = d.id,
+                            title = (dMap["title"] as? String).orEmpty().ifBlank { "Security Notice" },
+                            detail = (dMap["detail"] as? String).orEmpty(),
+                            timestampLabel = formatFullDateTimeLabel(tsMs),
+                            suspicious = (dMap["suspicious"] as? Boolean) ?: false
+                        )
+                    }
+                    securityAlerts.clear()
+                    securityAlerts.addAll(parsed)
+                }
+            }
     }
 
     LaunchedEffect(currentUserId, blockedUsers.value, blockedByPeers.value) {
@@ -2996,6 +3196,25 @@ private fun PulseChatModularHost(
                                 .fillMaxWidth()
                                 .clickable {
                                     drawerOpen = false
+                                    showSecuritySheetDialog = true
+                                }
+                                .padding(horizontal = 20.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Settings,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(modifier = Modifier.width(16.dp))
+                            Text("2FA, Sessions & Privacy", style = MaterialTheme.typography.titleMedium)
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    drawerOpen = false
                                     showBlockedDialog = true
                                 }
                                 .padding(horizontal = 20.dp, vertical = 14.dp),
@@ -3007,7 +3226,7 @@ private fun PulseChatModularHost(
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Spacer(modifier = Modifier.width(16.dp))
-                            Text("Settings & Privacy", style = MaterialTheme.typography.titleMedium)
+                            Text("Blocked Users", style = MaterialTheme.typography.titleMedium)
                         }
 
                         Spacer(modifier = Modifier.weight(1f))
@@ -3015,6 +3234,9 @@ private fun PulseChatModularHost(
                         TextButton(
                             onClick = {
                                 drawerOpen = false
+                                activeRoomId = null
+                                liveBubbles.clear()
+                                undoRecord = null
                                 onSignOut()
                             },
                             modifier = Modifier
@@ -3032,6 +3254,53 @@ private fun PulseChatModularHost(
                     }
                 }
             }
+        }
+
+        if (showSecuritySheetDialog) {
+            PhoneNumberPrivacySheetDialog(
+                initialVisibility = PhoneVisibilityMode.EVERYBODY,
+                initialFindability = PhoneFindabilityMode.EVERYBODY,
+                initialAlwaysAllow = emptyList(),
+                initialTwoFactorEnabled = twoFactorEnabled,
+                initialTwoFactorCode = twoFactorCode,
+                activeSessions = activeSessions.toList(),
+                securityAlerts = securityAlerts.toList(),
+                onSavePrivacy = { _, _, _ ->
+                    showSecuritySheetDialog = false
+                },
+                onSaveTwoFactor = { enabled, code ->
+                    twoFactorEnabled = enabled
+                    twoFactorCode = code
+                    if (currentUserId.isNotBlank()) {
+                        db.collection("users").document(currentUserId).set(
+                            mapOf(
+                                "twoFactorEnabled" to enabled,
+                                "twoFactorCode" to code,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            ),
+                            SetOptions.merge()
+                        )
+                    }
+                },
+                onTerminateSession = { targetSessionId ->
+                    if (targetSessionId.isNotBlank() && targetSessionId != localSessionId && currentUserId.isNotBlank()) {
+                        db.collection("users").document(currentUserId)
+                            .collection("sessions").document(targetSessionId).delete()
+                    }
+                },
+                onClearSecurityAlerts = {
+                    if (currentUserId.isNotBlank()) {
+                        db.collection("users").document(currentUserId)
+                            .collection("securityAlerts").get()
+                            .addOnSuccessListener { snap ->
+                                val batch = db.batch()
+                                snap.documents.forEach { batch.delete(it.reference) }
+                                batch.commit()
+                            }
+                    }
+                },
+                onDismiss = { showSecuritySheetDialog = false }
+            )
         }
 
         if (showCreateRoomDialog) {
