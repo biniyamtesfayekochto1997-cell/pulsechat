@@ -95,7 +95,7 @@ fun PulseSettingsPrivacyDialog(
     var selectedTab by remember { mutableIntStateOf(0) } // 0 = Account, 1 = Privacy & Lock
 
     // Account: Change Email & Password
-    var currentEmail by remember { mutableStateOf(auth.currentUser?.email.orEmpty()) }
+    val currentEmail by remember { mutableStateOf(auth.currentUser?.email.orEmpty()) }
     var newEmailInput by remember { mutableStateOf("") }
     var emailConfirmPassword by remember { mutableStateOf("") }
 
@@ -143,7 +143,7 @@ fun PulseSettingsPrivacyDialog(
     val effectiveTwoFactorEnabled = initialSettings.twoFactorEnabled && initialSettings.twoFactorCode.isNotBlank()
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!isBusy) onDismiss() },
         title = { Text("Settings & Privacy") },
         text = {
             Column(
@@ -287,7 +287,8 @@ fun PulseSettingsPrivacyDialog(
                         enabled = !isBusy,
                         onClick = {
                             val user = auth.currentUser
-                            if (user == null || user.email.isNullOrBlank()) {
+                            val emailForAuth = user?.email.orEmpty().trim()
+                            if (user == null || emailForAuth.isBlank()) {
                                 isError = true
                                 statusText = "No signed-in user found."
                                 return@OutlinedButton
@@ -304,7 +305,7 @@ fun PulseSettingsPrivacyDialog(
                             }
                             isBusy = true
                             statusText = null
-                            val cred = EmailAuthProvider.getCredential(user.email!!, oldPasswordInput)
+                            val cred = EmailAuthProvider.getCredential(emailForAuth, oldPasswordInput)
                             user.reauthenticate(cred)
                                 .addOnSuccessListener {
                                     user.updatePassword(newPasswordInput)
@@ -599,7 +600,7 @@ fun PulseSettingsPrivacyDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Close") }
+            TextButton(enabled = !isBusy, onClick = onDismiss) { Text("Close") }
         }
     )
 
