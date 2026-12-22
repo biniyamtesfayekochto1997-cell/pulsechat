@@ -56,6 +56,7 @@ import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Forward
 import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Person
@@ -285,6 +286,115 @@ private data class TwoFactorLockChallenge(
     val resetCode: String,
     val resetExpiresAtMillis: Long
 )
+
+@Composable
+private fun FullScreenPasscodeLockOverlay(
+    expectedPasscode: String,
+    onUnlocked: () -> Unit,
+    onSignOut: () -> Unit
+) {
+    var entered by remember { mutableStateOf("") }
+    var visible by remember { mutableStateOf(false) }
+    var errorText by remember { mutableStateOf<String?>(null) }
+
+    Surface(
+        color = MaterialTheme.colorScheme.background,
+        modifier = Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .navigationBarsPadding()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 24.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.primaryContainer,
+                modifier = Modifier.size(64.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Rounded.Lock,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(32.dp)
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(16.dp))
+            Text(
+                text = "Pulse Passcode Lock",
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = "Enter your passcode to unlock Pulse.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(modifier = Modifier.height(20.dp))
+            OutlinedTextField(
+                value = entered,
+                onValueChange = {
+                    entered = it.take(8)
+                    errorText = null
+                },
+                label = { Text("Passcode") },
+                singleLine = true,
+                visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
+                trailingIcon = {
+                    IconButton(onClick = { visible = !visible }) {
+                        Icon(
+                            imageVector = if (visible) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                            contentDescription = if (visible) "Hide passcode" else "Show passcode"
+                        )
+                    }
+                },
+                modifier = Modifier.fillMaxWidth()
+            )
+            errorText?.let { err ->
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = err,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+            Spacer(modifier = Modifier.height(20.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onSignOut,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Sign Out", maxLines = 1, softWrap = false)
+                }
+                Button(
+                    onClick = {
+                        if (entered.trim() == expectedPasscode.trim()) {
+                            entered = ""
+                            errorText = null
+                            onUnlocked()
+                        } else {
+                            errorText = "Incorrect passcode."
+                        }
+                    },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Unlock", maxLines = 1, softWrap = false)
+                }
+            }
+        }
+    }
+}
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -2045,6 +2155,7 @@ private fun PulseChatModularHost(
     var twoFactorEnabled by remember(currentUserId) { mutableStateOf(false) }
     var twoFactorCode by remember(currentUserId) { mutableStateOf("") }
     var privacySettingsState by remember(currentUserId) { mutableStateOf(PulsePrivacySettingsState()) }
+    var initialPasscodeEvaluated by remember(currentUserId) { mutableStateOf(false) }
     var passcodeLocked by remember(currentUserId) { mutableStateOf(false) }
     var backgroundedAtMillis by remember(currentUserId) { mutableStateOf(0L) }
 
@@ -2077,7 +2188,26 @@ private fun PulseChatModularHost(
     var undoRecord by remember(currentUserId) { mutableStateOf<UndoActionRecord?>(null) }
     var undoRemainingSeconds by remember(currentUserId) { mutableStateOf(0) }
 
-    DisposableEffect(lifecycleOwner, privacySettingsState.passcodeEnabled, privacySettingsState.passcodeValue, privacySettingsState.passcodeLockTiming) {
+    LaunchedEffect(
+        initialPasscodeEvaluated,
+        privacySettingsState.passcodeEnabled,
+        privacySettingsState.passcodeValue
+    ) {
+        if (
+            initialPasscodeEvaluated &&
+            privacySettingsState.passcodeEnabled &&
+            privacySettingsState.passcodeValue.isNotBlank()
+        ) {
+            passcodeLocked = true
+        }
+    }
+
+    DisposableEffect(
+        lifecycleOwner,
+        privacySettingsState.passcodeEnabled,
+        privacySettingsState.passcodeValue,
+        privacySettingsState.passcodeLockTiming
+    ) {
         val observer = LifecycleEventObserver { _, event ->
             if (!privacySettingsState.passcodeEnabled || privacySettingsState.passcodeValue.isBlank()) return@LifecycleEventObserver
             when (event) {
@@ -2091,9 +2221,9 @@ private fun PulseChatModularHost(
                         0L
                     }
                     val shouldLock = when (privacySettingsState.passcodeLockTiming) {
-                        PasscodeLockTiming.IMMEDIATELY -> backgroundedAtMillis > 0L
-                        PasscodeLockTiming.MIN_1 -> elapsed >= 60_000L
-                        PasscodeLockTiming.MIN_5 -> elapsed >= 300_000L
+                        PasscodeLockTiming.IMMEDIATELY -> true
+                        PasscodeLockTiming.MIN_1 -> backgroundedAtMillis == 0L || elapsed >= 60_000L
+                        PasscodeLockTiming.MIN_5 -> backgroundedAtMillis == 0L || elapsed >= 300_000L
                     }
                     if (shouldLock) {
                         passcodeLocked = true
@@ -2709,6 +2839,7 @@ private fun PulseChatModularHost(
                     readReceiptsEnabled = readRec,
                     allowGroupChannelInvites = allowInvites
                 )
+                initialPasscodeEvaluated = true
 
                 val profile = buildTelegramProfileFromDoc(
                     uid = currentUserId,
@@ -3680,24 +3811,6 @@ private fun PulseChatModularHost(
             )
         }
 
-        if (passcodeLocked && privacySettingsState.passcodeEnabled && privacySettingsState.passcodeValue.isNotBlank()) {
-            PasscodeLockScreenDialog(
-                expectedPasscode = privacySettingsState.passcodeValue,
-                onUnlocked = {
-                    passcodeLocked = false
-                    backgroundedAtMillis = 0L
-                },
-                onSignOut = {
-                    passcodeLocked = false
-                    backgroundedAtMillis = 0L
-                    activeRoomId = null
-                    liveBubbles.clear()
-                    undoRecord = null
-                    onSignOut()
-                }
-            )
-        }
-
         if (showCreateRoomDialog) {
             CreateRoomOrChannelDialog(
                 onCreate = { title, kind, desc, rules ->
@@ -3985,6 +4098,24 @@ private fun PulseChatModularHost(
                     forwardingBubble = null
                 },
                 onDismiss = { forwardingBubble = null }
+            )
+        }
+
+        if (passcodeLocked && privacySettingsState.passcodeEnabled && privacySettingsState.passcodeValue.isNotBlank()) {
+            FullScreenPasscodeLockOverlay(
+                expectedPasscode = privacySettingsState.passcodeValue,
+                onUnlocked = {
+                    passcodeLocked = false
+                    backgroundedAtMillis = 0L
+                },
+                onSignOut = {
+                    passcodeLocked = false
+                    backgroundedAtMillis = 0L
+                    activeRoomId = null
+                    liveBubbles.clear()
+                    undoRecord = null
+                    onSignOut()
+                }
             )
         }
     }
