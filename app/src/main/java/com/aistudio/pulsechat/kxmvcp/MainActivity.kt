@@ -645,7 +645,7 @@ private fun EmailAuthGateScreen(
             if (isSignUpMode) {
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = "Use 8+ chars with uppercase, lowercase, number, and symbol.",
+                    text = "Required: 8+ chars with uppercase (A-Z), lowercase (a-z), number (0-9), and symbol (@, #, !, $).",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.fillMaxWidth()
@@ -663,6 +663,20 @@ private fun EmailAuthGateScreen(
             Spacer(modifier = Modifier.height(18.dp))
             Button(
                 onClick = {
+                    if (isSignUpMode) {
+                        val candidateName = "${firstNameInput.trim()} ${lastNameInput.trim()}".trim()
+                        val pwError = AuthPasswordValidator.validate(
+                            password = passwordInput,
+                            email = emailInput,
+                            displayName = candidateName
+                        )
+                        if (pwError != null) {
+                            isLoading = false
+                            isErrorMessage = true
+                            statusMessage = pwError
+                            return@Button
+                        }
+                    }
                     isLoading = true
                     statusMessage = null
                     if (isSignUpMode) {
@@ -997,7 +1011,7 @@ private fun ForwardRoomPickerDialog(
         confirmButton = {
             TextButton(onClick = onDismiss) { Text("Close") }
         }
-    )
+    }
 }
 
 @Composable
