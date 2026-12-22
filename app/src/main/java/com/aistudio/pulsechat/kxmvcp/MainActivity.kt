@@ -45,6 +45,7 @@ import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.rounded.Analytics
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.Check
@@ -120,6 +121,7 @@ import java.util.Date
 import java.util.Locale
 
 private const val UNDO_WINDOW_MILLIS = 5 * 60 * 1000L
+private const val DAY_MILLIS = 24 * 60 * 60 * 1000L
 
 private data class LiveChatBubble(
     val id: String,
@@ -156,6 +158,14 @@ private data class UndoActionRecord(
     val wasPinned: Boolean = false,
     val wasMuted: Boolean = false,
     val sharedWithPeer: Boolean = false
+)
+
+private data class RawRoomMessageRecord(
+    val senderId: String,
+    val senderName: String,
+    val text: String,
+    val hasMedia: Boolean,
+    val createdAtMillis: Long
 )
 
 private val QUICK_REACTIONS = listOf("❤️", "😂", "👍", "🔥", "😮", "😢")
@@ -246,6 +256,46 @@ internal fun RoomSummaryMeta.canPostMessages(uid: String): Boolean {
         ChatRoomKind.CHANNEL -> ownerUid == uid || admins.contains(uid)
         else -> true
     }
+}
+
+private fun buildDashboardMetricsFromRecords(
+    records: List<RawRoomMessageRecord>,
+    windowDays: Int,
+    nowMillis: Long = System.currentTimeMillis()
+): PulseGroupDashboardMetrics {
+    val windowMs = windowDays * DAY_MILLIS
+    val currentStart = nowMillis - windowMs
+    val previousStart = nowMillis - (2L * windowMs)
+
+    val currentMsgs = records.filter { it.createdAtMillis >= currentStart }
+    val previousMsgs = records.filter { it.createdAtMillis in previousStart until currentStart }
+
+    val totalTexts = currentMsgs.size
+    val previousTexts = previousMsgs.size
+
+    val activeParticipants = currentMsgs.mapNotNull { it.senderId.trim().takeIf { id -> id.isNotEmpty() } }.distinct().size
+    val previousActive = previousMsgs.mapNotNull { it.senderId.trim().takeIf { id -> id.isNotEmpty() } }.distinct().size
+
+    val mediaCount = currentMsgs.count { it.hasMedia || it.text.contains("http", ignoreCase = true) }
+    val previousMediaCount = previousMsgs.count { it.hasMedia || it.text.contains("http", ignoreCase = true) }
+
+    val bucketCount = if (windowDays <= 7) 7 else 6
+    val bucketSpanMs = (windowMs / bucketCount).coerceAtLeast(1L)
+    val buckets = (0 until bucketCount).map { idx ->
+        val bStart = currentStart + (idx * bucketSpanMs)
+        val bEnd = if (idx == bucketCount - 1) nowMillis + 1L else bStart + bucketSpanMs
+        currentMsgs.count { it.createdAtMillis in bStart until bEnd }
+    }
+
+    return PulseGroupDashboardMetrics(
+        totalTexts = totalTexts,
+        previousPeriodTexts = previousTexts,
+        activeParticipants = activeParticipants,
+        previousActiveParticipants = previousActive,
+        mediaAndLinksCount = mediaCount,
+        previousMediaAndLinksCount = previousMediaCount,
+        dailyTextBuckets = buckets
+    )
 }
 
 internal object CallAudioController {
@@ -394,6 +444,87 @@ private fun FullScreenPasscodeLockOverlay(
             }
         }
     }
+}
+
+@Composable
+private fun EditGroupStudioDialog(
+    group: PulseGroupInfoState,
+    onSave: (newTitle: String, newDescription: String, newJoinCode: String, newVisibility: PulseGroupVisibility, newHistoryMode: PulseHistoryMode) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var titleInput by remember(group.groupId) { mutableStateOf(group.title) }
+    var descInput by remember(group.groupId) { mutableStateOf(group.description) }
+    var joinCodeInput by remember(group.groupId) { mutableStateOf(group.joinCode) }
+    var visibilityInput by remember(group.groupId) { mutableStateOf(group.visibility) }
+    var historyInput by remember(group.groupId) { mutableStateOf(group.historyMode) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Edit Circle & Studio Settings") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = titleInput,
+                    onValueChange = { titleInput = it },
+                    label = { Text("Group Name") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = descInput,
+                    onValueChange = { descInput = it },
+                    label = { Text("Description") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = joinCodeInput,
+                    onValueChange = { joinCodeInput = it.uppercase().take(16) },
+                    label = { Text("Join Code") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PulseGroupVisibility.entries.forEach { vis ->
+                        if (visibilityInput == vis) {
+                            Button(onClick = { visibilityInput = vis }, modifier = Modifier.weight(1f)) {
+                                Text(vis.label, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                            }
+                        } else {
+                            OutlinedButton(onClick = { visibilityInput = vis }, modifier = Modifier.weight(1f)) {
+                                Text(vis.label, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PulseHistoryMode.entries.forEach { mode ->
+                        if (historyInput == mode) {
+                            Button(onClick = { historyInput = mode }, modifier = Modifier.weight(1f)) {
+                                Text(mode.label, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                            }
+                        } else {
+                            OutlinedButton(onClick = { historyInput = mode }, modifier = Modifier.weight(1f)) {
+                                Text(mode.label, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val cleanTitle = titleInput.trim().ifBlank { group.title }
+                    onSave(cleanTitle, descInput.trim(), joinCodeInput.trim(), visibilityInput, historyInput)
+                }
+            ) {
+                Text("Save")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
 }
 
 class MainActivity : ComponentActivity() {
@@ -1217,7 +1348,7 @@ private fun ForwardRoomPickerDialog(
         confirmButton = {
             TextButton(onClick = onDismiss) { Text("Close") }
         }
-    )
+    }
 }
 
 @Composable
@@ -1237,6 +1368,7 @@ private fun InternalChatRoomView(
     isPinned: Boolean,
     onCancelReplyOrEdit: () -> Unit,
     onBackClick: () -> Unit,
+    onOpenStudioClick: () -> Unit,
     onAudioCallClick: () -> Unit,
     onVideoCallClick: () -> Unit,
     onToggleBlockUser: () -> Unit,
@@ -1368,6 +1500,16 @@ private fun InternalChatRoomView(
                     )
                 }
                 IconButton(
+                    onClick = onOpenStudioClick,
+                    modifier = Modifier.size(38.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Analytics,
+                        contentDescription = "Group Studio",
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                }
+                IconButton(
                     onClick = { if (!isBlocked && !isBlockedByPeer) onAudioCallClick() },
                     enabled = !isBlocked && !isBlockedByPeer,
                     modifier = Modifier.size(38.dp)
@@ -1402,6 +1544,13 @@ private fun InternalChatRoomView(
                         expanded = menuExpanded,
                         onDismissRequest = { menuExpanded = false }
                     ) {
+                        DropdownMenuItem(
+                            text = { Text("Group Studio & Dashboard") },
+                            onClick = {
+                                menuExpanded = false
+                                onOpenStudioClick()
+                            }
+                        )
                         if (peerUid.isNotBlank()) {
                             DropdownMenuItem(
                                 text = {
@@ -2178,6 +2327,10 @@ private fun PulseChatModularHost(
     val pinnedRooms = remember(currentUserId) { mutableStateOf(emptySet<String>()) }
 
     var activeRoomId by remember(currentUserId) { mutableStateOf<String?>(null) }
+    var studioRoomId by remember(currentUserId) { mutableStateOf<String?>(null) }
+    var showEditStudioDialog by remember(currentUserId) { mutableStateOf(false) }
+    val rawStudioRecords = remember(currentUserId, studioRoomId) { mutableStateListOf<RawRoomMessageRecord>() }
+
     val liveBubbles = remember(currentUserId, activeRoomId) { mutableStateListOf<LiveChatBubble>() }
     var draftText by remember(currentUserId) { mutableStateOf("") }
     var pendingPhotoBase64 by remember(currentUserId) { mutableStateOf("") }
@@ -2251,6 +2404,34 @@ private fun PulseChatModularHost(
             undoRemainingSeconds = ((leftMillis + 999L) / 1000L).toInt()
             delay(1000L)
         }
+    }
+
+    LaunchedEffect(studioRoomId) {
+        val targetId = studioRoomId ?: return@LaunchedEffect
+        val reg = db.collection("rooms").document(targetId).collection("messages")
+            .orderBy("createdAt", Query.Direction.ASCENDING)
+            .addSnapshotListener { snap, _ ->
+                if (snap != null) {
+                    val parsed = snap.documents.map { d ->
+                        val data = d.data.orEmpty()
+                        val ts = (data["createdAt"] as? Timestamp)?.toDate()?.time
+                            ?: (data["timestampMillis"] as? Number)?.toLong()
+                            ?: System.currentTimeMillis()
+                        val imgB64 = (data["imageBase64"] as? String).orEmpty()
+                        RawRoomMessageRecord(
+                            senderId = (data["senderId"] as? String).orEmpty(),
+                            senderName = (data["senderName"] as? String).orEmpty().ifBlank { "Member" },
+                            text = (data["text"] as? String).orEmpty(),
+                            hasMedia = imgB64.isNotBlank(),
+                            createdAtMillis = ts
+                        )
+                    }
+                    rawStudioRecords.clear()
+                    rawStudioRecords.addAll(parsed)
+                }
+            }
+        while (studioRoomId == targetId) delay(500L)
+        reg.remove()
     }
 
     fun applyUndoAction(record: UndoActionRecord) {
@@ -3166,8 +3347,141 @@ private fun PulseChatModularHost(
     }
 
     Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        val activeStudioId: String? = studioRoomId
         val currentRoomId: String? = activeRoomId
-        if (currentRoomId != null) {
+
+        if (activeStudioId != null) {
+            val meta = roomMetaMap.value[activeStudioId] ?: RoomSummaryMeta()
+            val resolvedTitle = meta.roomTitle.orEmpty().ifBlank { activeStudioId }
+            val memberItems = remember(rawStudioRecords.toList(), currentUserId, currentUserName) {
+                val grouped = rawStudioRecords.groupBy { it.senderId.ifBlank { currentUserId } }
+                val list = grouped.map { (uid, msgs) ->
+                    val latestName = msgs.lastOrNull()?.senderName.orEmpty().ifBlank {
+                        if (uid == currentUserId) currentUserName else "Participant"
+                    }
+                    PulseGroupMemberItem(
+                        uid = uid,
+                        displayName = latestName,
+                        handleOrStatus = if (uid == meta.ownerUid) "founder" else "member",
+                        role = if (uid == meta.ownerUid || meta.admins.contains(uid)) PulseGroupRole.FOUNDER else PulseGroupRole.MEMBER,
+                        isOnline = uid == currentUserId,
+                        messagesSent = msgs.size,
+                        joinedVia = if (uid == meta.ownerUid) "created" else "circle"
+                    )
+                }
+                if (list.isEmpty()) {
+                    listOf(
+                        PulseGroupMemberItem(
+                            uid = currentUserId,
+                            displayName = currentUserName,
+                            handleOrStatus = "online",
+                            role = PulseGroupRole.FOUNDER,
+                            isOnline = true,
+                            messagesSent = 0,
+                            joinedVia = "owner"
+                        )
+                    )
+                } else list
+            }
+            val nowTs = System.currentTimeMillis()
+            val metrics7 = remember(rawStudioRecords.toList(), nowTs) {
+                buildDashboardMetricsFromRecords(rawStudioRecords.toList(), windowDays = 7, nowMillis = nowTs)
+            }
+            val metrics30 = remember(rawStudioRecords.toList(), nowTs) {
+                buildDashboardMetricsFromRecords(rawStudioRecords.toList(), windowDays = 30, nowMillis = nowTs)
+            }
+            val studioState = PulseGroupInfoState(
+                groupId = activeStudioId,
+                title = resolvedTitle,
+                description = meta.description.orEmpty(),
+                photoUrl = meta.peerAvatarBase64.orEmpty(),
+                joinCode = "",
+                visibility = PulseGroupVisibility.PRIVATE_CIRCLE,
+                historyMode = PulseHistoryMode.HIDDEN,
+                threadsEnabled = false,
+                reactionsModeLabel = "All",
+                welcomeMessageEnabled = false,
+                allowedPermissionsCount = 14,
+                totalPermissionsCount = 15,
+                activeInviteLinksCount = 1,
+                adminsCount = meta.admins.size.coerceAtLeast(1),
+                membersCount = memberItems.size.coerceAtLeast(1),
+                linkedHubName = null,
+                isMuted = mutedRooms.value.contains(activeStudioId),
+                autoDeleteOption = privacySettingsState.autoDeleteOption,
+                members = memberItems,
+                metrics7d = metrics7,
+                metrics30d = metrics30
+            )
+
+            PulseGroupStudioScreen(
+                group = studioState,
+                onBack = { studioRoomId = null },
+                onOpenChat = {
+                    studioRoomId = null
+                    activeRoomId = activeStudioId
+                },
+                onToggleMute = { mutedNow ->
+                    val updated = mutedRooms.value.toMutableSet().apply {
+                        if (mutedNow) add(activeStudioId) else remove(activeStudioId)
+                    }
+                    mutedRooms.value = updated
+                    if (currentUserId.isNotBlank()) {
+                        db.collection("users").document(currentUserId)
+                            .set(mapOf("mutedRooms" to updated.toList()), SetOptions.merge())
+                    }
+                },
+                onAddMembers = { showJoinCodeDialog = true },
+                onEditGroup = { showEditStudioDialog = true },
+                onCycleAutoDelete = { nextOpt ->
+                    privacySettingsState = privacySettingsState.copy(autoDeleteOption = nextOpt)
+                    if (currentUserId.isNotBlank()) {
+                        db.collection("users").document(currentUserId)
+                            .set(mapOf("autoDeleteSeconds" to nextOpt.seconds), SetOptions.merge())
+                    }
+                },
+                onToggleThreads = { enabled ->
+                    db.collection("rooms").document(activeStudioId)
+                        .set(mapOf("threadsEnabled" to enabled), SetOptions.merge())
+                },
+                onLeaveGroup = {
+                    roomIds.remove(activeStudioId)
+                    studioRoomId = null
+                    if (activeRoomId == activeStudioId) activeRoomId = null
+                    if (currentUserId.isNotBlank()) {
+                        db.collection("users").document(currentUserId)
+                            .set(mapOf("joinedRooms" to FieldValue.arrayRemove(activeStudioId)), SetOptions.merge())
+                    }
+                }
+            )
+
+            if (showEditStudioDialog) {
+                EditGroupStudioDialog(
+                    group = studioState,
+                    onSave = { newTitle, newDesc, newCode, newVis, newHist ->
+                        val updatedMap = roomMetaMap.value.toMutableMap()
+                        updatedMap[activeStudioId] = (updatedMap[activeStudioId] ?: RoomSummaryMeta()).copy(
+                            roomTitle = newTitle,
+                            description = newDesc
+                        )
+                        roomMetaMap.value = updatedMap
+                        db.collection("rooms").document(activeStudioId).set(
+                            mapOf(
+                                "title" to newTitle,
+                                "description" to newDesc,
+                                "joinCode" to newCode,
+                                "visibility" to newVis.wireValue,
+                                "historyMode" to newHist.wireValue,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            ),
+                            SetOptions.merge()
+                        )
+                        showEditStudioDialog = false
+                    },
+                    onDismiss = { showEditStudioDialog = false }
+                )
+            }
+        } else if (currentRoomId != null) {
             val meta = roomMetaMap.value[currentRoomId] ?: RoomSummaryMeta()
             val resolvedTitle = if (meta.roomTitle.isNotBlank()) meta.roomTitle else currentRoomId
             val resolvedSubtitle = meta.lastText.orEmpty().ifBlank { "online" }
@@ -3201,6 +3515,7 @@ private fun PulseChatModularHost(
                     editingBubble = null
                     activeRoomId = null
                 },
+                onOpenStudioClick = { studioRoomId = currentRoomId },
                 onAudioCallClick = { startCallInRoom(currentRoomId, "audio") },
                 onVideoCallClick = { startCallInRoom(currentRoomId, "video") },
                 onToggleBlockUser = {
@@ -3520,7 +3835,7 @@ private fun PulseChatModularHost(
             }
         }
 
-        if (drawerOpen && activeRoomId == null) {
+        if (drawerOpen && activeRoomId == null && studioRoomId == null) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -3622,6 +3937,28 @@ private fun PulseChatModularHost(
                         }
 
                         Spacer(modifier = Modifier.height(6.dp))
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    drawerOpen = false
+                                    val targetStudio = roomIds.firstOrNull { !it.startsWith("dm_") }
+                                        ?: GENERAL_PULSE_ROOM_ID
+                                    if (!roomIds.contains(targetStudio)) roomIds.add(targetStudio)
+                                    studioRoomId = targetStudio
+                                }
+                                .padding(horizontal = 20.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Analytics,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Spacer(modifier = Modifier.width(16.dp))
+                            Text("Group Studio Dashboard", style = MaterialTheme.typography.titleMedium)
+                        }
 
                         Row(
                             modifier = Modifier
@@ -3759,6 +4096,7 @@ private fun PulseChatModularHost(
                             showSignOutConfirmDialog = false
                             drawerOpen = false
                             activeRoomId = null
+                            studioRoomId = null
                             liveBubbles.clear()
                             undoRecord = null
                             passcodeLocked = false
@@ -3802,6 +4140,7 @@ private fun PulseChatModularHost(
                 onAccountDeleted = {
                     showSecuritySheetDialog = false
                     activeRoomId = null
+                    studioRoomId = null
                     liveBubbles.clear()
                     undoRecord = null
                     passcodeLocked = false
@@ -4112,6 +4451,7 @@ private fun PulseChatModularHost(
                     passcodeLocked = false
                     backgroundedAtMillis = 0L
                     activeRoomId = null
+                    studioRoomId = null
                     liveBubbles.clear()
                     undoRecord = null
                     onSignOut()
