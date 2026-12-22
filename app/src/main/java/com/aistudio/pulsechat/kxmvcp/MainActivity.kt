@@ -21,6 +21,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -32,24 +33,45 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Reply
+import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.rounded.Analytics
 import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Call
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.DoneAll
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Forward
 import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Menu
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.PhotoCamera
+import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -82,6 +104,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -99,6 +122,7 @@ import java.util.Locale
 
 private const val UNDO_WINDOW_MILLIS = 5 * 60 * 1000L
 private const val DAY_MILLIS = 24 * 60 * 60 * 1000L
+private val MAIN_QUICK_REACTIONS = listOf("❤️", "😂", "👍", "🔥", "😮", "😢")
 
 internal data class LiveChatBubble(
     val id: String,
@@ -308,6 +332,1205 @@ internal object CallAudioController {
             val tg = ToneGenerator(AudioManager.STREAM_VOICE_CALL, 70)
             tg.startTone(toneType, 180)
         } catch (_: Exception) {
+        }
+    }
+}
+
+@Composable
+internal fun FullScreenPasscodeLockOverlay(
+    expectedPasscode: String,
+    onUnlocked: () -> Unit,
+    onSignOut: () -> Unit
+) {
+    var entered by remember { mutableStateOf("") }
+    var visible by remember { mutableStateOf(false) }
+    var errorText by remember { mutableStateOf<String?>(null) }
+
+    Surface(
+        color = MaterialTheme.colorScheme.background,
+        modifier = Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .navigationBarsPadding()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 24.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.primaryContainer,
+                modifier = Modifier.size(64.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Rounded.Lock,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(32.dp)
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(16.dp))
+            Text(
+                text = "Pulse Passcode Lock",
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = "Enter your passcode to unlock Pulse.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(modifier = Modifier.height(20.dp))
+            OutlinedTextField(
+                value = entered,
+                onValueChange = {
+                    entered = it.take(8)
+                    errorText = null
+                },
+                label = { Text("Passcode") },
+                singleLine = true,
+                visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
+                trailingIcon = {
+                    IconButton(onClick = { visible = !visible }) {
+                        Icon(
+                            imageVector = if (visible) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                            contentDescription = if (visible) "Hide passcode" else "Show passcode"
+                        )
+                    }
+                },
+                modifier = Modifier.fillMaxWidth()
+            )
+            errorText?.let { err ->
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = err,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+            Spacer(modifier = Modifier.height(20.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onSignOut,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Sign Out", maxLines = 1, softWrap = false)
+                }
+                Button(
+                    onClick = {
+                        if (entered.trim() == expectedPasscode.trim()) {
+                            entered = ""
+                            errorText = null
+                            onUnlocked()
+                        } else {
+                            errorText = "Incorrect passcode."
+                        }
+                    },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Unlock", maxLines = 1, softWrap = false)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun EditGroupStudioDialog(
+    group: PulseGroupInfoState,
+    onSave: (
+        newTitle: String,
+        newDescription: String,
+        newJoinCode: String,
+        newVisibility: PulseGroupVisibility,
+        newHistoryMode: PulseHistoryMode
+    ) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var titleInput by remember(group.groupId) { mutableStateOf(group.title) }
+    var descInput by remember(group.groupId) { mutableStateOf(group.description) }
+    var joinCodeInput by remember(group.groupId) { mutableStateOf(group.joinCode) }
+    var visibilityInput by remember(group.groupId) { mutableStateOf(group.visibility) }
+    var historyInput by remember(group.groupId) { mutableStateOf(group.historyMode) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Edit Circle & Studio Settings") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = titleInput,
+                    onValueChange = { titleInput = it },
+                    label = { Text("Group Name") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = descInput,
+                    onValueChange = { descInput = it },
+                    label = { Text("Description") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = joinCodeInput,
+                    onValueChange = { joinCodeInput = it.uppercase().take(16) },
+                    label = { Text("Join Code") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PulseGroupVisibility.entries.forEach { vis ->
+                        if (visibilityInput == vis) {
+                            Button(onClick = { visibilityInput = vis }, modifier = Modifier.weight(1f)) {
+                                Text(vis.label, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                            }
+                        } else {
+                            OutlinedButton(onClick = { visibilityInput = vis }, modifier = Modifier.weight(1f)) {
+                                Text(vis.label, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PulseHistoryMode.entries.forEach { mode ->
+                        if (historyInput == mode) {
+                            Button(onClick = { historyInput = mode }, modifier = Modifier.weight(1f)) {
+                                Text(mode.label, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                            }
+                        } else {
+                            OutlinedButton(onClick = { historyInput = mode }, modifier = Modifier.weight(1f)) {
+                                Text(mode.label, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val cleanTitle = titleInput.trim().ifBlank { group.title }
+                    onSave(cleanTitle, descInput.trim(), joinCodeInput.trim(), visibilityInput, historyInput)
+                }
+            ) {
+                Text("Save")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
+}
+
+@Composable
+internal fun UndoBannerCard(
+    undoRecord: UndoActionRecord,
+    remainingSeconds: Int,
+    onUndoClick: () -> Unit,
+    onDismissClick: () -> Unit
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.inverseSurface,
+        contentColor = MaterialTheme.colorScheme.inverseOnSurface,
+        shape = RoundedCornerShape(14.dp),
+        tonalElevation = 6.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 8.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = undoRecord.label,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "Undo available for ${remainingSeconds}s (up to 5m)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.inverseOnSurface.copy(alpha = 0.8f)
+                )
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            TextButton(onClick = onUndoClick) {
+                Text(
+                    text = "UNDO",
+                    color = Color(0xFF4ADE80),
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            IconButton(onClick = onDismissClick, modifier = Modifier.size(28.dp)) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "Dismiss undo",
+                    tint = MaterialTheme.colorScheme.inverseOnSurface
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun ForwardRoomPickerDialog(
+    rooms: List<Pair<String, String>>,
+    onSelectTargetRoom: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Forward to...") },
+        text = {
+            LazyColumn(modifier = Modifier.height(260.dp)) {
+                items(rooms, key = { it.first }) { (rId, title) ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                onSelectTargetRoom(rId)
+                                onDismiss()
+                            }
+                            .padding(vertical = 10.dp, horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.bodyLarge,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    HorizontalDivider()
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Close") }
+        }
+    )
+}
+
+@Composable
+private fun MessageActionSheetDialog(
+    bubble: LiveChatBubble,
+    isMine: Boolean,
+    isDmRoom: Boolean,
+    onReact: (String) -> Unit,
+    onReply: () -> Unit,
+    onCopy: () -> Unit,
+    onForward: () -> Unit,
+    onPin: () -> Unit,
+    onEdit: () -> Unit,
+    onDelete: (Boolean) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var alsoForPeer by remember(bubble.id) { mutableStateOf(false) }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            color = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(18.dp),
+            tonalElevation = 6.dp,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(16.dp)) {
+                Text(
+                    text = if (bubble.senderName.isNotBlank()) bubble.senderName else "Message Actions",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceEvenly
+                ) {
+                    MAIN_QUICK_REACTIONS.forEach { emoji ->
+                        val active = bubble.reactions[emoji]?.isNotEmpty() == true
+                        Surface(
+                            color = if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                            shape = CircleShape,
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clickable {
+                                    onReact(emoji)
+                                    onDismiss()
+                                }
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(text = emoji, style = MaterialTheme.typography.titleMedium)
+                            }
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(12.dp))
+                HorizontalDivider()
+                Spacer(modifier = Modifier.height(6.dp))
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            onReply()
+                            onDismiss()
+                        }
+                        .padding(vertical = 10.dp, horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.AutoMirrored.Rounded.Reply, contentDescription = null)
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Text("Reply", style = MaterialTheme.typography.bodyLarge)
+                }
+
+                if (bubble.text.isNotBlank()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                onCopy()
+                                onDismiss()
+                            }
+                            .padding(vertical = 10.dp, horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Rounded.ContentCopy, contentDescription = null)
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Text("Copy Text", style = MaterialTheme.typography.bodyLarge)
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            onForward()
+                            onDismiss()
+                        }
+                        .padding(vertical = 10.dp, horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Rounded.Forward, contentDescription = null)
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Text("Forward", style = MaterialTheme.typography.bodyLarge)
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            onPin()
+                            onDismiss()
+                        }
+                        .padding(vertical = 10.dp, horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Rounded.PushPin, contentDescription = null)
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Text(if (bubble.pinned) "Unpin Message" else "Pin Message", style = MaterialTheme.typography.bodyLarge)
+                }
+
+                if (isMine && bubble.text.isNotBlank()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                onEdit()
+                                onDismiss()
+                            }
+                            .padding(vertical = 10.dp, horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Rounded.Edit, contentDescription = null)
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Text("Edit Message", style = MaterialTheme.typography.bodyLarge)
+                    }
+                }
+
+                if (isDmRoom) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { alsoForPeer = !alsoForPeer }
+                            .padding(vertical = 8.dp, horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = if (alsoForPeer) Icons.Rounded.Check else Icons.Rounded.Close,
+                            contentDescription = null,
+                            tint = if (alsoForPeer) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Text("Also delete for the other person", style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            onDelete(alsoForPeer)
+                            onDismiss()
+                        }
+                        .padding(vertical = 10.dp, horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Rounded.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error)
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Text("Delete Message", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.error)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun InternalChatRoomView(
+    roomId: String,
+    roomTitle: String,
+    peerSubtitle: String,
+    peerAvatarBase64: String,
+    currentUserId: String,
+    bubbles: List<LiveChatBubble>,
+    composerText: String,
+    replyingTo: LiveChatBubble?,
+    editingBubble: LiveChatBubble?,
+    isBlocked: Boolean,
+    isBlockedByPeer: Boolean,
+    isMuted: Boolean,
+    isPinned: Boolean,
+    onCancelReplyOrEdit: () -> Unit,
+    onBackClick: () -> Unit,
+    onOpenStudioClick: () -> Unit,
+    onAudioCallClick: () -> Unit,
+    onVideoCallClick: () -> Unit,
+    onToggleBlockUser: () -> Unit,
+    onClearHistory: (Boolean) -> Unit,
+    onDeleteChat: (Boolean) -> Unit,
+    onOpenProfileView: () -> Unit,
+    onToggleMute: () -> Unit,
+    onTogglePinChat: () -> Unit,
+    onPickPhotoClick: () -> Unit,
+    onPhotoClick: (String, String) -> Unit,
+    onComposerTextChanged: (String) -> Unit,
+    onSendMessage: (String) -> Unit,
+    onToggleReaction: (LiveChatBubble, String) -> Unit,
+    onSelectReply: (LiveChatBubble) -> Unit,
+    onCopyText: (String) -> Unit,
+    onSelectForward: (LiveChatBubble) -> Unit,
+    onTogglePin: (LiveChatBubble) -> Unit,
+    onSelectEdit: (LiveChatBubble) -> Unit,
+    onDeleteMessage: (LiveChatBubble, Boolean) -> Unit
+) {
+    var menuExpanded by remember { mutableStateOf(false) }
+    var selectedBubbleForSheet by remember { mutableStateOf<LiveChatBubble?>(null) }
+    var confirmClearHistoryDialog by remember { mutableStateOf(false) }
+    var clearAlsoForPeer by remember { mutableStateOf(false) }
+    var confirmDeleteChatDialog by remember { mutableStateOf(false) }
+    var deleteAlsoForPeer by remember { mutableStateOf(false) }
+
+    val listState = rememberLazyListState()
+    val isDmRoom = roomId.startsWith("dm_")
+    val pinnedBubble = remember(bubbles) { bubbles.lastOrNull { it.pinned } }
+
+    val peerBitmap = remember(peerAvatarBase64) {
+        if (peerAvatarBase64.isBlank()) null
+        else runCatching {
+            val clean = peerAvatarBase64.substringAfter("base64,", peerAvatarBase64)
+            val bytes = Base64.decode(clean, Base64.DEFAULT)
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+        }.getOrNull()
+    }
+
+    LaunchedEffect(bubbles.size) {
+        if (bubbles.isNotEmpty()) {
+            listState.animateScrollToItem((bubbles.size - 1).coerceAtLeast(0))
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+    ) {
+        Surface(
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 2.dp,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 6.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onBackClick) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                }
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primaryContainer)
+                        .clickable { if (isDmRoom) onOpenProfileView() else onOpenStudioClick() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (peerBitmap != null) {
+                        Image(
+                            bitmap = peerBitmap,
+                            contentDescription = roomTitle,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        Text(
+                            text = roomTitle.firstOrNull()?.uppercaseChar()?.toString() ?: "P",
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.width(10.dp))
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable { if (isDmRoom) onOpenProfileView() else onOpenStudioClick() }
+                ) {
+                    Text(
+                        text = roomTitle,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = when {
+                            isBlocked -> "Blocked"
+                            isBlockedByPeer -> "Blocked by $roomTitle"
+                            else -> peerSubtitle
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (isBlocked || isBlockedByPeer) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                IconButton(onClick = onOpenStudioClick) {
+                    Icon(Icons.Rounded.Analytics, contentDescription = "Group Studio", tint = MaterialTheme.colorScheme.primary)
+                }
+                if (isDmRoom) {
+                    IconButton(onClick = onAudioCallClick) {
+                        Icon(Icons.Rounded.Call, contentDescription = "Audio Call")
+                    }
+                    IconButton(onClick = onVideoCallClick) {
+                        Icon(Icons.Rounded.Videocam, contentDescription = "Video Call")
+                    }
+                }
+                Box {
+                    IconButton(onClick = { menuExpanded = true }) {
+                        Icon(Icons.Rounded.MoreVert, contentDescription = "More Options")
+                    }
+                    DropdownMenu(
+                        expanded = menuExpanded,
+                        onDismissRequest = { menuExpanded = false }
+                    ) {
+                        if (isDmRoom) {
+                            DropdownMenuItem(
+                                text = { Text("View Profile") },
+                                onClick = {
+                                    menuExpanded = false
+                                    onOpenProfileView()
+                                }
+                            )
+                        }
+                        DropdownMenuItem(
+                            text = { Text("Group / Circle Studio") },
+                            onClick = {
+                                menuExpanded = false
+                                onOpenStudioClick()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(if (isPinned) "Unpin Chat" else "Pin Chat") },
+                            onClick = {
+                                menuExpanded = false
+                                onTogglePinChat()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(if (isMuted) "Unmute Notifications" else "Mute Notifications") },
+                            onClick = {
+                                menuExpanded = false
+                                onToggleMute()
+                            }
+                        )
+                        if (isDmRoom) {
+                            DropdownMenuItem(
+                                text = { Text(if (isBlocked) "Unblock User" else "Block User") },
+                                onClick = {
+                                    menuExpanded = false
+                                    onToggleBlockUser()
+                                }
+                            )
+                        }
+                        DropdownMenuItem(
+                            text = { Text("Clear History") },
+                            onClick = {
+                                menuExpanded = false
+                                clearAlsoForPeer = false
+                                confirmClearHistoryDialog = true
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Delete Chat", color = MaterialTheme.colorScheme.error) },
+                            onClick = {
+                                menuExpanded = false
+                                deleteAlsoForPeer = false
+                                confirmDeleteChatDialog = true
+                            }
+                        )
+                    }
+                }
+            }
+        }
+
+        if (pinnedBubble != null) {
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.PushPin,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = pinnedBubble.text.ifBlank { "Pinned Photo" },
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+
+        LazyColumn(
+            state = listState,
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+        ) {
+            items(bubbles, key = { it.id }) { bubble ->
+                val mine = bubble.senderId == currentUserId
+                val bubbleBitmap = remember(bubble.imageBase64) {
+                    if (bubble.imageBase64.isBlank()) null
+                    else runCatching {
+                        val clean = bubble.imageBase64.substringAfter("base64,", bubble.imageBase64)
+                        val bytes = Base64.decode(clean, Base64.DEFAULT)
+                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                    }.getOrNull()
+                }
+
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = if (mine) Alignment.End else Alignment.Start
+                ) {
+                    Surface(
+                        color = if (mine) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .widthIn(max = 310.dp)
+                            .clickable { selectedBubbleForSheet = bubble }
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp)) {
+                            if (!mine && bubble.senderName.isNotBlank()) {
+                                Text(
+                                    text = bubble.senderName,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                            }
+                            if (bubble.replyToText.isNotBlank() || bubble.replyToSender.isNotBlank()) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.65f),
+                                    shape = RoundedCornerShape(8.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(bottom = 6.dp)
+                                ) {
+                                    Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
+                                        Text(
+                                            text = bubble.replyToSender.ifBlank { "Reply" },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            text = bubble.replyToText.ifBlank { "[Photo]" },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                            if (bubbleBitmap != null) {
+                                Image(
+                                    bitmap = bubbleBitmap,
+                                    contentDescription = "Attachment",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(180.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable {
+                                            onPhotoClick(bubble.imageBase64, bubble.senderName.ifBlank { roomTitle })
+                                        }
+                                )
+                                if (bubble.text.isNotBlank()) {
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                }
+                            }
+                            if (bubble.text.isNotBlank()) {
+                                Text(
+                                    text = bubble.text,
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (bubble.pinned) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.PushPin,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                }
+                                if (bubble.edited) {
+                                    Text(
+                                        text = "edited",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                if (bubble.timeLabel.isNotBlank()) {
+                                    Text(
+                                        text = bubble.timeLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                if (mine) {
+                                    val readByOthers = bubble.seenBy.any { it.isNotBlank() && it != currentUserId }
+                                    Icon(
+                                        imageVector = if (readByOthers) Icons.Rounded.DoneAll else Icons.Rounded.Check,
+                                        contentDescription = null,
+                                        tint = if (readByOthers) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
+                            }
+                            if (bubble.reactions.isNotEmpty()) {
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    bubble.reactions.forEach { (emoji, users) ->
+                                        if (users.isNotEmpty()) {
+                                            Surface(
+                                                color = MaterialTheme.colorScheme.surface,
+                                                shape = RoundedCornerShape(10.dp),
+                                                modifier = Modifier.clickable { onToggleReaction(bubble, emoji) }
+                                            ) {
+                                                Text(
+                                                    text = "$emoji ${users.size}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (replyingTo != null || editingBubble != null) {
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (editingBubble != null) "Editing message" else "Replying to ${replyingTo?.senderName.orEmpty().ifBlank { "message" }}",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = (editingBubble?.text ?: replyingTo?.text).orEmpty().ifBlank { "[Photo]" },
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    IconButton(onClick = onCancelReplyOrEdit, modifier = Modifier.size(28.dp)) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Cancel")
+                    }
+                }
+            }
+        }
+
+        if (isBlocked || isBlockedByPeer) {
+            Surface(
+                color = MaterialTheme.colorScheme.errorContainer,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Text(
+                    text = if (isBlocked) "You blocked this user. Unblock to send messages." else "You cannot send messages in this conversation.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                    modifier = Modifier.padding(12.dp)
+                )
+            }
+        } else {
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                tonalElevation = 2.dp,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(onClick = onPickPhotoClick) {
+                        Icon(Icons.Rounded.PhotoCamera, contentDescription = "Attach Photo")
+                    }
+                    OutlinedTextField(
+                        value = composerText,
+                        onValueChange = onComposerTextChanged,
+                        placeholder = { Text("Message...", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        maxLines = 4,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    IconButton(
+                        onClick = { onSendMessage(composerText) },
+                        enabled = composerText.isNotBlank()
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.Send,
+                            contentDescription = "Send",
+                            tint = if (composerText.isNotBlank()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    selectedBubbleForSheet?.let { bubble ->
+        MessageActionSheetDialog(
+            bubble = bubble,
+            isMine = bubble.senderId == currentUserId,
+            isDmRoom = isDmRoom,
+            onReact = { emoji -> onToggleReaction(bubble, emoji) },
+            onReply = { onSelectReply(bubble) },
+            onCopy = { onCopyText(bubble.text) },
+            onForward = { onSelectForward(bubble) },
+            onPin = { onTogglePin(bubble) },
+            onEdit = { onSelectEdit(bubble) },
+            onDelete = { alsoPeer -> onDeleteMessage(bubble, alsoPeer) },
+            onDismiss = { selectedBubbleForSheet = null }
+        )
+    }
+
+    if (confirmClearHistoryDialog) {
+        AlertDialog(
+            onDismissRequest = { confirmClearHistoryDialog = false },
+            title = { Text("Clear chat history?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Remove all messages in $roomTitle?")
+                    if (isDmRoom) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { clearAlsoForPeer = !clearAlsoForPeer },
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = if (clearAlsoForPeer) Icons.Rounded.Check else Icons.Rounded.Close,
+                                contentDescription = null
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Also clear for $roomTitle")
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val peerFlag = clearAlsoForPeer
+                        confirmClearHistoryDialog = false
+                        onClearHistory(peerFlag)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) {
+                    Text("Clear")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmClearHistoryDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (confirmDeleteChatDialog) {
+        AlertDialog(
+            onDismissRequest = { confirmDeleteChatDialog = false },
+            title = { Text("Delete chat?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Remove $roomTitle from your chat list?")
+                    if (isDmRoom) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { deleteAlsoForPeer = !deleteAlsoForPeer },
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = if (deleteAlsoForPeer) Icons.Rounded.Check else Icons.Rounded.Close,
+                                contentDescription = null
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Also delete for $roomTitle")
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val peerFlag = deleteAlsoForPeer
+                        confirmDeleteChatDialog = false
+                        onDeleteChat(peerFlag)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDeleteChatDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+}
+
+@Composable
+internal fun PulseFrontChatList(
+    roomIds: List<String>,
+    roomMetaMap: Map<String, RoomSummaryMeta>,
+    roomReceiptMap: Map<String, RoomReceiptInfo>,
+    currentUserId: String,
+    blockedUsers: Set<String>,
+    pinnedRooms: Set<String>,
+    mutedRooms: Set<String>,
+    searchQuery: String,
+    onOpenRoom: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val q = searchQuery.trim().lowercase()
+    val visibleRoomIds = remember(roomIds.toList(), roomMetaMap, currentUserId, blockedUsers, pinnedRooms, q) {
+        roomIds.distinct().filter { rId ->
+            val meta = roomMetaMap[rId] ?: RoomSummaryMeta()
+            val title = meta.roomTitle.ifBlank { rId }
+            if (isRoomBlockedForUser(rId, title, currentUserId, blockedUsers)) {
+                false
+            } else if (q.isBlank()) {
+                true
+            } else {
+                title.lowercase().contains(q) || meta.lastText.lowercase().contains(q)
+            }
+        }.sortedWith(
+            compareByDescending<String> { pinnedRooms.contains(it) }
+                .thenByDescending { roomMetaMap[it]?.lastActivityMillis ?: 0L }
+                .thenBy { roomMetaMap[it]?.roomTitle.orEmpty().ifBlank { it }.lowercase() }
+        )
+    }
+
+    LazyColumn(
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = modifier.fillMaxWidth()
+    ) {
+        items(visibleRoomIds, key = { it }) { rId ->
+            val meta = roomMetaMap[rId] ?: RoomSummaryMeta()
+            val receipt = roomReceiptMap[rId] ?: RoomReceiptInfo()
+            val title = meta.roomTitle.ifBlank { rId }
+            val isPinned = pinnedRooms.contains(rId)
+            val isMuted = mutedRooms.contains(rId)
+
+            val avatarBitmap = remember(meta.peerAvatarBase64) {
+                if (meta.peerAvatarBase64.isBlank()) null
+                else runCatching {
+                    val clean = meta.peerAvatarBase64.substringAfter("base64,", meta.peerAvatarBase64)
+                    val bytes = Base64.decode(clean, Base64.DEFAULT)
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                }.getOrNull()
+            }
+
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                tonalElevation = 1.dp,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onOpenRoom(rId) }
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(46.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primaryContainer),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (avatarBitmap != null) {
+                            Image(
+                                bitmap = avatarBitmap,
+                                contentDescription = title,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            Text(
+                                text = title.firstOrNull()?.uppercaseChar()?.toString() ?: "P",
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = title,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            if (isPinned) {
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Icon(
+                                    imageVector = Icons.Rounded.PushPin,
+                                    contentDescription = "Pinned",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = meta.lastText.ifBlank { "No messages yet" },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Column(horizontalAlignment = Alignment.End) {
+                        if (meta.lastTime.isNotBlank()) {
+                            Text(
+                                text = meta.lastTime,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (receipt.unreadCount > 0 && !isMuted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(4.dp))
+                        if (receipt.unreadCount > 0) {
+                            Surface(
+                                color = if (isMuted) MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.primary,
+                                shape = CircleShape
+                            ) {
+                                Text(
+                                    text = receipt.unreadCount.toString(),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (isMuted) MaterialTheme.colorScheme.onSurfaceVariant else Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                )
+                            }
+                        } else if (receipt.lastSenderId == currentUserId && currentUserId.isNotBlank()) {
+                            val seenByPeer = receipt.lastSeenBy.any { it.isNotBlank() && it != currentUserId }
+                            Icon(
+                                imageVector = if (seenByPeer) Icons.Rounded.DoneAll else Icons.Rounded.Check,
+                                contentDescription = null,
+                                tint = if (seenByPeer) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }
