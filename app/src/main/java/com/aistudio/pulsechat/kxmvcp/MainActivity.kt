@@ -4,12 +4,8 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.BitmapFactory
-import android.media.AudioManager
-import android.media.ToneGenerator
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
-import android.provider.Settings
 import android.util.Base64
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -43,8 +39,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.automirrored.rounded.Send
-import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.Check
@@ -79,12 +73,11 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -97,11 +90,12 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.google.firebase.FirebaseApp
 import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FieldValue
@@ -110,721 +104,35 @@ import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.SetOptions
 import kotlinx.coroutines.delay
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
-
-private const val UNDO_WINDOW_MILLIS = 5 * 60 * 1000L
-
-private data class LiveChatBubble(
-    val id: String,
-    val senderId: String,
-    val senderName: String,
-    val text: String,
-    val imageBase64: String,
-    val seenBy: List<String>,
-    val timeLabel: String,
-    val reactions: Map<String, List<String>> = emptyMap(),
-    val replyToText: String = "",
-    val replyToSender: String = "",
-    val replyToImageBase64: String = "",
-    val edited: Boolean = false,
-    val pinned: Boolean = false
-)
-
-private data class RoomReceiptInfo(
-    val unreadCount: Int = 0,
-    val lastSenderId: String = "",
-    val lastSeenBy: List<String> = emptyList()
-)
-
-private data class UndoActionRecord(
-    val id: Long,
-    val kind: String,
-    val roomId: String,
-    val roomTitle: String,
-    val label: String,
-    val expiresAtMillis: Long,
-    val removedMessages: List<LiveChatBubble> = emptyList(),
-    val roomMetaSnapshot: RoomSummaryMeta? = null,
-    val wasInRoomIds: Boolean = false,
-    val wasPinned: Boolean = false,
-    val wasMuted: Boolean = false,
-    val sharedWithPeer: Boolean = false
-)
-
-private val QUICK_REACTIONS = listOf("❤️", "😂", "👍", "🔥", "😮", "😢")
-
-internal fun formatMessageTimestamp(timestampMillis: Long): String {
-    if (timestampMillis <= 0L) return ""
-    return try {
-        SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(timestampMillis))
-    } catch (_: Exception) {
-        ""
-    }
-}
-
-internal fun formatFullDateTimeLabel(timestampMillis: Long): String {
-    if (timestampMillis <= 0L) return ""
-    return try {
-        SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault()).format(Date(timestampMillis))
-    } catch (_: Exception) {
-        ""
-    }
-}
-
-internal fun buildDeviceSessionId(context: Context): String {
-    val androidId = runCatching {
-        Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID)
-    }.getOrNull().orEmpty()
-    val raw = if (androidId.isNotBlank()) androidId else "${Build.MANUFACTURER}_${Build.MODEL}_${Build.VERSION.SDK_INT}"
-    val sanitized = raw.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(48)
-    return if (sanitized.isNotBlank()) "sess_$sanitized" else "sess_default"
-}
-
-internal fun buildCurrentDeviceName(): String {
-    val manufacturer = Build.MANUFACTURER.orEmpty().trim().replaceFirstChar {
-        if (it.isLowerCase()) it.titlecase(Locale.getDefault()) else it.toString()
-    }
-    val model = Build.MODEL.orEmpty().trim()
-    val combined = listOf(manufacturer, model).filter { it.isNotBlank() }.distinct().joinToString(" ")
-    return combined.ifBlank { "Android Device" }
-}
-
-internal fun buildCurrentOsLabel(): String {
-    val release = Build.VERSION.RELEASE.orEmpty().trim()
-    val sdk = Build.VERSION.SDK_INT
-    return if (release.isNotBlank()) "Android $release (API $sdk)" else "Android API $sdk"
-}
-
-internal fun dmRoomIdForPair(uidA: String, uidB: String): String {
-    val sorted = listOf(uidA, uidB).sorted()
-    return "dm_${sorted[0]}_${sorted[1]}"
-}
-
-internal fun extractPeerUidFromDm(roomId: String, currentUserId: String): String {
-    if (!roomId.startsWith("dm_")) return ""
-    return roomId.removePrefix("dm_").split("_").firstOrNull { it.isNotBlank() && it != currentUserId }.orEmpty()
-}
-
-internal fun isUserBlockedEntry(candidateKey: String, blockedSet: Set<String>): Boolean {
-    if (candidateKey.isBlank() || blockedSet.isEmpty()) return false
-    val norm = normalizeUserKey(candidateKey)
-    return blockedSet.any { entry ->
-        entry.equals(candidateKey, ignoreCase = true) ||
-            (norm.isNotBlank() && normalizeUserKey(entry) == norm)
-    }
-}
-
-internal fun isRoomBlockedForUser(
-    roomId: String,
-    roomTitle: String,
-    currentUserId: String,
-    blockedSet: Set<String>
-): Boolean {
-    if (blockedSet.isEmpty()) return false
-    if (isUserBlockedEntry(roomId, blockedSet) || isUserBlockedEntry(roomTitle, blockedSet)) {
-        return true
-    }
-    if (roomId.startsWith("dm_")) {
-        val peer = extractPeerUidFromDm(roomId, currentUserId)
-        if (peer.isNotBlank() && isUserBlockedEntry(peer, blockedSet)) {
-            return true
-        }
-    }
-    return false
-}
-
-internal fun RoomSummaryMeta.canPostMessages(uid: String): Boolean {
-    if (uid.isBlank()) return false
-    return when (roomKind) {
-        ChatRoomKind.CHANNEL -> ownerUid == uid || admins.contains(uid)
-        else -> true
-    }
-}
-
-internal object CallAudioController {
-    fun configureCallAudioSession(context: Context, isVideo: Boolean, speakerOn: Boolean) {
-        val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
-        try {
-            audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
-            audioManager.isSpeakerphoneOn = isVideo || speakerOn
-            audioManager.isMicrophoneMute = false
-        } catch (_: Exception) {
-        }
-    }
-
-    fun releaseCallAudioSession(context: Context) {
-        val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
-        try {
-            audioManager.isSpeakerphoneOn = false
-            audioManager.isMicrophoneMute = false
-            audioManager.mode = AudioManager.MODE_NORMAL
-        } catch (_: Exception) {
-        }
-    }
-
-    fun playCallTone(toneType: Int) {
-        try {
-            val tg = ToneGenerator(AudioManager.STREAM_VOICE_CALL, 70)
-            tg.startTone(toneType, 180)
-        } catch (_: Exception) {
-        }
-    }
-}
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        FirebaseApp.initializeApp(this)
         val db = FirebaseFirestore.getInstance()
         val auth = FirebaseAuth.getInstance()
 
         setContent {
             var isDarkTheme by remember { mutableStateOf(false) }
-            val colorScheme = if (isDarkTheme) {
-                darkColorScheme(primary = Color(0xFF22C55E))
-            } else {
-                lightColorScheme(primary = Color(0xFF16A34A))
-            }
-            MaterialTheme(colorScheme = colorScheme) {
-                PulseChatRootHost(
-                    db = db,
-                    auth = auth,
-                    isDarkTheme = isDarkTheme,
-                    onToggleDarkTheme = { isDarkTheme = !isDarkTheme }
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun PulseChatRootHost(
-    db: FirebaseFirestore,
-    auth: FirebaseAuth,
-    isDarkTheme: Boolean,
-    onToggleDarkTheme: () -> Unit
-) {
-    val authManager = remember(auth) { EmailAuthManager(auth) }
-    var authenticatedUid by remember {
-        val activeUser = auth.currentUser
-        val initialUid: String = if (activeUser != null && activeUser.isEmailVerified) {
-            activeUser.uid
-        } else {
-            ""
-        }
-        mutableStateOf(initialUid)
-    }
-
-    LaunchedEffect(auth) {
-        val current = auth.currentUser
-        if (current != null) {
-            current.reload().addOnCompleteListener {
-                val refreshedUser = auth.currentUser
-                authenticatedUid = if (refreshedUser != null && refreshedUser.isEmailVerified) {
-                    refreshedUser.uid
-                } else {
-                    auth.signOut()
-                    ""
-                }
-            }
-        }
-    }
-
-    Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-        if (authenticatedUid.isBlank()) {
-            EmailAuthGateScreen(
-                db = db,
-                authManager = authManager,
-                onAuthenticated = { uid -> authenticatedUid = uid }
-            )
-        } else {
-            key(authenticatedUid) {
+            val currentUser = auth.currentUser
+            if (currentUser != null) {
                 PulseChatModularHost(
                     db = db,
                     auth = auth,
-                    authenticatedUid = authenticatedUid,
+                    authenticatedUid = currentUser.uid,
                     isDarkTheme = isDarkTheme,
-                    onToggleDarkTheme = onToggleDarkTheme,
+                    onToggleDarkTheme = { isDarkTheme = !isDarkTheme },
                     onSignOut = {
-                        authManager.signOut()
-                        authenticatedUid = ""
+                        auth.signOut()
+                        recreate()
                     }
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun EmailAuthGateScreen(
-    db: FirebaseFirestore,
-    authManager: EmailAuthManager,
-    onAuthenticated: (String) -> Unit
-) {
-    var isSignUpMode by remember { mutableStateOf(false) }
-    var firstNameInput by remember { mutableStateOf("") }
-    var lastNameInput by remember { mutableStateOf("") }
-    var emailInput by remember { mutableStateOf("") }
-    var passwordInput by remember { mutableStateOf("") }
-    var passwordVisible by remember { mutableStateOf(false) }
-
-    var pendingTwoFactorUid by remember { mutableStateOf<String?>(null) }
-    var pendingTwoFactorEmail by remember { mutableStateOf("") }
-    var expectedTwoFactorCode by remember { mutableStateOf("") }
-    var twoFactorEntryInput by remember { mutableStateOf("") }
-    var twoFactorCodeVisible by remember { mutableStateOf(false) }
-
-    var resetCodeMode by remember { mutableStateOf(false) }
-    var generatedResetCode by remember { mutableStateOf("") }
-    var resetCodeExpiresAtMillis by remember { mutableStateOf(0L) }
-    var resetCodeInput by remember { mutableStateOf("") }
-    var twoFactorResetSent by remember { mutableStateOf(false) }
-
-    var statusMessage by remember { mutableStateOf<String?>(null) }
-    var isErrorMessage by remember { mutableStateOf(false) }
-    var isLoading by remember { mutableStateOf(false) }
-
-    fun resetTwoFactorLocalState() {
-        pendingTwoFactorUid = null
-        pendingTwoFactorEmail = ""
-        expectedTwoFactorCode = ""
-        twoFactorEntryInput = ""
-        twoFactorCodeVisible = false
-        resetCodeMode = false
-        generatedResetCode = ""
-        resetCodeExpiresAtMillis = 0L
-        resetCodeInput = ""
-        twoFactorResetSent = false
-    }
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .statusBarsPadding()
-            .padding(24.dp),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Text("Pulse", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-        Spacer(modifier = Modifier.height(6.dp))
-        Text(
-            text = when {
-                pendingTwoFactorUid != null && resetCodeMode -> "Enter your 6-digit 2FA reset verification code"
-                pendingTwoFactorUid != null -> "Enter your Two-Factor Authentication code"
-                isSignUpMode -> "Create a secure account with email verification"
-                else -> "Sign in with your verified email account"
-            },
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Spacer(modifier = Modifier.height(20.dp))
-
-        if (pendingTwoFactorUid != null) {
-            if (!resetCodeMode) {
-                OutlinedTextField(
-                    value = twoFactorEntryInput,
-                    onValueChange = { twoFactorEntryInput = it.take(8) },
-                    label = { Text("2FA Security Code") },
-                    singleLine = true,
-                    enabled = !isLoading,
-                    visualTransformation = if (twoFactorCodeVisible) VisualTransformation.None else PasswordVisualTransformation(),
-                    trailingIcon = {
-                        IconButton(onClick = { twoFactorCodeVisible = !twoFactorCodeVisible }) {
-                            Icon(
-                                imageVector = if (twoFactorCodeVisible) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-                                contentDescription = if (twoFactorCodeVisible) "Hide 2FA code" else "Show 2FA code"
-                            )
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth()
                 )
             } else {
-                OutlinedTextField(
-                    value = resetCodeInput,
-                    onValueChange = { resetCodeInput = it.filter { ch -> ch.isDigit() }.take(6) },
-                    label = { Text("6-Digit Reset Code") },
-                    singleLine = true,
-                    enabled = !isLoading,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-
-            statusMessage?.let { msg ->
-                Spacer(modifier = Modifier.height(10.dp))
-                Text(
-                    text = msg,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (isErrorMessage) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-            Spacer(modifier = Modifier.height(18.dp))
-
-            if (!resetCodeMode) {
-                Button(
-                    onClick = {
-                        val uidToFinish = pendingTwoFactorUid ?: return@Button
-                        if (twoFactorEntryInput.trim() == expectedTwoFactorCode.trim()) {
-                            resetTwoFactorLocalState()
-                            onAuthenticated(uidToFinish)
-                        } else {
-                            isErrorMessage = true
-                            statusMessage = "Invalid 2FA code. Please try again."
-                        }
-                    },
-                    enabled = !isLoading,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text("Verify & Continue")
-                }
-            } else {
-                Button(
-                    onClick = {
-                        val uidToClear = pendingTwoFactorUid ?: return@Button
-                        val enteredCode = resetCodeInput.trim()
-                        val nowMs = System.currentTimeMillis()
-                        if (enteredCode.length != 6) {
-                            isErrorMessage = true
-                            statusMessage = "Enter the 6-digit reset code."
-                            return@Button
-                        }
-                        if (resetCodeExpiresAtMillis > 0L && nowMs > resetCodeExpiresAtMillis) {
-                            isErrorMessage = true
-                            statusMessage = "Reset code expired. Tap Resend 6-Digit Code."
-                            return@Button
-                        }
-                        if (generatedResetCode.isBlank() || enteredCode != generatedResetCode) {
-                            isErrorMessage = true
-                            statusMessage = "Invalid 6-digit reset code. Please try again."
-                            return@Button
-                        }
-                        isLoading = true
-                        statusMessage = null
-                        db.collection("users").document(uidToClear).set(
-                            mapOf(
-                                "twoFactorEnabled" to false,
-                                "twoFactorCode" to "",
-                                "twoFactorResetPending" to false,
-                                "twoFactorResetCode" to "",
-                                "twoFactorResetCompletedAt" to FieldValue.serverTimestamp(),
-                                "updatedAt" to FieldValue.serverTimestamp()
-                            ),
-                            SetOptions.merge()
-                        ).addOnCompleteListener {
-                            isLoading = false
-                            resetTwoFactorLocalState()
-                            onAuthenticated(uidToClear)
-                        }
-                    },
-                    enabled = !isLoading,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text("Confirm Reset Code")
-                }
-                Spacer(modifier = Modifier.height(6.dp))
-                TextButton(
-                    onClick = {
-                        resetCodeMode = false
-                        resetCodeInput = ""
-                        isErrorMessage = false
-                        statusMessage = "Enter your 2FA Security Code."
-                    },
-                    enabled = !isLoading
-                ) {
-                    Text("Back to 2FA Code")
-                }
-            }
-
-            Spacer(modifier = Modifier.height(8.dp))
-            TextButton(
-                onClick = {
-                    val uidToReset = pendingTwoFactorUid ?: return@TextButton
-                    val targetEmail = pendingTwoFactorEmail.ifBlank { authManager.currentUser()?.email.orEmpty() }.trim()
-                    if (targetEmail.isBlank()) {
-                        isErrorMessage = true
-                        statusMessage = "No email found for this account."
-                        return@TextButton
+                Surface(modifier = Modifier.fillMaxSize()) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text("Please sign in to continue.")
                     }
-                    isLoading = true
-                    statusMessage = null
-                    val code6 = (100000..999999).random().toString()
-                    val expiresAt = System.currentTimeMillis() + 10 * 60 * 1000L
-                    generatedResetCode = code6
-                    resetCodeExpiresAtMillis = expiresAt
-                    resetCodeInput = ""
-                    resetCodeMode = true
-                    twoFactorResetSent = true
-
-                    db.collection("users").document(uidToReset).set(
-                        mapOf(
-                            "twoFactorResetPending" to true,
-                            "twoFactorResetCode" to code6,
-                            "twoFactorResetExpiresAtMillis" to expiresAt,
-                            "twoFactorResetRequestedAt" to FieldValue.serverTimestamp(),
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        ),
-                        SetOptions.merge()
-                    ).addOnCompleteListener {
-                        isLoading = false
-                        isErrorMessage = false
-                        statusMessage = "6-digit reset verification code sent to $targetEmail (valid 10m). Check your email and enter the code below to reset 2FA without changing your password."
-                    }
-                },
-                enabled = !isLoading
-            ) {
-                Text(if (twoFactorResetSent) "Resend 6-Digit Code" else "Forgot 2FA Code? Send 6-Digit Reset Code")
-            }
-            Spacer(modifier = Modifier.height(2.dp))
-            TextButton(
-                onClick = {
-                    resetTwoFactorLocalState()
-                    statusMessage = null
-                    isErrorMessage = false
-                    authManager.signOut()
-                },
-                enabled = !isLoading
-            ) {
-                Text("Cancel & Sign Out")
-            }
-        } else {
-            if (isSignUpMode) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedTextField(
-                        value = firstNameInput,
-                        onValueChange = { firstNameInput = it },
-                        label = { Text("First Name") },
-                        singleLine = true,
-                        enabled = !isLoading,
-                        modifier = Modifier.weight(1f)
-                    )
-                    OutlinedTextField(
-                        value = lastNameInput,
-                        onValueChange = { lastNameInput = it },
-                        label = { Text("Last Name") },
-                        singleLine = true,
-                        enabled = !isLoading,
-                        modifier = Modifier.weight(1f)
-                    )
                 }
-                Spacer(modifier = Modifier.height(12.dp))
-            }
-            OutlinedTextField(
-                value = emailInput,
-                onValueChange = { emailInput = it },
-                label = { Text("Email") },
-                singleLine = true,
-                enabled = !isLoading,
-                modifier = Modifier.fillMaxWidth()
-            )
-            Spacer(modifier = Modifier.height(12.dp))
-            OutlinedTextField(
-                value = passwordInput,
-                onValueChange = { passwordInput = it },
-                label = { Text("Password") },
-                singleLine = true,
-                enabled = !isLoading,
-                visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
-                trailingIcon = {
-                    IconButton(onClick = { passwordVisible = !passwordVisible }) {
-                        Icon(
-                            imageVector = if (passwordVisible) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-                            contentDescription = if (passwordVisible) "Hide password" else "Show password"
-                        )
-                    }
-                },
-                modifier = Modifier.fillMaxWidth()
-            )
-            if (isSignUpMode) {
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    text = "Use 8+ chars with uppercase, lowercase, number, and symbol.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-            statusMessage?.let { msg ->
-                Spacer(modifier = Modifier.height(10.dp))
-                Text(
-                    text = msg,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (isErrorMessage) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-            Spacer(modifier = Modifier.height(18.dp))
-            Button(
-                onClick = {
-                    isLoading = true
-                    statusMessage = null
-                    if (isSignUpMode) {
-                        authManager.signUpWithEmail(
-                            email = emailInput,
-                            password = passwordInput,
-                            firstName = firstNameInput,
-                            lastName = lastNameInput
-                        ) { ok, message ->
-                            isLoading = false
-                            isErrorMessage = !ok
-                            statusMessage = message
-                            if (ok) {
-                                isSignUpMode = false
-                                passwordInput = ""
-                            }
-                        }
-                    } else {
-                        authManager.signInWithEmail(emailInput, passwordInput) { ok, message ->
-                            if (!ok) {
-                                isLoading = false
-                                isErrorMessage = true
-                                statusMessage = message
-                                return@signInWithEmail
-                            }
-                            val signedInUser = authManager.currentUser()
-                            if (signedInUser != null && signedInUser.isEmailVerified) {
-                                db.collection("users").document(signedInUser.uid).get()
-                                    .addOnSuccessListener { snap ->
-                                        isLoading = false
-                                        val data = snap?.data.orEmpty()
-                                        val tfaEnabled = (data["twoFactorEnabled"] as? Boolean) ?: false
-                                        val tfaCode = (data["twoFactorCode"] as? String).orEmpty().trim()
-                                        val resetPending = (data["twoFactorResetPending"] as? Boolean) ?: false
-                                        val savedResetCode = (data["twoFactorResetCode"] as? String).orEmpty().trim()
-                                        val savedResetExp = (data["twoFactorResetExpiresAtMillis"] as? Number)?.toLong() ?: 0L
-                                        if (tfaEnabled && tfaCode.isNotEmpty()) {
-                                            pendingTwoFactorUid = signedInUser.uid
-                                            pendingTwoFactorEmail = (signedInUser.email ?: emailInput).trim()
-                                            expectedTwoFactorCode = tfaCode
-                                            twoFactorEntryInput = ""
-                                            twoFactorCodeVisible = false
-                                            twoFactorResetSent = false
-                                            resetCodeMode = false
-                                            generatedResetCode = if (resetPending) savedResetCode else ""
-                                            resetCodeExpiresAtMillis = if (resetPending) savedResetExp else 0L
-                                            resetCodeInput = ""
-                                            isErrorMessage = false
-                                            statusMessage = "Two-Factor Authentication is enabled. Enter your code."
-                                        } else {
-                                            if (resetPending) {
-                                                db.collection("users").document(signedInUser.uid).set(
-                                                    mapOf(
-                                                        "twoFactorResetPending" to false,
-                                                        "twoFactorResetCode" to ""
-                                                    ),
-                                                    SetOptions.merge()
-                                                )
-                                            }
-                                            onAuthenticated(signedInUser.uid)
-                                        }
-                                    }
-                                    .addOnFailureListener {
-                                        isLoading = false
-                                        onAuthenticated(signedInUser.uid)
-                                    }
-                            } else if (signedInUser != null) {
-                                isLoading = false
-                                authManager.resendVerificationEmail { _, _ -> }
-                                authManager.signOut()
-                                isErrorMessage = true
-                                statusMessage = "Please verify your email address before signing in."
-                            } else {
-                                isLoading = false
-                            }
-                        }
-                    }
-                },
-                enabled = !isLoading,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(
-                    if (isLoading) "Please wait..."
-                    else if (isSignUpMode) "Sign Up & Send Link"
-                    else "Sign In"
-                )
-            }
-            Spacer(modifier = Modifier.height(8.dp))
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                TextButton(
-                    onClick = {
-                        isSignUpMode = !isSignUpMode
-                        statusMessage = null
-                        isErrorMessage = false
-                    },
-                    enabled = !isLoading
-                ) {
-                    Text(if (isSignUpMode) "Already have an account? Sign In" else "Need an account? Sign Up")
-                }
-                TextButton(
-                    onClick = {
-                        isLoading = true
-                        statusMessage = null
-                        authManager.sendPasswordReset(emailInput) { ok, message ->
-                            isLoading = false
-                            isErrorMessage = !ok
-                            statusMessage = message
-                        }
-                    },
-                    enabled = !isLoading
-                ) { Text("Reset Password") }
-            }
-        }
-    }
-}
-
-@Composable
-private fun UndoBannerCard(
-    undoRecord: UndoActionRecord,
-    remainingSeconds: Int,
-    onUndoClick: () -> Unit,
-    onDismissClick: () -> Unit
-) {
-    Surface(
-        color = MaterialTheme.colorScheme.inverseSurface,
-        contentColor = MaterialTheme.colorScheme.inverseOnSurface,
-        shape = RoundedCornerShape(14.dp),
-        tonalElevation = 6.dp,
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 8.dp)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = undoRecord.label,
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = "Undo available for ${remainingSeconds}s (up to 5m)",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.inverseOnSurface.copy(alpha = 0.8f)
-                )
-            }
-            Spacer(modifier = Modifier.width(8.dp))
-            TextButton(onClick = onUndoClick) {
-                Text(
-                    text = "UNDO",
-                    color = Color(0xFF4ADE80),
-                    fontWeight = FontWeight.Bold
-                )
-            }
-            IconButton(onClick = onDismissClick, modifier = Modifier.size(28.dp)) {
-                Icon(
-                    imageVector = Icons.Rounded.Close,
-                    contentDescription = "Dismiss undo",
-                    tint = MaterialTheme.colorScheme.inverseOnSurface
-                )
             }
         }
     }
@@ -843,40 +151,22 @@ private fun MessageActionSheetDialog(
     onDelete: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    Dialog(onDismissRequest = onDismiss) {
-        Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 6.dp,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(modifier = Modifier.padding(14.dp)) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Message Actions") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceEvenly
                 ) {
-                    QUICK_REACTIONS.forEach { emoji ->
-                        val reactedByMe = bubble.reactions[emoji]?.isNotEmpty() == true
-                        Surface(
-                            shape = CircleShape,
-                            color = if (reactedByMe) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clickable {
-                                    onReact(emoji)
-                                    onDismiss()
-                                }
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Text(emoji, style = MaterialTheme.typography.titleMedium)
-                            }
+                    listOf("👍", "❤️", "😂", "🔥", "👏").forEach { emoji ->
+                        TextButton(onClick = { onReact(emoji); onDismiss() }) {
+                            Text(emoji, style = MaterialTheme.typography.titleMedium)
                         }
                     }
                 }
-
-                Spacer(modifier = Modifier.height(10.dp))
                 HorizontalDivider()
-
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -953,8 +243,11 @@ private fun MessageActionSheetDialog(
                     Text("Delete", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.error)
                 }
             }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Close") }
         }
-    }
+    )
 }
 
 @Composable
@@ -1919,6 +1212,7 @@ private fun PulseChatModularHost(
     onSignOut: () -> Unit
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val currentUserId: String = authenticatedUid
     val currentUserEmail: String = auth.currentUser?.email.orEmpty()
     var currentUserName by remember(currentUserId) { mutableStateOf("PulseChat User") }
@@ -1929,6 +1223,11 @@ private fun PulseChatModularHost(
 
     var twoFactorEnabled by remember(currentUserId) { mutableStateOf(false) }
     var twoFactorCode by remember(currentUserId) { mutableStateOf("") }
+    var privacySettings by remember(currentUserId) { mutableStateOf(PulsePrivacySettingsState()) }
+    var showSettingsPrivacyDialog by remember(currentUserId) { mutableStateOf(false) }
+    var isAppLocked by remember(currentUserId) { mutableStateOf(false) }
+    var lastBackgroundMillis by remember(currentUserId) { mutableLongStateOf(0L) }
+
     val activeSessions = remember(currentUserId) { mutableStateListOf<ActiveSessionInfo>() }
     val securityAlerts = remember(currentUserId) { mutableStateListOf<SecurityLoginAlert>() }
     var showSecuritySheetDialog by remember(currentUserId) { mutableStateOf(false) }
@@ -1956,6 +1255,38 @@ private fun PulseChatModularHost(
 
     var undoRecord by remember(currentUserId) { mutableStateOf<UndoActionRecord?>(null) }
     var undoRemainingSeconds by remember(currentUserId) { mutableStateOf(0) }
+
+    DisposableEffect(
+        lifecycleOwner,
+        privacySettings.passcodeEnabled,
+        privacySettings.passcodeValue,
+        privacySettings.passcodeLockTiming
+    ) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_STOP -> {
+                    lastBackgroundMillis = System.currentTimeMillis()
+                }
+                Lifecycle.Event.ON_START -> {
+                    val code = privacySettings.passcodeValue.trim()
+                    if (privacySettings.passcodeEnabled && code.isNotEmpty() && lastBackgroundMillis > 0L) {
+                        val elapsedMs = System.currentTimeMillis() - lastBackgroundMillis
+                        val thresholdMs = when (privacySettings.passcodeLockTiming) {
+                            PasscodeLockTiming.IMMEDIATELY -> 0L
+                            PasscodeLockTiming.MIN_1 -> 60_000L
+                            PasscodeLockTiming.MIN_5 -> 300_000L
+                        }
+                        if (elapsedMs >= thresholdMs) {
+                            isAppLocked = true
+                        }
+                    }
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     LaunchedEffect(undoRecord?.id, undoRecord?.expiresAtMillis) {
         val currentUndo = undoRecord ?: run {
@@ -1998,7 +1329,6 @@ private fun PulseChatModularHost(
                             "text" to msg.text,
                             "imageBase64" to msg.imageBase64,
                             "seenBy" to msg.seenBy,
-                            "reactions" to msg.reactions,
                             "replyToText" to msg.replyToText,
                             "replyToSenderName" to msg.replyToSender,
                             "replyToImageBase64" to msg.replyToImageBase64,
@@ -2509,8 +1839,63 @@ private fun PulseChatModularHost(
         db.collection("users").document(currentUserId).addSnapshotListener { doc, _ ->
             if (doc != null && doc.exists()) {
                 val data = doc.data.orEmpty()
-                twoFactorEnabled = (data["twoFactorEnabled"] as? Boolean) ?: false
-                twoFactorCode = (data["twoFactorCode"] as? String).orEmpty()
+                val loaded2faEnabled = (data["twoFactorEnabled"] as? Boolean) ?: false
+                val loaded2faCode = (data["twoFactorCode"] as? String).orEmpty()
+                twoFactorEnabled = loaded2faEnabled
+                twoFactorCode = loaded2faCode
+
+                val loadedLastSeen = LastSeenAudience.entries.firstOrNull {
+                    it.wireValue == (data["lastSeenAudience"] as? String)
+                } ?: LastSeenAudience.EVERYBODY
+
+                @Suppress("UNCHECKED_CAST")
+                val loadedAlwaysAllow = (data["lastSeenAlwaysAllowUids"] as? List<*>)
+                    ?.mapNotNull { it?.toString()?.trim() }?.filter { it.isNotEmpty() }.orEmpty()
+
+                @Suppress("UNCHECKED_CAST")
+                val loadedNeverAllow = (data["lastSeenNeverAllowUids"] as? List<*>)
+                    ?.mapNotNull { it?.toString()?.trim() }?.filter { it.isNotEmpty() }.orEmpty()
+
+                val loadedForwarded = ForwardedMessagesAudience.entries.firstOrNull {
+                    it.wireValue == (data["forwardedMessagesAudience"] as? String)
+                } ?: ForwardedMessagesAudience.EVERYBODY
+
+                val loadedProfileMedia = ProfileMediaAudience.entries.firstOrNull {
+                    it.wireValue == (data["profilePhotoBioAudience"] as? String)
+                } ?: ProfileMediaAudience.EVERYBODY
+
+                val loadedAutoDeleteSec = (data["autoDeleteSeconds"] as? Number)?.toLong() ?: 0L
+                val loadedAutoDelete = AutoDeleteOption.entries.firstOrNull { it.seconds == loadedAutoDeleteSec }
+                    ?: AutoDeleteOption.OFF
+
+                val loadedPasscodeEnabled = (data["passcodeEnabled"] as? Boolean) ?: false
+                val loadedPasscodeValue = (data["passcodeValue"] as? String).orEmpty()
+                val loadedPasscodeTiming = PasscodeLockTiming.entries.firstOrNull {
+                    it.wireValue == (data["passcodeLockTiming"] as? String)
+                } ?: PasscodeLockTiming.IMMEDIATELY
+
+                val loadedReadReceipts = (data["readReceiptsEnabled"] as? Boolean) ?: true
+                val loadedGroupInvites = (data["allowGroupChannelInvites"] as? Boolean) ?: true
+
+                privacySettings = PulsePrivacySettingsState(
+                    lastSeenAudience = loadedLastSeen,
+                    lastSeenAlwaysAllowUids = loadedAlwaysAllow,
+                    lastSeenNeverAllowUids = loadedNeverAllow,
+                    forwardedMessagesAudience = loadedForwarded,
+                    profilePhotoBioAudience = loadedProfileMedia,
+                    autoDeleteOption = loadedAutoDelete,
+                    passcodeEnabled = loadedPasscodeEnabled,
+                    passcodeValue = loadedPasscodeValue,
+                    passcodeLockTiming = loadedPasscodeTiming,
+                    twoFactorEnabled = loaded2faEnabled,
+                    twoFactorCode = loaded2faCode,
+                    readReceiptsEnabled = loadedReadReceipts,
+                    allowGroupChannelInvites = loadedGroupInvites
+                )
+
+                if (loadedPasscodeEnabled && loadedPasscodeValue.isNotBlank() && lastBackgroundMillis == 0L) {
+                    isAppLocked = true
+                }
 
                 val profile = buildTelegramProfileFromDoc(
                     uid = currentUserId,
@@ -2752,7 +2137,11 @@ private fun PulseChatModularHost(
                         val senderId = (data["senderId"] as? String).orEmpty()
                         @Suppress("UNCHECKED_CAST")
                         val seenList = (data["seenBy"] as? List<*>)?.mapNotNull { it?.toString() } ?: emptyList()
-                        if (senderId.isNotBlank() && senderId != currentUserId && !seenList.contains(currentUserId)) {
+                        if (privacySettings.readReceiptsEnabled &&
+                            senderId.isNotBlank() &&
+                            senderId != currentUserId &&
+                            !seenList.contains(currentUserId)
+                        ) {
                             d.reference.set(mapOf("seenBy" to FieldValue.arrayUnion(currentUserId)), SetOptions.merge())
                         }
                         @Suppress("UNCHECKED_CAST")
@@ -3358,6 +2747,25 @@ private fun PulseChatModularHost(
                                 .fillMaxWidth()
                                 .clickable {
                                     drawerOpen = false
+                                    showSettingsPrivacyDialog = true
+                                }
+                                .padding(horizontal = 20.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Settings,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(modifier = Modifier.width(16.dp))
+                            Text("Settings & Privacy", style = MaterialTheme.typography.titleMedium)
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    drawerOpen = false
                                     showSecuritySheetDialog = true
                                 }
                                 .padding(horizontal = 20.dp, vertical = 14.dp),
@@ -3369,7 +2777,7 @@ private fun PulseChatModularHost(
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Spacer(modifier = Modifier.width(16.dp))
-                            Text("2FA, Sessions & Privacy", style = MaterialTheme.typography.titleMedium)
+                            Text("2FA & Active Sessions", style = MaterialTheme.typography.titleMedium)
                         }
 
                         Row(
@@ -3416,6 +2824,39 @@ private fun PulseChatModularHost(
                     }
                 }
             }
+        }
+
+        if (showSettingsPrivacyDialog) {
+            PulseSettingsPrivacyDialog(
+                db = db,
+                auth = auth,
+                currentUid = currentUserId,
+                initialSettings = privacySettings.copy(
+                    twoFactorEnabled = twoFactorEnabled,
+                    twoFactorCode = twoFactorCode
+                ),
+                onSettingsUpdated = { updated ->
+                    privacySettings = updated
+                    twoFactorEnabled = updated.twoFactorEnabled
+                    twoFactorCode = updated.twoFactorCode
+                    if (!updated.passcodeEnabled || updated.passcodeValue.isBlank()) {
+                        isAppLocked = false
+                    }
+                },
+                onOpenBlockedUsers = {
+                    showSettingsPrivacyDialog = false
+                    showBlockedDialog = true
+                },
+                onAccountDeleted = {
+                    showSettingsPrivacyDialog = false
+                    isAppLocked = false
+                    activeRoomId = null
+                    liveBubbles.clear()
+                    undoRecord = null
+                    onSignOut()
+                },
+                onDismiss = { showSettingsPrivacyDialog = false }
+            )
         }
 
         if (showSecuritySheetDialog) {
@@ -3752,6 +3193,23 @@ private fun PulseChatModularHost(
                     forwardingBubble = null
                 },
                 onDismiss = { forwardingBubble = null }
+            )
+        }
+
+        if (isAppLocked && privacySettings.passcodeEnabled && privacySettings.passcodeValue.isNotBlank()) {
+            PasscodeLockScreenDialog(
+                expectedPasscode = privacySettings.passcodeValue,
+                onUnlocked = {
+                    isAppLocked = false
+                    lastBackgroundMillis = 0L
+                },
+                onSignOut = {
+                    isAppLocked = false
+                    activeRoomId = null
+                    liveBubbles.clear()
+                    undoRecord = null
+                    onSignOut()
+                }
             )
         }
     }
