@@ -4321,6 +4321,9 @@ private fun PulseChatModularHost(
                         syncCurrentUserPhotos(reordered)
                     }
                 },
-                onDeletePhotoIndex = { idx ->
-                    if (resolvedIsCurrentUser && idx in currentUserAvatarPhotos.indices) {
-                        syncCurrentUserPhotos(currentUser
+                            onDeletePhotoIndex = { idx ->
+                if (resolvedIsCurrentUser && idx in currentUserAvatarPhotos.indices) {
+                    syncCurrentUserPhotos(currentUserAvatarPhotos.filterIndexed { i, _ -> i != idx })
+                }
+            },
+
