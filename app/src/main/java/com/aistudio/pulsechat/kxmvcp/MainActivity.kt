@@ -82,6 +82,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -102,6 +103,9 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FieldValue
@@ -1919,6 +1923,7 @@ private fun PulseChatModularHost(
     onSignOut: () -> Unit
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val currentUserId: String = authenticatedUid
     val currentUserEmail: String = auth.currentUser?.email.orEmpty()
     var currentUserName by remember(currentUserId) { mutableStateOf("PulseChat User") }
@@ -1929,8 +1934,10 @@ private fun PulseChatModularHost(
 
     var twoFactorEnabled by remember(currentUserId) { mutableStateOf(false) }
     var twoFactorCode by remember(currentUserId) { mutableStateOf("") }
-    var phoneVisibility by remember(currentUserId) { mutableStateOf(PhoneVisibilityMode.EVERYBODY) }
-    var phoneFindability by remember(currentUserId) { mutableStateOf(PhoneFindabilityMode.EVERYBODY) }
+    var privacySettingsState by remember(currentUserId) { mutableStateOf(PulsePrivacySettingsState()) }
+    var passcodeLocked by remember(currentUserId) { mutableStateOf(false) }
+    var backgroundedAtMillis by remember(currentUserId) { mutableStateOf(0L) }
+
     val activeSessions = remember(currentUserId) { mutableStateListOf<ActiveSessionInfo>() }
     val securityAlerts = remember(currentUserId) { mutableStateListOf<SecurityLoginAlert>() }
     var showSecuritySheetDialog by remember(currentUserId) { mutableStateOf(false) }
@@ -1958,6 +1965,35 @@ private fun PulseChatModularHost(
 
     var undoRecord by remember(currentUserId) { mutableStateOf<UndoActionRecord?>(null) }
     var undoRemainingSeconds by remember(currentUserId) { mutableStateOf(0) }
+
+    DisposableEffect(lifecycleOwner, privacySettingsState.passcodeEnabled, privacySettingsState.passcodeValue, privacySettingsState.passcodeLockTiming) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (!privacySettingsState.passcodeEnabled || privacySettingsState.passcodeValue.isBlank()) return@LifecycleEventObserver
+            when (event) {
+                Lifecycle.Event.ON_STOP -> {
+                    backgroundedAtMillis = System.currentTimeMillis()
+                }
+                Lifecycle.Event.ON_START -> {
+                    val elapsed = if (backgroundedAtMillis > 0L) {
+                        System.currentTimeMillis() - backgroundedAtMillis
+                    } else {
+                        0L
+                    }
+                    val shouldLock = when (privacySettingsState.passcodeLockTiming) {
+                        PasscodeLockTiming.IMMEDIATELY -> backgroundedAtMillis > 0L
+                        PasscodeLockTiming.MIN_1 -> elapsed >= 60_000L
+                        PasscodeLockTiming.MIN_5 -> elapsed >= 300_000L
+                    }
+                    if (shouldLock) {
+                        passcodeLocked = true
+                    }
+                }
+                else -> {}
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     LaunchedEffect(undoRecord?.id, undoRecord?.expiresAtMillis) {
         val currentUndo = undoRecord ?: run {
@@ -2467,8 +2503,6 @@ private fun PulseChatModularHost(
                         "pinnedRooms" to emptyList<String>(),
                         "twoFactorEnabled" to false,
                         "twoFactorCode" to "",
-                        "phoneVisibility" to PhoneVisibilityMode.EVERYBODY.name,
-                        "phoneFindability" to PhoneFindabilityMode.EVERYBODY.name,
                         "updatedAt" to FieldValue.serverTimestamp()
                     ),
                     SetOptions.merge()
@@ -2515,12 +2549,55 @@ private fun PulseChatModularHost(
                 val data = doc.data.orEmpty()
                 twoFactorEnabled = (data["twoFactorEnabled"] as? Boolean) ?: false
                 twoFactorCode = (data["twoFactorCode"] as? String).orEmpty()
-                phoneVisibility = runCatching {
-                    PhoneVisibilityMode.valueOf((data["phoneVisibility"] as? String).orEmpty())
-                }.getOrDefault(PhoneVisibilityMode.EVERYBODY)
-                phoneFindability = runCatching {
-                    PhoneFindabilityMode.valueOf((data["phoneFindability"] as? String).orEmpty())
-                }.getOrDefault(PhoneFindabilityMode.EVERYBODY)
+
+                val parsedLastSeen = LastSeenAudience.entries.firstOrNull {
+                    it.wireValue == (data["lastSeenAudience"] as? String).orEmpty()
+                } ?: LastSeenAudience.EVERYBODY
+
+                @Suppress("UNCHECKED_CAST")
+                val alwaysAllowList = (data["lastSeenAlwaysAllowUids"] as? List<*>)
+                    ?.mapNotNull { it?.toString()?.trim() }?.filter { it.isNotEmpty() }.orEmpty()
+
+                @Suppress("UNCHECKED_CAST")
+                val neverAllowList = (data["lastSeenNeverAllowUids"] as? List<*>)
+                    ?.mapNotNull { it?.toString()?.trim() }?.filter { it.isNotEmpty() }.orEmpty()
+
+                val parsedForwarded = ForwardedMessagesAudience.entries.firstOrNull {
+                    it.wireValue == (data["forwardedMessagesAudience"] as? String).orEmpty()
+                } ?: ForwardedMessagesAudience.EVERYBODY
+
+                val parsedProfileMedia = ProfileMediaAudience.entries.firstOrNull {
+                    it.wireValue == (data["profilePhotoBioAudience"] as? String).orEmpty()
+                } ?: ProfileMediaAudience.EVERYBODY
+
+                val autoDeleteSec = (data["autoDeleteSeconds"] as? Number)?.toLong() ?: 0L
+                val parsedAutoDelete = AutoDeleteOption.entries.firstOrNull { it.seconds == autoDeleteSec }
+                    ?: AutoDeleteOption.OFF
+
+                val passEnabled = (data["passcodeEnabled"] as? Boolean) ?: false
+                val passCode = (data["passcodeValue"] as? String).orEmpty()
+                val passTiming = PasscodeLockTiming.entries.firstOrNull {
+                    it.wireValue == (data["passcodeLockTiming"] as? String).orEmpty()
+                } ?: PasscodeLockTiming.IMMEDIATELY
+
+                val readRec = (data["readReceiptsEnabled"] as? Boolean) ?: true
+                val allowInvites = (data["allowGroupChannelInvites"] as? Boolean) ?: true
+
+                privacySettingsState = PulsePrivacySettingsState(
+                    lastSeenAudience = parsedLastSeen,
+                    lastSeenAlwaysAllowUids = alwaysAllowList,
+                    lastSeenNeverAllowUids = neverAllowList,
+                    forwardedMessagesAudience = parsedForwarded,
+                    profilePhotoBioAudience = parsedProfileMedia,
+                    autoDeleteOption = parsedAutoDelete,
+                    passcodeEnabled = passEnabled,
+                    passcodeValue = passCode,
+                    passcodeLockTiming = passTiming,
+                    twoFactorEnabled = twoFactorEnabled,
+                    twoFactorCode = twoFactorCode,
+                    readReceiptsEnabled = readRec,
+                    allowGroupChannelInvites = allowInvites
+                )
 
                 val profile = buildTelegramProfileFromDoc(
                     uid = currentUserId,
@@ -2762,7 +2839,11 @@ private fun PulseChatModularHost(
                         val senderId = (data["senderId"] as? String).orEmpty()
                         @Suppress("UNCHECKED_CAST")
                         val seenList = (data["seenBy"] as? List<*>)?.mapNotNull { it?.toString() } ?: emptyList()
-                        if (senderId.isNotBlank() && senderId != currentUserId && !seenList.contains(currentUserId)) {
+                        if (privacySettingsState.readReceiptsEnabled &&
+                            senderId.isNotBlank() &&
+                            senderId != currentUserId &&
+                            !seenList.contains(currentUserId)
+                        ) {
                             d.reference.set(mapOf("seenBy" to FieldValue.arrayUnion(currentUserId)), SetOptions.merge())
                         }
                         @Suppress("UNCHECKED_CAST")
@@ -3429,61 +3510,54 @@ private fun PulseChatModularHost(
         }
 
         if (showSecuritySheetDialog) {
-            PhoneNumberPrivacySheetDialog(
-                initialVisibility = phoneVisibility,
-                initialFindability = phoneFindability,
-                initialAlwaysAllow = emptyList(),
-                initialTwoFactorEnabled = twoFactorEnabled,
-                initialTwoFactorCode = twoFactorCode,
-                activeSessions = activeSessions.toList(),
-                securityAlerts = securityAlerts.toList(),
-                onSavePrivacy = { vis, find, _ ->
-                    phoneVisibility = vis
-                    phoneFindability = find
-                    if (currentUserId.isNotBlank()) {
-                        db.collection("users").document(currentUserId).set(
-                            mapOf(
-                                "phoneVisibility" to vis.name,
-                                "phoneFindability" to find.name,
-                                "updatedAt" to FieldValue.serverTimestamp()
-                            ),
-                            SetOptions.merge()
-                        )
+            PulseSettingsPrivacyDialog(
+                db = db,
+                auth = auth,
+                currentUid = currentUserId,
+                initialSettings = privacySettingsState.copy(
+                    twoFactorEnabled = twoFactorEnabled,
+                    twoFactorCode = twoFactorCode
+                ),
+                onSettingsUpdated = { updated ->
+                    privacySettingsState = updated
+                    twoFactorEnabled = updated.twoFactorEnabled
+                    twoFactorCode = updated.twoFactorCode
+                    if (!updated.passcodeEnabled) {
+                        passcodeLocked = false
+                        backgroundedAtMillis = 0L
                     }
+                },
+                onOpenBlockedUsers = {
                     showSecuritySheetDialog = false
+                    showBlockedDialog = true
                 },
-                onSaveTwoFactor = { enabled, code ->
-                    twoFactorEnabled = enabled
-                    twoFactorCode = code
-                    if (currentUserId.isNotBlank()) {
-                        db.collection("users").document(currentUserId).set(
-                            mapOf(
-                                "twoFactorEnabled" to enabled,
-                                "twoFactorCode" to code,
-                                "updatedAt" to FieldValue.serverTimestamp()
-                            ),
-                            SetOptions.merge()
-                        )
-                    }
-                },
-                onTerminateSession = { targetSessionId ->
-                    if (targetSessionId.isNotBlank() && targetSessionId != localSessionId && currentUserId.isNotBlank()) {
-                        db.collection("users").document(currentUserId)
-                            .collection("sessions").document(targetSessionId).delete()
-                    }
-                },
-                onClearSecurityAlerts = {
-                    if (currentUserId.isNotBlank()) {
-                        db.collection("users").document(currentUserId)
-                            .collection("securityAlerts").get()
-                            .addOnSuccessListener { snap ->
-                                val batch = db.batch()
-                                snap.documents.forEach { batch.delete(it.reference) }
-                                batch.commit()
-                            }
-                    }
+                onAccountDeleted = {
+                    showSecuritySheetDialog = false
+                    activeRoomId = null
+                    liveBubbles.clear()
+                    undoRecord = null
+                    passcodeLocked = false
+                    onSignOut()
                 },
                 onDismiss = { showSecuritySheetDialog = false }
+            )
+        }
+
+        if (passcodeLocked && privacySettingsState.passcodeEnabled && privacySettingsState.passcodeValue.isNotBlank()) {
+            PasscodeLockScreenDialog(
+                expectedPasscode = privacySettingsState.passcodeValue,
+                onUnlocked = {
+                    passcodeLocked = false
+                    backgroundedAtMillis = 0L
+                },
+                onSignOut = {
+                    passcodeLocked = false
+                    backgroundedAtMillis = 0L
+                    activeRoomId = null
+                    liveBubbles.clear()
+                    undoRecord = null
+                    onSignOut()
+                }
             )
         }
 
