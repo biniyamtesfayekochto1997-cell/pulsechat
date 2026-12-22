@@ -1955,6 +1955,7 @@ private fun PulseChatModularHost(
     val activeSessions = remember(currentUserId) { mutableStateListOf<ActiveSessionInfo>() }
     val securityAlerts = remember(currentUserId) { mutableStateListOf<SecurityLoginAlert>() }
     var showSecuritySheetDialog by remember(currentUserId) { mutableStateOf(false) }
+    var showSignOutConfirmDialog by remember(currentUserId) { mutableStateOf(false) }
 
     val localSessionId = remember(context) { buildDeviceSessionId(context) }
     val localDeviceName = remember { buildCurrentDeviceName() }
@@ -3499,13 +3500,7 @@ private fun PulseChatModularHost(
                         Spacer(modifier = Modifier.weight(1f))
                         HorizontalDivider()
                         TextButton(
-                            onClick = {
-                                drawerOpen = false
-                                activeRoomId = null
-                                liveBubbles.clear()
-                                undoRecord = null
-                                onSignOut()
-                            },
+                            onClick = { showSignOutConfirmDialog = true },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 12.dp, vertical = 6.dp)
@@ -3521,6 +3516,38 @@ private fun PulseChatModularHost(
                     }
                 }
             }
+        }
+
+        if (showSignOutConfirmDialog) {
+            AlertDialog(
+                onDismissRequest = { showSignOutConfirmDialog = false },
+                title = { Text("Sign out of Pulse?") },
+                text = {
+                    val accountSummary = currentUserEmail.ifBlank { currentUserName }
+                    Text("Are you sure you want to sign out of $accountSummary?")
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            showSignOutConfirmDialog = false
+                            drawerOpen = false
+                            activeRoomId = null
+                            liveBubbles.clear()
+                            undoRecord = null
+                            passcodeLocked = false
+                            onSignOut()
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                    ) {
+                        Text("Sign Out")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showSignOutConfirmDialog = false }) {
+                        Text("Cancel")
+                    }
+                }
+            )
         }
 
         if (showSecuritySheetDialog) {
