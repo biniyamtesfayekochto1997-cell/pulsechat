@@ -570,6 +570,18 @@ private fun PulseChatRootHost(
     var activeTwoFactorChallenge by remember { mutableStateOf<TwoFactorLockChallenge?>(null) }
     var authCheckDone by remember { mutableStateOf(false) }
 
+    fun clearAccountPasscodeOnSignOut(userUid: String) {
+        if (userUid.isBlank()) return
+        db.collection("users").document(userUid).set(
+            mapOf(
+                "passcodeEnabled" to false,
+                "passcodeValue" to "",
+                "updatedAt" to FieldValue.serverTimestamp()
+            ),
+            SetOptions.merge()
+        )
+    }
+
     fun evaluateUserTwoFactorAndSession(userUid: String, userEmail: String) {
         db.collection("users").document(userUid).get()
             .addOnSuccessListener { snap ->
@@ -661,6 +673,8 @@ private fun PulseChatRootHost(
                     isDarkTheme = isDarkTheme,
                     onToggleDarkTheme = onToggleDarkTheme,
                     onSignOut = {
+                        val uidToClear = authenticatedUid
+                        clearAccountPasscodeOnSignOut(uidToClear)
                         authManager.signOut()
                         authenticatedUid = ""
                         activeTwoFactorChallenge = null
@@ -737,6 +751,45 @@ private fun EmailAuthGateScreen(
         onClearRestoredChallenge()
     }
 
+    fun triggerTwoFactorResetFlow() {
+        val uidToReset = pendingTwoFactorUid ?: return
+        val targetEmail = pendingTwoFactorEmail.ifBlank { authManager.currentUser()?.email.orEmpty() }.trim()
+        if (targetEmail.isBlank()) {
+            isErrorMessage = true
+            statusMessage = "No email found for this account."
+            return
+        }
+        isLoading = true
+        statusMessage = null
+        val code6 = (100000..999999).random().toString()
+        val expiresAt = System.currentTimeMillis() + 10 * 60 * 1000L
+        generatedResetCode = code6
+        resetCodeExpiresAtMillis = expiresAt
+        resetCodeInput = ""
+        resetCodeMode = true
+        twoFactorResetSent = true
+
+        db.collection("users").document(uidToReset).set(
+            mapOf(
+                "twoFactorResetPending" to true,
+                "twoFactorResetCode" to code6,
+                "twoFactorResetEmail" to targetEmail,
+                "twoFactorResetExpiresAtMillis" to expiresAt,
+                "twoFactorResetRequestedAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            ),
+            SetOptions.merge()
+        ).addOnSuccessListener {
+            isLoading = false
+            isErrorMessage = false
+            statusMessage = "6-digit reset verification code sent to $targetEmail (valid 10m). Check your email and enter the code below to reset 2FA without changing your password."
+        }.addOnFailureListener { err ->
+            isLoading = false
+            isErrorMessage = true
+            statusMessage = err.localizedMessage ?: "Failed to request 6-digit reset code."
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -804,18 +857,27 @@ private fun EmailAuthGateScreen(
                 Button(
                     onClick = {
                         val uidToFinish = pendingTwoFactorUid ?: return@Button
-                        if (twoFactorEntryInput.trim() == expectedTwoFactorCode.trim()) {
-                            resetTwoFactorLocalState()
-                            onAuthenticated(uidToFinish)
-                        } else {
+                        val enteredCode = twoFactorEntryInput.trim()
+                        if (enteredCode.isEmpty() || enteredCode != expectedTwoFactorCode.trim()) {
                             isErrorMessage = true
-                            statusMessage = "Invalid 2FA code. Please try again."
+                            statusMessage = "Invalid 2FA code. Please try again or use Forgot 2FA Code."
+                            return@Button
                         }
+                        resetTwoFactorLocalState()
+                        onAuthenticated(uidToFinish)
                     },
                     enabled = !isLoading,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text("Verify & Continue")
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = { triggerTwoFactorResetFlow() },
+                    enabled = !isLoading,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Forgot 2FA Code? Send 6-Digit Reset Code")
                 }
             } else {
                 Button(
@@ -874,55 +936,24 @@ private fun EmailAuthGateScreen(
                 ) {
                     Text("Back to 2FA Code")
                 }
+                TextButton(
+                    onClick = { triggerTwoFactorResetFlow() },
+                    enabled = !isLoading
+                ) {
+                    Text(if (twoFactorResetSent) "Resend 6-Digit Code" else "Send 6-Digit Reset Code")
+                }
             }
 
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(4.dp))
             TextButton(
                 onClick = {
-                    val uidToReset = pendingTwoFactorUid ?: return@TextButton
-                    val targetEmail = pendingTwoFactorEmail.ifBlank { authManager.currentUser()?.email.orEmpty() }.trim()
-                    if (targetEmail.isBlank()) {
-                        isErrorMessage = true
-                        statusMessage = "No email found for this account."
-                        return@TextButton
+                    val uidToClear = pendingTwoFactorUid.orEmpty()
+                    if (uidToClear.isNotBlank()) {
+                        db.collection("users").document(uidToClear).set(
+                            mapOf("passcodeEnabled" to false, "passcodeValue" to ""),
+                            SetOptions.merge()
+                        )
                     }
-                    isLoading = true
-                    statusMessage = null
-                    val code6 = (100000..999999).random().toString()
-                    val expiresAt = System.currentTimeMillis() + 10 * 60 * 1000L
-                    generatedResetCode = code6
-                    resetCodeExpiresAtMillis = expiresAt
-                    resetCodeInput = ""
-                    resetCodeMode = true
-                    twoFactorResetSent = true
-
-                    db.collection("users").document(uidToReset).set(
-                        mapOf(
-                            "twoFactorResetPending" to true,
-                            "twoFactorResetCode" to code6,
-                            "twoFactorResetEmail" to targetEmail,
-                            "twoFactorResetExpiresAtMillis" to expiresAt,
-                            "twoFactorResetRequestedAt" to FieldValue.serverTimestamp(),
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        ),
-                        SetOptions.merge()
-                    ).addOnSuccessListener {
-                        isLoading = false
-                        isErrorMessage = false
-                        statusMessage = "6-digit reset verification code sent to $targetEmail (valid 10m). Check your email and enter the code below to reset 2FA without changing your password."
-                    }.addOnFailureListener { err ->
-                        isLoading = false
-                        isErrorMessage = true
-                        statusMessage = err.localizedMessage ?: "Failed to request 6-digit reset code."
-                    }
-                },
-                enabled = !isLoading
-            ) {
-                Text(if (twoFactorResetSent) "Resend 6-Digit Code" else "Forgot 2FA Code? Send 6-Digit Reset Code")
-            }
-            Spacer(modifier = Modifier.height(2.dp))
-            TextButton(
-                onClick = {
                     resetTwoFactorLocalState()
                     statusMessage = null
                     isErrorMessage = false
@@ -1066,7 +1097,7 @@ private fun EmailAuthGateScreen(
                                             resetCodeExpiresAtMillis = if (resetPending) savedResetExp else 0L
                                             resetCodeInput = ""
                                             isErrorMessage = false
-                                            statusMessage = "Two-Factor Authentication is enabled. Enter your code."
+                                            statusMessage = "Two-Factor Authentication is enabled. Enter your code or tap Forgot 2FA Code."
                                         } else {
                                             if (resetPending) {
                                                 db.collection("users").document(signedInUser.uid).set(
@@ -2310,7 +2341,6 @@ private fun PulseChatModularHost(
     var twoFactorEnabled by remember(currentUserId) { mutableStateOf(false) }
     var twoFactorCode by remember(currentUserId) { mutableStateOf("") }
     var privacySettingsState by remember(currentUserId) { mutableStateOf(PulsePrivacySettingsState()) }
-    var initialPasscodeEvaluated by remember(currentUserId) { mutableStateOf(false) }
     var passcodeLocked by remember(currentUserId) { mutableStateOf(false) }
     var backgroundedAtMillis by remember(currentUserId) { mutableStateOf(0L) }
 
@@ -2347,20 +2377,6 @@ private fun PulseChatModularHost(
     var undoRecord by remember(currentUserId) { mutableStateOf<UndoActionRecord?>(null) }
     var undoRemainingSeconds by remember(currentUserId) { mutableStateOf(0) }
 
-    LaunchedEffect(
-        initialPasscodeEvaluated,
-        privacySettingsState.passcodeEnabled,
-        privacySettingsState.passcodeValue
-    ) {
-        if (
-            initialPasscodeEvaluated &&
-            privacySettingsState.passcodeEnabled &&
-            privacySettingsState.passcodeValue.isNotBlank()
-        ) {
-            passcodeLocked = true
-        }
-    }
-
     DisposableEffect(
         lifecycleOwner,
         privacySettingsState.passcodeEnabled,
@@ -2368,24 +2384,25 @@ private fun PulseChatModularHost(
         privacySettingsState.passcodeLockTiming
     ) {
         val observer = LifecycleEventObserver { _, event ->
-            if (!privacySettingsState.passcodeEnabled || privacySettingsState.passcodeValue.isBlank()) return@LifecycleEventObserver
+            if (!privacySettingsState.passcodeEnabled || privacySettingsState.passcodeValue.isBlank()) {
+                passcodeLocked = false
+                return@LifecycleEventObserver
+            }
             when (event) {
                 Lifecycle.Event.ON_STOP -> {
                     backgroundedAtMillis = System.currentTimeMillis()
                 }
                 Lifecycle.Event.ON_START -> {
-                    val elapsed = if (backgroundedAtMillis > 0L) {
-                        System.currentTimeMillis() - backgroundedAtMillis
-                    } else {
-                        0L
-                    }
-                    val shouldLock = when (privacySettingsState.passcodeLockTiming) {
-                        PasscodeLockTiming.IMMEDIATELY -> true
-                        PasscodeLockTiming.MIN_1 -> backgroundedAtMillis == 0L || elapsed >= 60_000L
-                        PasscodeLockTiming.MIN_5 -> backgroundedAtMillis == 0L || elapsed >= 300_000L
-                    }
-                    if (shouldLock) {
-                        passcodeLocked = true
+                    if (backgroundedAtMillis > 0L) {
+                        val elapsed = System.currentTimeMillis() - backgroundedAtMillis
+                        val shouldLock = when (privacySettingsState.passcodeLockTiming) {
+                            PasscodeLockTiming.IMMEDIATELY -> true
+                            PasscodeLockTiming.MIN_1 -> elapsed >= 60_000L
+                            PasscodeLockTiming.MIN_5 -> elapsed >= 300_000L
+                        }
+                        if (shouldLock) {
+                            passcodeLocked = true
+                        }
                     }
                 }
                 else -> {}
@@ -2931,6 +2948,8 @@ private fun PulseChatModularHost(
                         "pinnedRooms" to emptyList<String>(),
                         "twoFactorEnabled" to false,
                         "twoFactorCode" to "",
+                        "passcodeEnabled" to false,
+                        "passcodeValue" to "",
                         "updatedAt" to FieldValue.serverTimestamp()
                     ),
                     SetOptions.merge()
@@ -3026,7 +3045,9 @@ private fun PulseChatModularHost(
                     readReceiptsEnabled = readRec,
                     allowGroupChannelInvites = allowInvites
                 )
-                initialPasscodeEvaluated = true
+                if (!passEnabled || passCode.isBlank()) {
+                    passcodeLocked = false
+                }
 
                 val profile = buildTelegramProfileFromDoc(
                     uid = currentUserId,
