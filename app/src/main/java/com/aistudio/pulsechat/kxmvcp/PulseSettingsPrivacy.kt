@@ -2,6 +2,7 @@ package com.aistudio.pulsechat.kxmvcp
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -15,6 +16,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -28,6 +30,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.google.firebase.auth.EmailAuthProvider
 import com.google.firebase.auth.FirebaseAuth
@@ -80,6 +83,29 @@ data class PulsePrivacySettingsState(
     val readReceiptsEnabled: Boolean = true,
     val allowGroupChannelInvites: Boolean = true
 )
+
+private fun formatActionFailure(prefix: String, throwable: Throwable?): String {
+    val detail = throwable?.localizedMessage?.trim().orEmpty()
+    return if (detail.isNotBlank()) "$prefix: $detail" else prefix
+}
+
+@Composable
+private fun ActionFeedbackBanner(message: String?, isError: Boolean) {
+    if (message.isNullOrBlank()) return
+    Surface(
+        color = if (isError) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.primaryContainer,
+        contentColor = if (isError) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onPrimaryContainer,
+        shape = MaterialTheme.shapes.small,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Text(
+            text = message,
+            style = MaterialTheme.typography.bodySmall,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+        )
+    }
+}
 
 @Composable
 fun PulseSettingsPrivacyDialog(
@@ -142,6 +168,18 @@ fun PulseSettingsPrivacyDialog(
     val effectivePasscodeValue = passcodeInput.ifBlank { initialSettings.passcodeValue }
     val effectiveTwoFactorEnabled = initialSettings.twoFactorEnabled && initialSettings.twoFactorCode.isNotBlank()
 
+    fun reportError(reason: String) {
+        isBusy = false
+        isError = true
+        statusText = reason
+    }
+
+    fun reportSuccess(message: String) {
+        isBusy = false
+        isError = false
+        statusText = message
+    }
+
     AlertDialog(
         onDismissRequest = { if (!isBusy) onDismiss() },
         title = { Text("Settings & Privacy") },
@@ -156,14 +194,16 @@ fun PulseSettingsPrivacyDialog(
                     FilterChip(
                         selected = selectedTab == 0,
                         onClick = { selectedTab = 0; statusText = null },
-                        label = { Text("Account") }
+                        label = { Text("Account", maxLines = 1, softWrap = false) }
                     )
                     FilterChip(
                         selected = selectedTab == 1,
                         onClick = { selectedTab = 1; statusText = null },
-                        label = { Text("Privacy & Lock") }
+                        label = { Text("Privacy & Lock", maxLines = 1, softWrap = false) }
                     )
                 }
+
+                ActionFeedbackBanner(message = statusText, isError = isError)
 
                 if (selectedTab == 0) {
                     Text("Change Email", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
@@ -176,7 +216,7 @@ fun PulseSettingsPrivacyDialog(
                     }
                     OutlinedTextField(
                         value = newEmailInput,
-                        onValueChange = { newEmailInput = it },
+                        onValueChange = { newEmailInput = it; if (isError) statusText = null },
                         label = { Text("New Email") },
                         singleLine = true,
                         enabled = !isBusy,
@@ -184,7 +224,7 @@ fun PulseSettingsPrivacyDialog(
                     )
                     OutlinedTextField(
                         value = emailConfirmPassword,
-                        onValueChange = { emailConfirmPassword = it },
+                        onValueChange = { emailConfirmPassword = it; if (isError) statusText = null },
                         label = { Text("Current Password (to verify)") },
                         singleLine = true,
                         enabled = !isBusy,
@@ -199,18 +239,23 @@ fun PulseSettingsPrivacyDialog(
                             val targetEmail = newEmailInput.trim()
                             val curPwd = emailConfirmPassword
                             if (user == null || oldEmail.isBlank()) {
-                                isError = true
-                                statusText = "No signed-in user found."
+                                reportError("Rejected: No active signed-in email session found. Sign in again.")
                                 return@OutlinedButton
                             }
-                            if (targetEmail.isBlank() || !targetEmail.contains("@")) {
-                                isError = true
-                                statusText = "Enter a valid new email address."
+                            if (targetEmail.isBlank()) {
+                                reportError("Rejected: Enter a new email address first.")
+                                return@OutlinedButton
+                            }
+                            if (!targetEmail.contains("@") || !targetEmail.substringAfter("@", "").contains(".")) {
+                                reportError("Rejected: '$targetEmail' is not a valid email address.")
+                                return@OutlinedButton
+                            }
+                            if (targetEmail.equals(oldEmail, ignoreCase = true)) {
+                                reportError("Rejected: New email must be different from your current email ($oldEmail).")
                                 return@OutlinedButton
                             }
                             if (curPwd.isBlank()) {
-                                isError = true
-                                statusText = "Enter your current password to confirm."
+                                reportError("Rejected: Current password is required to authorize an email change.")
                                 return@OutlinedButton
                             }
                             isBusy = true
@@ -220,9 +265,6 @@ fun PulseSettingsPrivacyDialog(
                                 .addOnSuccessListener {
                                     user.verifyBeforeUpdateEmail(targetEmail)
                                         .addOnSuccessListener {
-                                            isBusy = false
-                                            isError = false
-                                            statusText = "Verification link sent to $targetEmail. Confirm it in your inbox; old email record cleared from Firestore."
                                             if (currentUid.isNotBlank()) {
                                                 db.collection("users").document(currentUid).set(
                                                     mapOf(
@@ -236,17 +278,14 @@ fun PulseSettingsPrivacyDialog(
                                             }
                                             newEmailInput = ""
                                             emailConfirmPassword = ""
+                                            reportSuccess("Verification link sent to $targetEmail. Open your new inbox and confirm the link to finish changing your email.")
                                         }
                                         .addOnFailureListener { e ->
-                                            isBusy = false
-                                            isError = true
-                                            statusText = e.localizedMessage ?: "Failed to send email update link."
+                                            reportError(formatActionFailure("Rejected: Could not send verification link to $targetEmail", e))
                                         }
                                 }
                                 .addOnFailureListener { e ->
-                                    isBusy = false
-                                    isError = true
-                                    statusText = e.localizedMessage ?: "Current password verification failed."
+                                    reportError(formatActionFailure("Rejected: Current password verification failed", e))
                                 }
                         }
                     ) {
@@ -258,7 +297,7 @@ fun PulseSettingsPrivacyDialog(
                     Text("Change Password", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                     OutlinedTextField(
                         value = oldPasswordInput,
-                        onValueChange = { oldPasswordInput = it },
+                        onValueChange = { oldPasswordInput = it; if (isError) statusText = null },
                         label = { Text("Current Password") },
                         singleLine = true,
                         enabled = !isBusy,
@@ -267,7 +306,7 @@ fun PulseSettingsPrivacyDialog(
                     )
                     OutlinedTextField(
                         value = newPasswordInput,
-                        onValueChange = { newPasswordInput = it },
+                        onValueChange = { newPasswordInput = it; if (isError) statusText = null },
                         label = { Text("New Password (6+ chars)") },
                         singleLine = true,
                         enabled = !isBusy,
@@ -276,7 +315,7 @@ fun PulseSettingsPrivacyDialog(
                     )
                     OutlinedTextField(
                         value = confirmNewPasswordInput,
-                        onValueChange = { confirmNewPasswordInput = it },
+                        onValueChange = { confirmNewPasswordInput = it; if (isError) statusText = null },
                         label = { Text("Confirm New Password") },
                         singleLine = true,
                         enabled = !isBusy,
@@ -289,18 +328,23 @@ fun PulseSettingsPrivacyDialog(
                             val user = auth.currentUser
                             val emailForAuth = user?.email.orEmpty().trim()
                             if (user == null || emailForAuth.isBlank()) {
-                                isError = true
-                                statusText = "No signed-in user found."
+                                reportError("Rejected: No signed-in user session found.")
                                 return@OutlinedButton
                             }
-                            if (oldPasswordInput.isBlank() || newPasswordInput.length < 6) {
-                                isError = true
-                                statusText = "Enter current password and a new password (6+ chars)."
+                            if (oldPasswordInput.isBlank()) {
+                                reportError("Rejected: Enter your Current Password first.")
+                                return@OutlinedButton
+                            }
+                            if (newPasswordInput.length < 6) {
+                                reportError("Rejected: New Password must be at least 6 characters (currently ${newPasswordInput.length}).")
                                 return@OutlinedButton
                             }
                             if (newPasswordInput != confirmNewPasswordInput) {
-                                isError = true
-                                statusText = "New passwords do not match."
+                                reportError("Rejected: New Password and Confirm New Password do not match.")
+                                return@OutlinedButton
+                            }
+                            if (newPasswordInput == oldPasswordInput) {
+                                reportError("Rejected: New Password must be different from your Current Password.")
                                 return@OutlinedButton
                             }
                             isBusy = true
@@ -310,9 +354,6 @@ fun PulseSettingsPrivacyDialog(
                                 .addOnSuccessListener {
                                     user.updatePassword(newPasswordInput)
                                         .addOnSuccessListener {
-                                            isBusy = false
-                                            isError = false
-                                            statusText = "Password updated successfully."
                                             oldPasswordInput = ""
                                             newPasswordInput = ""
                                             confirmNewPasswordInput = ""
@@ -327,17 +368,14 @@ fun PulseSettingsPrivacyDialog(
                                                         )
                                                     )
                                             }
+                                            reportSuccess("Password updated successfully.")
                                         }
                                         .addOnFailureListener { e ->
-                                            isBusy = false
-                                            isError = true
-                                            statusText = e.localizedMessage ?: "Failed to update password."
+                                            reportError(formatActionFailure("Rejected: Could not update password", e))
                                         }
                                 }
                                 .addOnFailureListener { e ->
-                                    isBusy = false
-                                    isError = true
-                                    statusText = e.localizedMessage ?: "Current password is incorrect."
+                                    reportError(formatActionFailure("Rejected: Current password is incorrect", e))
                                 }
                         }
                     ) {
@@ -399,12 +437,23 @@ fun PulseSettingsPrivacyDialog(
                             visualTransformation = PasswordVisualTransformation(),
                             modifier = Modifier.fillMaxWidth()
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
                             PasscodeLockTiming.entries.forEach { timing ->
                                 FilterChip(
                                     selected = passcodeTiming == timing,
                                     onClick = { passcodeTiming = timing },
-                                    label = { Text(timing.label) }
+                                    label = {
+                                        Text(
+                                            text = timing.label,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    },
+                                    modifier = Modifier.weight(1f)
                                 )
                             }
                         }
@@ -426,7 +475,7 @@ fun PulseSettingsPrivacyDialog(
                             FilterChip(
                                 selected = autoDeleteOption == opt,
                                 onClick = { autoDeleteOption = opt },
-                                label = { Text(opt.label) }
+                                label = { Text(opt.label, maxLines = 1, softWrap = false) }
                             )
                         }
                     }
@@ -435,7 +484,7 @@ fun PulseSettingsPrivacyDialog(
                             FilterChip(
                                 selected = autoDeleteOption == opt,
                                 onClick = { autoDeleteOption = opt },
-                                label = { Text(opt.label) }
+                                label = { Text(opt.label, maxLines = 1, softWrap = false) }
                             )
                         }
                     }
@@ -448,7 +497,7 @@ fun PulseSettingsPrivacyDialog(
                             FilterChip(
                                 selected = lastSeenAudience == aud,
                                 onClick = { lastSeenAudience = aud },
-                                label = { Text(aud.label) }
+                                label = { Text(aud.label, maxLines = 1, softWrap = false) }
                             )
                         }
                     }
@@ -475,7 +524,7 @@ fun PulseSettingsPrivacyDialog(
                             FilterChip(
                                 selected = forwardedAudience == aud,
                                 onClick = { forwardedAudience = aud },
-                                label = { Text(aud.label) }
+                                label = { Text(aud.label, maxLines = 1, softWrap = false) }
                             )
                         }
                     }
@@ -486,7 +535,7 @@ fun PulseSettingsPrivacyDialog(
                             FilterChip(
                                 selected = profileMediaAudience == aud,
                                 onClick = { profileMediaAudience = aud },
-                                label = { Text(aud.label) }
+                                label = { Text(aud.label, maxLines = 1, softWrap = false) }
                             )
                         }
                     }
@@ -524,13 +573,11 @@ fun PulseSettingsPrivacyDialog(
                         onClick = {
                             if (passcodeEnabled) {
                                 if (passcodeInput.length < 4) {
-                                    isError = true
-                                    statusText = "Passcode must be 4 to 6 digits."
+                                    reportError("Rejected: Passcode must be 4 to 6 digits.")
                                     return@Button
                                 }
                                 if (passcodeInput != confirmPasscodeInput) {
-                                    isError = true
-                                    statusText = "Passcode and confirmation do not match."
+                                    reportError("Rejected: Passcode and Confirm Passcode do not match.")
                                     return@Button
                                 }
                             }
@@ -581,21 +628,12 @@ fun PulseSettingsPrivacyDialog(
                                     SetOptions.merge()
                                 )
                             }
-                            isError = false
-                            statusText = "Privacy & lock settings saved."
+                            reportSuccess("Privacy & lock settings saved.")
                         },
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text("Save Privacy Settings")
                     }
-                }
-
-                statusText?.let { msg ->
-                    Text(
-                        text = msg,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
-                    )
                 }
             }
         },
@@ -632,21 +670,19 @@ fun PulseSettingsPrivacyDialog(
                         val user = auth.currentUser
                         val emailStr = user?.email.orEmpty().trim()
                         if (user == null || emailStr.isBlank()) {
-                            isError = true
-                            statusText = "No signed-in user found."
                             showForgotPasscodeDialog = false
+                            reportError("Rejected: No signed-in account found.")
                             return@Button
                         }
                         if (forgotPasscodeAccountPassword.isBlank()) {
-                            isError = true
-                            statusText = "Enter your account password."
+                            showForgotPasscodeDialog = false
+                            reportError("Rejected: Enter your account password to reset the passcode.")
                             return@Button
                         }
                         isBusy = true
                         val cred = EmailAuthProvider.getCredential(emailStr, forgotPasscodeAccountPassword)
                         user.reauthenticate(cred)
                             .addOnSuccessListener {
-                                isBusy = false
                                 passcodeEnabled = false
                                 passcodeInput = ""
                                 confirmPasscodeInput = ""
@@ -661,14 +697,11 @@ fun PulseSettingsPrivacyDialog(
                                         SetOptions.merge()
                                     )
                                 }
-                                isError = false
-                                statusText = "Passcode cleared after account password verification."
+                                reportSuccess("Passcode cleared after account password verification.")
                             }
                             .addOnFailureListener { e ->
-                                isBusy = false
                                 showForgotPasscodeDialog = false
-                                isError = true
-                                statusText = e.localizedMessage ?: "Account password verification failed."
+                                reportError(formatActionFailure("Rejected: Account password verification failed", e))
                             }
                     }
                 ) {
@@ -699,9 +732,10 @@ fun PulseSettingsPrivacyDialog(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    ActionFeedbackBanner(message = statusText, isError = isError)
                     OutlinedTextField(
                         value = deleteAccountEmailConfirm,
-                        onValueChange = { deleteAccountEmailConfirm = it },
+                        onValueChange = { deleteAccountEmailConfirm = it; if (isError) statusText = null },
                         label = { Text("Confirm Account Email") },
                         singleLine = true,
                         enabled = !isBusy,
@@ -709,7 +743,7 @@ fun PulseSettingsPrivacyDialog(
                     )
                     OutlinedTextField(
                         value = deleteAccountPassword,
-                        onValueChange = { deleteAccountPassword = it },
+                        onValueChange = { deleteAccountPassword = it; if (isError) statusText = null },
                         label = { Text("Current Password") },
                         singleLine = true,
                         enabled = !isBusy,
@@ -725,41 +759,37 @@ fun PulseSettingsPrivacyDialog(
                             val typedEmail = deleteAccountEmailConfirm.trim()
                             val pwdStr = deleteAccountPassword
                             if (user == null || accountEmail.isBlank()) {
-                                isError = true
-                                statusText = "No signed-in account found."
+                                reportError("Rejected: No signed-in account found.")
+                                return@OutlinedButton
+                            }
+                            if (typedEmail.isBlank()) {
+                                reportError("Rejected: Enter your account email in 'Confirm Account Email' first.")
                                 return@OutlinedButton
                             }
                             if (!typedEmail.equals(accountEmail, ignoreCase = true)) {
-                                isError = true
-                                statusText = "Entered email does not match your account email."
+                                reportError("Rejected: Entered email '$typedEmail' does not match your account email ($accountEmail).")
                                 return@OutlinedButton
                             }
                             if (pwdStr.isBlank()) {
-                                isError = true
-                                statusText = "Enter your current password first."
+                                reportError("Rejected: Enter your Current Password before sending verification email.")
                                 return@OutlinedButton
                             }
                             isBusy = true
+                            statusText = null
                             val cred = EmailAuthProvider.getCredential(accountEmail, pwdStr)
                             user.reauthenticate(cred)
                                 .addOnSuccessListener {
                                     user.sendEmailVerification()
                                         .addOnSuccessListener {
-                                            isBusy = false
                                             deleteEmailVerificationSent = true
-                                            isError = false
-                                            statusText = "Verification email sent to $accountEmail. Open it, verify, and complete the checks below."
+                                            reportSuccess("Verification email sent to $accountEmail. Open your inbox, tap the verification link, then finish the remaining fields.")
                                         }
                                         .addOnFailureListener { e ->
-                                            isBusy = false
-                                            isError = true
-                                            statusText = e.localizedMessage ?: "Failed to send verification email."
+                                            reportError(formatActionFailure("Rejected: Could not send verification email", e))
                                         }
                                 }
                                 .addOnFailureListener { e ->
-                                    isBusy = false
-                                    isError = true
-                                    statusText = e.localizedMessage ?: "Password verification failed."
+                                    reportError(formatActionFailure("Rejected: Current password verification failed", e))
                                 }
                         }
                     ) {
@@ -777,7 +807,7 @@ fun PulseSettingsPrivacyDialog(
                     if (effectivePasscodeEnabled) {
                         OutlinedTextField(
                             value = deleteAccountPasscodeInput,
-                            onValueChange = { deleteAccountPasscodeInput = it.filter { ch -> ch.isDigit() }.take(6) },
+                            onValueChange = { deleteAccountPasscodeInput = it.filter { ch -> ch.isDigit() }.take(6); if (isError) statusText = null },
                             label = { Text("App Passcode (Required)") },
                             singleLine = true,
                             enabled = !isBusy,
@@ -789,7 +819,7 @@ fun PulseSettingsPrivacyDialog(
                     if (effectiveTwoFactorEnabled) {
                         OutlinedTextField(
                             value = deleteAccountTwoFactorInput,
-                            onValueChange = { deleteAccountTwoFactorInput = it.filter { ch -> ch.isDigit() }.take(8) },
+                            onValueChange = { deleteAccountTwoFactorInput = it.filter { ch -> ch.isDigit() }.take(8); if (isError) statusText = null },
                             label = { Text("2FA Security Code (Required)") },
                             singleLine = true,
                             enabled = !isBusy,
@@ -799,7 +829,7 @@ fun PulseSettingsPrivacyDialog(
 
                     if (!effectivePasscodeEnabled && !effectiveTwoFactorEnabled) {
                         Text(
-                            "Note: Neither Passcode nor 2FA is currently active on this account; enable Passcode or 2FA first for stronger protection, or type DELETE below.",
+                            "Note: Neither Passcode nor 2FA is active on this account. Enable Passcode or 2FA first before permanent deletion.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.error
                         )
@@ -807,7 +837,7 @@ fun PulseSettingsPrivacyDialog(
 
                     OutlinedTextField(
                         value = deleteFinalPhraseInput,
-                        onValueChange = { deleteFinalPhraseInput = it.trim() },
+                        onValueChange = { deleteFinalPhraseInput = it.trim(); if (isError) statusText = null },
                         label = { Text("Type DELETE to confirm") },
                         singleLine = true,
                         enabled = !isBusy,
@@ -826,44 +856,35 @@ fun PulseSettingsPrivacyDialog(
                         val pwdStr = deleteAccountPassword
 
                         if (user == null || emailStr.isBlank()) {
-                            isError = true
-                            statusText = "No signed-in account found."
-                            showDeleteAccountConfirm = false
+                            reportError("Rejected: No signed-in account found.")
                             return@Button
                         }
                         if (!typedEmail.equals(emailStr, ignoreCase = true)) {
-                            isError = true
-                            statusText = "Confirm your exact account email address."
+                            reportError("Rejected: Confirm Account Email does not match $emailStr.")
                             return@Button
                         }
                         if (pwdStr.isBlank()) {
-                            isError = true
-                            statusText = "Enter your current password."
+                            reportError("Rejected: Current Password is required.")
                             return@Button
                         }
                         if (!deleteEmailVerificationSent) {
-                            isError = true
-                            statusText = "Send and confirm the email verification first."
+                            reportError("Rejected: Tap 'Send Verification Email' and verify the link in your inbox first.")
                             return@Button
                         }
                         if (effectivePasscodeEnabled && deleteAccountPasscodeInput.trim() != effectivePasscodeValue.trim()) {
-                            isError = true
-                            statusText = "Invalid App Passcode."
+                            reportError("Rejected: App Passcode does not match.")
                             return@Button
                         }
                         if (effectiveTwoFactorEnabled && deleteAccountTwoFactorInput.trim() != initialSettings.twoFactorCode.trim()) {
-                            isError = true
-                            statusText = "Invalid 2FA Security Code."
+                            reportError("Rejected: 2FA Security Code does not match.")
                             return@Button
                         }
                         if (!effectivePasscodeEnabled && !effectiveTwoFactorEnabled) {
-                            isError = true
-                            statusText = "Passcode or 2FA must be enabled before permanently deleting this account."
+                            reportError("Rejected: Enable Passcode or 2FA before permanently deleting this account.")
                             return@Button
                         }
-                        if (!deleteFinalPhraseInput.equals("DELETE", ignoreCase = false)) {
-                            isError = true
-                            statusText = "Type DELETE in capital letters to confirm."
+                        if (deleteFinalPhraseInput != "DELETE") {
+                            reportError("Rejected: Type DELETE in capital letters to confirm permanent deletion.")
                             return@Button
                         }
 
@@ -874,9 +895,7 @@ fun PulseSettingsPrivacyDialog(
                             .addOnSuccessListener {
                                 user.reload().addOnCompleteListener {
                                     if (!user.isEmailVerified) {
-                                        isBusy = false
-                                        isError = true
-                                        statusText = "Please verify your email in your inbox first, then try again."
+                                        reportError("Rejected: Your email is not verified yet. Open the verification email link in your inbox and try again.")
                                         return@addOnCompleteListener
                                     }
                                     val targetUid = currentUid.ifBlank { user.uid }
@@ -896,10 +915,7 @@ fun PulseSettingsPrivacyDialog(
                                                         onAccountDeleted()
                                                     }
                                                     .addOnFailureListener { e ->
-                                                        isBusy = false
-                                                        showDeleteAccountConfirm = false
-                                                        isError = true
-                                                        statusText = e.localizedMessage ?: "Failed to delete auth account."
+                                                        reportError(formatActionFailure("Rejected: Firestore data removed, but deleting Auth account failed", e))
                                                     }
                                             }
                                         }
@@ -907,9 +923,7 @@ fun PulseSettingsPrivacyDialog(
                                 }
                             }
                             .addOnFailureListener { e ->
-                                isBusy = false
-                                isError = true
-                                statusText = e.localizedMessage ?: "Password verification failed."
+                                reportError(formatActionFailure("Rejected: Current password verification failed", e))
                             }
                     }
                 ) {
