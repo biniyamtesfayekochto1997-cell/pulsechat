@@ -4321,9 +4321,148 @@ private fun PulseChatModularHost(
                         syncCurrentUserPhotos(reordered)
                     }
                 },
-                            onDeletePhotoIndex = { idx ->
-                if (resolvedIsCurrentUser && idx in currentUserAvatarPhotos.indices) {
-                    syncCurrentUserPhotos(currentUserAvatarPhotos.filterIndexed { i, _ -> i != idx })
-                }
-            },
+                onDeletePhotoIndex = { idx ->
+                    if (resolvedIsCurrentUser && idx in currentUserAvatarPhotos.indices) {
+                        syncCurrentUserPhotos(currentUserAvatarPhotos.filterIndexed { i, _ -> i != idx })
+                    }
+                },
+                onOpenStory = { story ->
+                    viewingProfile = null
+                    viewingStory = story
+                    if (story.ownerUid != currentUserId) {
+                        markStoryViewedInFirestore(db, story.id, currentUserId, currentUserName)
+                    }
+                },
+                onDismiss = { viewingProfile = null }
+            )
+        }
+        if (showEditProfileDialog) {
+            EditTelegramProfileDialog(
+                initialProfile = TelegramProfileInfo(
+                    uid = currentUserId,
+                    displayName = currentUserName,
+                    username = currentUserUsername,
+                    phoneNumber = "",
+                    bio = "",
+                    avatarBase64 = currentUserAvatarBase64,
+                    avatarColorHex = currentUserAvatarColor,
+                    isCurrentUser = true
+                ),
+                initialPhotos = currentUserAvatarPhotos,
+                currentUid = currentUserId,
+                onSave = { name, uname, phone, bio, color, avatarB64, photosList ->
+                    val capped = photosList.map { it.trim() }.filter { it.isNotEmpty() }.take(MAX_PROFILE_PHOTOS)
+                    val mainPhoto = capped.firstOrNull().orEmpty().ifBlank { avatarB64.orEmpty() }
+                    currentUserAvatarPhotos = capped
+                    currentUserAvatarBase64 = mainPhoto
+                    saveUserProfileToFirestore(
+                        db = db,
+                        uid = currentUserId,
+                        displayName = name,
+                        username = uname,
+                        phoneNumber = phone,
+                        bio = bio,
+                        avatarColorHex = color,
+                        avatarBase64 = mainPhoto,
+                        previousUsername = currentUserUsername,
+                        onResult = { _, _ -> }
+                    )
+                    if (currentUserId.isNotBlank()) {
+                        db.collection("users").document(currentUserId).set(
+                            mapOf(
+                                "avatarBase64" to mainPhoto,
+                                "avatarPhotos" to capped,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            ),
+                            SetOptions.merge()
+                        )
+                    }
+                    showEditProfileDialog = false
+                },
+                onDismiss = { showEditProfileDialog = false }
+            )
+        }
+        if (showBlockedDialog) {
+            PulseBlockedUsersDialog(
+                blockedEntries = blockedUsers.value.toList(),
+                knownUsers = allUsersList,
+                onUnblockEntries = { entriesToRemove, resolvedUid ->
+                    val updated = blockedUsers.value.toMutableSet().apply {
+                        removeAll(entriesToRemove.toSet())
+                    }
+                    blockedUsers.value = updated
+                    val uidToRestore = resolvedUid.ifBlank {
+                        allUsersList.firstOrNull { u ->
+                            entriesToRemove.any { e ->
+                                u.uid.equals(e, ignoreCase = true) ||
+                                    u.username.equals(e, ignoreCase = true) ||
+                                    u.displayName.equals(e, ignoreCase = true)
+                            }
+                        }?.uid.orEmpty()
+                    }
+                    if (uidToRestore.isNotBlank()) {
+                        setBlockStateForTarget(uidToRestore, "", false)
+                    } else if (currentUserId.isNotBlank()) {
+                        db.collection("users").document(currentUserId)
+                            .set(mapOf("blockedUsers" to updated.toList()), SetOptions.merge())
+                    }
+                },
+                onDismiss = { showBlockedDialog = false }
+            )
+        }
+        infoRoomId?.let { rId ->
+            val meta = roomMetaMap.value[rId] ?: RoomSummaryMeta()
+            RoomGroupInfoDialog(
+                roomId = rId,
+                meta = meta,
+                currentUid = currentUserId,
+                onSaveRoomInfo = { newTitle, newDesc, newRules ->
+                    db.collection("rooms").document(rId).set(
+                        mapOf("title" to newTitle, "description" to newDesc, "rulesText" to newRules, "updatedAt" to FieldValue.serverTimestamp()),
+                        SetOptions.merge()
+                    )
+                },
+                onLeaveOrDeleteRoom = {
+                    roomIds.remove(rId)
+                    if (currentUserId.isNotBlank()) db.collection("users").document(currentUserId).set(mapOf("joinedRooms" to FieldValue.arrayRemove(rId)), SetOptions.merge())
+                    infoRoomId = null
+                    if (activeRoomId == rId) activeRoomId = null
+                },
+                onDismiss = { infoRoomId = null }
+            )
+        }
+        forwardingBubble?.let { msgToForward ->
+            val selectableRooms = roomIds.distinct().map { id ->
+                val title = roomMetaMap.value[id]?.roomTitle.orEmpty().ifBlank { id }
+                id to title
+            }
+            ForwardRoomPickerDialog(
+                rooms = selectableRooms,
+                onSelectTargetRoom = { targetId ->
+                    forwardMessageToRoom(msgToForward, targetId)
+                    forwardingBubble = null
+                },
+                onDismiss = { forwardingBubble = null }
+            )
+        }
 
+        if (passcodeLocked && privacySettingsState.passcodeEnabled && privacySettingsState.passcodeValue.isNotBlank()) {
+            FullScreenPasscodeLockOverlay(
+                expectedPasscode = privacySettingsState.passcodeValue,
+                onUnlocked = {
+                    passcodeLocked = false
+                    backgroundedAtMillis = 0L
+                },
+                onSignOut = {
+                    passcodeLocked = false
+                    backgroundedAtMillis = 0L
+                    activeRoomId = null
+                    studioRoomId = null
+                    liveBubbles.clear()
+                    undoRecord = null
+                    onSignOut()
+                }
+            )
+        }
+    }
+}
