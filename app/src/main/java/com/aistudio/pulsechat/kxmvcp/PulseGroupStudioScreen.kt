@@ -409,7 +409,7 @@ private fun DashboardAnalyticsSection(
                             Column(
                                 modifier = Modifier.weight(1f),
                                 horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Alignment.Bottom
+                                verticalArrangement = Arrangement.Bottom
                             ) {
                                 Text(
                                     text = count.toString(),
