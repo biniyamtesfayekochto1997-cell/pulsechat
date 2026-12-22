@@ -3371,6 +3371,7 @@ private fun PulseChatModularHost(
         callReg.remove()
     }
 
+
     val decodedAvatarBitmap = remember(currentUserAvatarBase64) {
         if (currentUserAvatarBase64.isBlank()) null
         else runCatching {
