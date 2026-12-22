@@ -277,6 +277,15 @@ internal object CallAudioController {
     }
 }
 
+private data class TwoFactorLockChallenge(
+    val uid: String,
+    val email: String,
+    val code: String,
+    val resetPending: Boolean,
+    val resetCode: String,
+    val resetExpiresAtMillis: Long
+)
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -310,14 +319,50 @@ private fun PulseChatRootHost(
     onToggleDarkTheme: () -> Unit
 ) {
     val authManager = remember(auth) { EmailAuthManager(auth) }
-    var authenticatedUid by remember {
-        val activeUser = auth.currentUser
-        val initialUid: String = if (activeUser != null && activeUser.isEmailVerified) {
-            activeUser.uid
-        } else {
-            ""
-        }
-        mutableStateOf(initialUid)
+    var authenticatedUid by remember { mutableStateOf("") }
+    var activeTwoFactorChallenge by remember { mutableStateOf<TwoFactorLockChallenge?>(null) }
+    var authCheckDone by remember { mutableStateOf(false) }
+
+    fun evaluateUserTwoFactorAndSession(userUid: String, userEmail: String) {
+        db.collection("users").document(userUid).get()
+            .addOnSuccessListener { snap ->
+                val data = snap?.data.orEmpty()
+                val tfaEnabled = (data["twoFactorEnabled"] as? Boolean) ?: false
+                val tfaCode = (data["twoFactorCode"] as? String).orEmpty().trim()
+                val resetPending = (data["twoFactorResetPending"] as? Boolean) ?: false
+                val savedResetCode = (data["twoFactorResetCode"] as? String).orEmpty().trim()
+                val savedResetExp = (data["twoFactorResetExpiresAtMillis"] as? Number)?.toLong() ?: 0L
+
+                if (tfaEnabled && tfaCode.isNotEmpty()) {
+                    authenticatedUid = ""
+                    activeTwoFactorChallenge = TwoFactorLockChallenge(
+                        uid = userUid,
+                        email = userEmail,
+                        code = tfaCode,
+                        resetPending = resetPending,
+                        resetCode = savedResetCode,
+                        resetExpiresAtMillis = savedResetExp
+                    )
+                } else {
+                    if (resetPending) {
+                        db.collection("users").document(userUid).set(
+                            mapOf(
+                                "twoFactorResetPending" to false,
+                                "twoFactorResetCode" to ""
+                            ),
+                            SetOptions.merge()
+                        )
+                    }
+                    activeTwoFactorChallenge = null
+                    authenticatedUid = userUid
+                }
+                authCheckDone = true
+            }
+            .addOnFailureListener {
+                authenticatedUid = ""
+                activeTwoFactorChallenge = null
+                authCheckDone = true
+            }
     }
 
     LaunchedEffect(auth) {
@@ -325,22 +370,40 @@ private fun PulseChatRootHost(
         if (current != null) {
             current.reload().addOnCompleteListener {
                 val refreshedUser = auth.currentUser
-                authenticatedUid = if (refreshedUser != null && refreshedUser.isEmailVerified) {
-                    refreshedUser.uid
+                if (refreshedUser != null && refreshedUser.isEmailVerified) {
+                    evaluateUserTwoFactorAndSession(
+                        userUid = refreshedUser.uid,
+                        userEmail = refreshedUser.email.orEmpty().trim()
+                    )
                 } else {
                     auth.signOut()
-                    ""
+                    authenticatedUid = ""
+                    activeTwoFactorChallenge = null
+                    authCheckDone = true
                 }
             }
+        } else {
+            authenticatedUid = ""
+            activeTwoFactorChallenge = null
+            authCheckDone = true
         }
     }
 
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-        if (authenticatedUid.isBlank()) {
+        if (!authCheckDone) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text("Checking account security...", style = MaterialTheme.typography.bodyMedium)
+            }
+        } else if (authenticatedUid.isBlank()) {
             EmailAuthGateScreen(
                 db = db,
                 authManager = authManager,
-                onAuthenticated = { uid -> authenticatedUid = uid }
+                restoredChallenge = activeTwoFactorChallenge,
+                onClearRestoredChallenge = { activeTwoFactorChallenge = null },
+                onAuthenticated = { uid ->
+                    activeTwoFactorChallenge = null
+                    authenticatedUid = uid
+                }
             )
         } else {
             key(authenticatedUid) {
@@ -353,6 +416,7 @@ private fun PulseChatRootHost(
                     onSignOut = {
                         authManager.signOut()
                         authenticatedUid = ""
+                        activeTwoFactorChallenge = null
                     }
                 )
             }
@@ -364,6 +428,8 @@ private fun PulseChatRootHost(
 private fun EmailAuthGateScreen(
     db: FirebaseFirestore,
     authManager: EmailAuthManager,
+    restoredChallenge: TwoFactorLockChallenge? = null,
+    onClearRestoredChallenge: () -> Unit = {},
     onAuthenticated: (String) -> Unit
 ) {
     var isSignUpMode by remember { mutableStateOf(false) }
@@ -389,6 +455,27 @@ private fun EmailAuthGateScreen(
     var isErrorMessage by remember { mutableStateOf(false) }
     var isLoading by remember { mutableStateOf(false) }
 
+    LaunchedEffect(restoredChallenge) {
+        if (restoredChallenge != null) {
+            pendingTwoFactorUid = restoredChallenge.uid
+            pendingTwoFactorEmail = restoredChallenge.email
+            expectedTwoFactorCode = restoredChallenge.code
+            twoFactorEntryInput = ""
+            twoFactorCodeVisible = false
+            resetCodeMode = restoredChallenge.resetPending
+            generatedResetCode = if (restoredChallenge.resetPending) restoredChallenge.resetCode else ""
+            resetCodeExpiresAtMillis = if (restoredChallenge.resetPending) restoredChallenge.resetExpiresAtMillis else 0L
+            resetCodeInput = ""
+            twoFactorResetSent = restoredChallenge.resetPending
+            isErrorMessage = false
+            statusMessage = if (restoredChallenge.resetPending) {
+                "2FA reset is still pending. Enter the 6-digit code sent to ${restoredChallenge.email}."
+            } else {
+                "Two-Factor Authentication is active. Verify before continuing."
+            }
+        }
+    }
+
     fun resetTwoFactorLocalState() {
         pendingTwoFactorUid = null
         pendingTwoFactorEmail = ""
@@ -400,6 +487,7 @@ private fun EmailAuthGateScreen(
         resetCodeExpiresAtMillis = 0L
         resetCodeInput = ""
         twoFactorResetSent = false
+        onClearRestoredChallenge()
     }
 
     Column(
@@ -511,6 +599,7 @@ private fun EmailAuthGateScreen(
                                 "twoFactorCode" to "",
                                 "twoFactorResetPending" to false,
                                 "twoFactorResetCode" to "",
+                                "twoFactorResetEmail" to "",
                                 "twoFactorResetCompletedAt" to FieldValue.serverTimestamp(),
                                 "updatedAt" to FieldValue.serverTimestamp()
                             ),
@@ -564,15 +653,20 @@ private fun EmailAuthGateScreen(
                         mapOf(
                             "twoFactorResetPending" to true,
                             "twoFactorResetCode" to code6,
+                            "twoFactorResetEmail" to targetEmail,
                             "twoFactorResetExpiresAtMillis" to expiresAt,
                             "twoFactorResetRequestedAt" to FieldValue.serverTimestamp(),
                             "updatedAt" to FieldValue.serverTimestamp()
                         ),
                         SetOptions.merge()
-                    ).addOnCompleteListener {
+                    ).addOnSuccessListener {
                         isLoading = false
                         isErrorMessage = false
                         statusMessage = "6-digit reset verification code sent to $targetEmail (valid 10m). Check your email and enter the code below to reset 2FA without changing your password."
+                    }.addOnFailureListener { err ->
+                        isLoading = false
+                        isErrorMessage = true
+                        statusMessage = err.localizedMessage ?: "Failed to request 6-digit reset code."
                     }
                 },
                 enabled = !isLoading
@@ -741,7 +835,9 @@ private fun EmailAuthGateScreen(
                                     }
                                     .addOnFailureListener {
                                         isLoading = false
-                                        onAuthenticated(signedInUser.uid)
+                                        authManager.signOut()
+                                        isErrorMessage = true
+                                        statusMessage = "Could not verify account security status. Please try again."
                                     }
                             } else if (signedInUser != null) {
                                 isLoading = false
