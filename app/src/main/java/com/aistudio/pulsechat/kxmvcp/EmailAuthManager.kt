@@ -7,22 +7,47 @@ import com.google.firebase.auth.UserProfileChangeRequest
 import kotlinx.coroutines.tasks.await
 
 object AuthPasswordValidator {
-    fun validate(password: String): String? {
-        if (password.length < 8) {
+    fun validate(
+        password: String,
+        email: String = "",
+        displayName: String = ""
+    ): String? {
+        val trimmed = password.trim()
+        if (trimmed.length < 8) {
             return "Password must be at least 8 characters long."
         }
-        if (!password.any { it.isUpperCase() }) {
+        if (!trimmed.any { it.isUpperCase() }) {
             return "Password must include at least one uppercase letter (A-Z)."
         }
-        if (!password.any { it.isLowerCase() }) {
+        if (!trimmed.any { it.isLowerCase() }) {
             return "Password must include at least one lowercase letter (a-z)."
         }
-        if (!password.any { it.isDigit() }) {
+        if (!trimmed.any { it.isDigit() }) {
             return "Password must include at least one number (0-9)."
         }
-        if (!password.any { !it.isLetterOrDigit() }) {
+        if (!trimmed.any { !it.isLetterOrDigit() }) {
             return "Password must include at least one special character (e.g., @, #, !, $)."
         }
+
+        val lowerPass = trimmed.lowercase()
+        val blockedPatterns = listOf(
+            "12345678", "123456789", "1234567890", "00000000", "11111111",
+            "password", "password1", "pass@123", "qwerty123", "admin123"
+        )
+        if (blockedPatterns.any { lowerPass.contains(it) }) {
+            return "Avoid common or predictable passwords like 12345678 or password."
+        }
+
+        val emailPrefix = email.substringBefore("@").trim().lowercase()
+        if (emailPrefix.length >= 3 && lowerPass.contains(emailPrefix)) {
+            return "Password must not contain your email name."
+        }
+
+        val nameParts = displayName.lowercase().split(" ", ".", "_", "-").filter { it.length >= 3 }
+        if (nameParts.any { lowerPass.contains(it) }) {
+            return "Password must not contain your name."
+        }
+
         return null
     }
 }
@@ -57,13 +82,16 @@ class EmailAuthManager(
             onResult(false, "Please enter a valid email address.")
             return
         }
-        val passwordError = AuthPasswordValidator.validate(password)
+        val fullDisplayName = "$cleanFirstName$cleanLastName".trim()
+        val passwordError = AuthPasswordValidator.validate(
+            password = password,
+            email = cleanEmail,
+            displayName = fullDisplayName
+        )
         if (passwordError != null) {
             onResult(false, passwordError)
             return
         }
-
-        val fullDisplayName = "$cleanFirstName $cleanLastName".trim()
 
         auth.createUserWithEmailAndPassword(cleanEmail, password)
             .addOnCompleteListener { task ->
