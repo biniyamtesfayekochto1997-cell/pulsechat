@@ -1928,10 +1928,12 @@ private fun PulseChatRootHost(
     val authManager = remember(auth) { EmailAuthManager(auth) }
     var authenticatedUid by remember { mutableStateOf("") }
     var activeTwoFactorChallenge by remember { mutableStateOf<TwoFactorSessionChallenge?>(null) }
+    val verifiedTwoFactorUids = remember { mutableStateListOf<String>() }
     var authCheckDone by remember { mutableStateOf(false) }
 
     fun clearAccountSecurityFlagsOnSignOut(userUid: String) {
         if (userUid.isBlank()) return
+        verifiedTwoFactorUids.remove(userUid)
         db.collection("users").document(userUid).set(
             mapOf(
                 "passcodeEnabled" to false,
@@ -1960,7 +1962,7 @@ private fun PulseChatRootHost(
                 }
                 val tfaEnabled = (data["twoFactorEnabled"] as? Boolean) ?: false
                 val tfaCode = (data["twoFactorCode"] as? String).orEmpty().trim()
-                if (tfaEnabled && tfaCode.isNotEmpty()) {
+                if (tfaEnabled && tfaCode.isNotEmpty() && !verifiedTwoFactorUids.contains(userUid)) {
                     authenticatedUid = ""
                     activeTwoFactorChallenge = TwoFactorSessionChallenge(
                         uid = userUid,
@@ -2016,6 +2018,9 @@ private fun PulseChatRootHost(
                 restoredChallenge = activeTwoFactorChallenge,
                 onClearRestoredChallenge = { activeTwoFactorChallenge = null },
                 onAuthenticated = { uid ->
+                    if (!verifiedTwoFactorUids.contains(uid)) {
+                        verifiedTwoFactorUids.add(uid)
+                    }
                     activeTwoFactorChallenge = null
                     authenticatedUid = uid
                 }
@@ -2061,6 +2066,10 @@ private fun EmailAuthGateScreen(
     var twoFactorEntryInput by remember { mutableStateOf("") }
     var twoFactorCodeVisible by remember { mutableStateOf(false) }
 
+    var isTwoFactorResetMode by remember { mutableStateOf(false) }
+    var twoFactorResetCodeInput by remember { mutableStateOf("") }
+    var generatedResetCode by remember { mutableStateOf("") }
+
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var isErrorMessage by remember { mutableStateOf(false) }
     var isLoading by remember { mutableStateOf(false) }
@@ -2071,6 +2080,9 @@ private fun EmailAuthGateScreen(
             expectedTwoFactorCode = restoredChallenge.code
             twoFactorEntryInput = ""
             twoFactorCodeVisible = false
+            isTwoFactorResetMode = false
+            twoFactorResetCodeInput = ""
+            generatedResetCode = ""
             isErrorMessage = false
             statusMessage = "Enter your Two-Factor Authentication code."
         }
@@ -2081,6 +2093,9 @@ private fun EmailAuthGateScreen(
         expectedTwoFactorCode = ""
         twoFactorEntryInput = ""
         twoFactorCodeVisible = false
+        isTwoFactorResetMode = false
+        twoFactorResetCodeInput = ""
+        generatedResetCode = ""
         onClearRestoredChallenge()
     }
 
@@ -2096,6 +2111,7 @@ private fun EmailAuthGateScreen(
         Spacer(modifier = Modifier.height(6.dp))
         Text(
             text = when {
+                pendingTwoFactorUid != null && isTwoFactorResetMode -> "Reset Two-Factor Authentication & Password"
                 pendingTwoFactorUid != null -> "Enter your Two-Factor Authentication code"
                 isSignUpMode -> "Create a secure account with email verification"
                 else -> "Sign in with your verified email account"
@@ -2106,23 +2122,34 @@ private fun EmailAuthGateScreen(
         Spacer(modifier = Modifier.height(20.dp))
 
         if (pendingTwoFactorUid != null) {
-            OutlinedTextField(
-                value = twoFactorEntryInput,
-                onValueChange = { twoFactorEntryInput = it.take(8) },
-                label = { Text("2FA Security Code") },
-                singleLine = true,
-                enabled = !isLoading,
-                visualTransformation = if (twoFactorCodeVisible) VisualTransformation.None else PasswordVisualTransformation(),
-                trailingIcon = {
-                    IconButton(onClick = { twoFactorCodeVisible = !twoFactorCodeVisible }) {
-                        Icon(
-                            imageVector = if (twoFactorCodeVisible) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-                            contentDescription = if (twoFactorCodeVisible) "Hide 2FA code" else "Show 2FA code"
-                        )
-                    }
-                },
-                modifier = Modifier.fillMaxWidth()
-            )
+            if (isTwoFactorResetMode) {
+                OutlinedTextField(
+                    value = twoFactorResetCodeInput,
+                    onValueChange = { twoFactorResetCodeInput = it.filter { ch -> ch.isDigit() }.take(6) },
+                    label = { Text("6-Digit Reset Code") },
+                    singleLine = true,
+                    enabled = !isLoading,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            } else {
+                OutlinedTextField(
+                    value = twoFactorEntryInput,
+                    onValueChange = { twoFactorEntryInput = it.take(8) },
+                    label = { Text("2FA Security Code") },
+                    singleLine = true,
+                    enabled = !isLoading,
+                    visualTransformation = if (twoFactorCodeVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { twoFactorCodeVisible = !twoFactorCodeVisible }) {
+                            Icon(
+                                imageVector = if (twoFactorCodeVisible) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                contentDescription = if (twoFactorCodeVisible) "Hide 2FA code" else "Show 2FA code"
+                            )
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
 
             statusMessage?.let { msg ->
                 Spacer(modifier = Modifier.height(10.dp))
@@ -2135,22 +2162,111 @@ private fun EmailAuthGateScreen(
             }
             Spacer(modifier = Modifier.height(18.dp))
 
-            Button(
-                onClick = {
-                    val uidToFinish = pendingTwoFactorUid ?: return@Button
-                    val enteredCode = twoFactorEntryInput.trim()
-                    if (enteredCode.isEmpty() || enteredCode != expectedTwoFactorCode.trim()) {
-                        isErrorMessage = true
-                        statusMessage = "Invalid 2FA code. Please try again."
-                        return@Button
-                    }
-                    resetTwoFactorLocalState()
-                    onAuthenticated(uidToFinish)
-                },
-                enabled = !isLoading,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text("Verify & Continue")
+            if (isTwoFactorResetMode) {
+                Button(
+                    onClick = {
+                        val uidToFinish = pendingTwoFactorUid ?: return@Button
+                        val enteredReset = twoFactorResetCodeInput.trim()
+                        if (enteredReset.length != 6 || enteredReset != generatedResetCode.trim()) {
+                            isErrorMessage = true
+                            statusMessage = "Invalid 6-digit reset code. Please check your email."
+                            return@Button
+                        }
+                        isLoading = true
+                        db.collection("users").document(uidToFinish).set(
+                            mapOf(
+                                "twoFactorEnabled" to false,
+                                "twoFactorCode" to "",
+                                "twoFactorResetPending" to false,
+                                "twoFactorResetCode" to "",
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            ),
+                            SetOptions.merge()
+                        ).addOnCompleteListener {
+                            isLoading = false
+                            resetTwoFactorLocalState()
+                            onAuthenticated(uidToFinish)
+                        }
+                    },
+                    enabled = !isLoading,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Confirm Reset & Disable 2FA")
+                }
+
+                Spacer(modifier = Modifier.height(6.dp))
+                TextButton(
+                    onClick = {
+                        val targetEmail = (restoredChallenge?.email ?: emailInput).trim()
+                        isLoading = true
+                        authManager.sendPasswordReset(targetEmail) { ok, message ->
+                            isLoading = false
+                            isErrorMessage = !ok
+                            statusMessage = if (ok) "Password reset link sent to $targetEmail." else message
+                        }
+                    },
+                    enabled = !isLoading
+                ) {
+                    Text("Reset Email Password")
+                }
+
+                TextButton(
+                    onClick = {
+                        isTwoFactorResetMode = false
+                        twoFactorResetCodeInput = ""
+                        statusMessage = "Enter your Two-Factor Authentication code."
+                        isErrorMessage = false
+                    },
+                    enabled = !isLoading
+                ) {
+                    Text("Back to 2FA Code")
+                }
+            } else {
+                Button(
+                    onClick = {
+                        val uidToFinish = pendingTwoFactorUid ?: return@Button
+                        val enteredCode = twoFactorEntryInput.trim()
+                        if (enteredCode.isEmpty() || enteredCode != expectedTwoFactorCode.trim()) {
+                            isErrorMessage = true
+                            statusMessage = "Invalid 2FA code. Please try again."
+                            return@Button
+                        }
+                        resetTwoFactorLocalState()
+                        onAuthenticated(uidToFinish)
+                    },
+                    enabled = !isLoading,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Verify & Continue")
+                }
+
+                Spacer(modifier = Modifier.height(6.dp))
+                TextButton(
+                    onClick = {
+                        val uidForReset = pendingTwoFactorUid ?: return@TextButton
+                        val targetEmail = (restoredChallenge?.email ?: emailInput).trim()
+                        val code6 = (100000..999999).random().toString()
+                        generatedResetCode = code6
+                        twoFactorResetCodeInput = ""
+                        isTwoFactorResetMode = true
+                        isErrorMessage = false
+                        statusMessage = if (targetEmail.isNotBlank()) {
+                            "Reset code ($code6) prepared for $targetEmail. You can also send a password reset link."
+                        } else {
+                            "Reset code ($code6) prepared. You can also send a password reset link."
+                        }
+                        db.collection("users").document(uidForReset).set(
+                            mapOf(
+                                "twoFactorResetPending" to true,
+                                "twoFactorResetCode" to code6
+                            ),
+                            SetOptions.merge()
+                        )
+                    },
+                    enabled = !isLoading
+                ) {
+                    Text("Forgot 2FA Code?")
+                }
             }
 
             Spacer(modifier = Modifier.height(4.dp))
@@ -2301,6 +2417,9 @@ private fun EmailAuthGateScreen(
                                             expectedTwoFactorCode = tfaCode
                                             twoFactorEntryInput = ""
                                             twoFactorCodeVisible = false
+                                            isTwoFactorResetMode = false
+                                            twoFactorResetCodeInput = ""
+                                            generatedResetCode = ""
                                             isErrorMessage = false
                                             statusMessage = "Two-Factor Authentication is enabled. Enter your 2FA code."
                                         } else {
