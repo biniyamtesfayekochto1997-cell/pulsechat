@@ -37,8 +37,10 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Reply
@@ -79,6 +81,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
@@ -169,13 +172,10 @@ private data class RawRoomMessageRecord(
     val createdAtMillis: Long
 )
 
-private data class TwoFactorLockChallenge(
+private data class TwoFactorSessionChallenge(
     val uid: String,
     val email: String,
-    val code: String,
-    val resetPending: Boolean,
-    val resetCode: String,
-    val resetExpiresAtMillis: Long
+    val code: String
 )
 
 internal fun formatMessageTimestamp(timestampMillis: Long): String {
@@ -439,6 +439,348 @@ internal fun FullScreenPasscodeLockOverlay(
                     modifier = Modifier.weight(1f)
                 ) {
                     Text("Unlock", maxLines = 1, softWrap = false)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun PulsePrivacySettingsDialog(
+    db: FirebaseFirestore,
+    auth: FirebaseAuth,
+    currentUid: String,
+    initialSettings: PulsePrivacySettingsState,
+    onSettingsUpdated: (PulsePrivacySettingsState) -> Unit,
+    onOpenBlockedUsers: () -> Unit,
+    onAccountDeleted: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    var passcodeEnabled by remember(currentUid) { mutableStateOf(initialSettings.passcodeEnabled) }
+    var currentPasscodeInput by remember(currentUid) { mutableStateOf("") }
+    var newPasscodeInput by remember(currentUid) { mutableStateOf("") }
+    var confirmPasscodeInput by remember(currentUid) { mutableStateOf("") }
+    var lockTiming by remember(currentUid) { mutableStateOf(initialSettings.passcodeLockTiming) }
+
+    var tfaEnabled by remember(currentUid) { mutableStateOf(initialSettings.twoFactorEnabled) }
+    var currentTfaCodeInput by remember(currentUid) { mutableStateOf("") }
+    var newTfaCodeInput by remember(currentUid) { mutableStateOf("") }
+    var confirmTfaCodeInput by remember(currentUid) { mutableStateOf("") }
+
+    var readReceipts by remember(currentUid) { mutableStateOf(initialSettings.readReceiptsEnabled) }
+    var feedbackText by remember(currentUid) { mutableStateOf<String?>(null) }
+    var isError by remember(currentUid) { mutableStateOf(false) }
+
+    val existingPasscode = initialSettings.passcodeValue.trim()
+    val existingTfaCode = initialSettings.twoFactorCode.trim()
+
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            color = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(18.dp),
+            tonalElevation = 6.dp,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = "2FA, Passcode & Privacy",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Two-Factor Authentication (2FA)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            text = if (tfaEnabled) "Active • Enter current 2FA code to change" else "Disabled • Optional 2FA code",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = tfaEnabled,
+                        onCheckedChange = { checked ->
+                            tfaEnabled = checked
+                            feedbackText = null
+                            isError = false
+                        }
+                    )
+                }
+
+                if (tfaEnabled || existingTfaCode.isNotEmpty()) {
+                    if (existingTfaCode.isNotEmpty()) {
+                        OutlinedTextField(
+                            value = currentTfaCodeInput,
+                            onValueChange = {
+                                currentTfaCodeInput = it.take(8)
+                                feedbackText = null
+                            },
+                            label = { Text("Current 2FA Code (Required to change)") },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    if (tfaEnabled) {
+                        OutlinedTextField(
+                            value = newTfaCodeInput,
+                            onValueChange = {
+                                newTfaCodeInput = it.take(8)
+                                feedbackText = null
+                            },
+                            label = { Text(if (existingTfaCode.isNotEmpty()) "New 2FA Code (4-8 chars)" else "Set 2FA Code (4-8 chars)") },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = confirmTfaCodeInput,
+                            onValueChange = {
+                                confirmTfaCodeInput = it.take(8)
+                                feedbackText = null
+                            },
+                            label = { Text("Confirm 2FA Code") },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+
+                HorizontalDivider()
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Passcode Lock", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            text = if (passcodeEnabled) "Active • Cleared automatically on Sign Out" else "Disabled • Cleared automatically on Sign Out",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = passcodeEnabled,
+                        onCheckedChange = { checked ->
+                            passcodeEnabled = checked
+                            feedbackText = null
+                            isError = false
+                        }
+                    )
+                }
+
+                if (passcodeEnabled) {
+                    Text(
+                        text = "Lock after (minutes / timing):",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        PasscodeLockTiming.entries.forEach { timing ->
+                            val shortLabel = when (timing) {
+                                PasscodeLockTiming.IMMEDIATELY -> "0 min (Now)"
+                                PasscodeLockTiming.MIN_1 -> "1 min"
+                                PasscodeLockTiming.MIN_5 -> "5 min"
+                            }
+                            if (lockTiming == timing) {
+                                Button(
+                                    onClick = { lockTiming = timing },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text(shortLabel, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                                }
+                            } else {
+                                OutlinedButton(
+                                    onClick = { lockTiming = timing },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text(shortLabel, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+                    }
+
+                    if (existingPasscode.isNotEmpty()) {
+                        OutlinedTextField(
+                            value = currentPasscodeInput,
+                            onValueChange = {
+                                currentPasscodeInput = it.take(8)
+                                feedbackText = null
+                            },
+                            label = { Text("Current Passcode (Required to change)") },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
+                    OutlinedTextField(
+                        value = newPasscodeInput,
+                        onValueChange = {
+                            newPasscodeInput = it.take(8)
+                            feedbackText = null
+                        },
+                        label = { Text(if (existingPasscode.isNotEmpty()) "New Passcode (4-8 chars)" else "Set Passcode (4-8 chars)") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    OutlinedTextField(
+                        value = confirmPasscodeInput,
+                        onValueChange = {
+                            confirmPasscodeInput = it.take(8)
+                            feedbackText = null
+                        },
+                        label = { Text("Confirm Passcode") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
+                HorizontalDivider()
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Read Receipts", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        Text("Show seen checkmarks in chats", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Switch(checked = readReceipts, onCheckedChange = { readReceipts = it })
+                }
+
+                OutlinedButton(
+                    onClick = onOpenBlockedUsers,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Manage Blocked Users")
+                }
+
+                feedbackText?.let { msg ->
+                    Text(
+                        text = msg,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    TextButton(onClick = onDismiss) { Text("Cancel") }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Button(
+                        onClick = {
+                            val resolvedTfaCode = if (!tfaEnabled) {
+                                if (existingTfaCode.isNotEmpty() && currentTfaCodeInput.trim() != existingTfaCode) {
+                                    isError = true
+                                    feedbackText = "Enter your current 2FA code first before disabling 2FA."
+                                    return@Button
+                                }
+                                ""
+                            } else if (newTfaCodeInput.isNotBlank() || confirmTfaCodeInput.isNotBlank()) {
+                                if (existingTfaCode.isNotEmpty() && currentTfaCodeInput.trim() != existingTfaCode) {
+                                    isError = true
+                                    feedbackText = "Enter your current 2FA code first before changing it."
+                                    return@Button
+                                }
+                                val candidateTfa = newTfaCodeInput.trim()
+                                if (candidateTfa.length < 4) {
+                                    isError = true
+                                    feedbackText = "2FA code must be at least 4 characters."
+                                    return@Button
+                                }
+                                if (candidateTfa != confirmTfaCodeInput.trim()) {
+                                    isError = true
+                                    feedbackText = "New 2FA code and confirmation do not match."
+                                    return@Button
+                                }
+                                candidateTfa
+                            } else {
+                                if (existingTfaCode.isEmpty()) {
+                                    isError = true
+                                    feedbackText = "Enter and confirm a 2FA code (4-8 chars) to enable 2FA."
+                                    return@Button
+                                }
+                                existingTfaCode
+                            }
+
+                            val resolvedCode = if (!passcodeEnabled) {
+                                ""
+                            } else if (newPasscodeInput.isNotBlank() || confirmPasscodeInput.isNotBlank()) {
+                                if (existingPasscode.isNotEmpty() && currentPasscodeInput.trim() != existingPasscode) {
+                                    isError = true
+                                    feedbackText = "Enter your current passcode first before changing it."
+                                    return@Button
+                                }
+                                val candidate = newPasscodeInput.trim()
+                                if (candidate.length < 4) {
+                                    isError = true
+                                    feedbackText = "Passcode must be at least 4 characters."
+                                    return@Button
+                                }
+                                if (candidate != confirmPasscodeInput.trim()) {
+                                    isError = true
+                                    feedbackText = "New passcode and confirmation do not match."
+                                    return@Button
+                                }
+                                candidate
+                            } else {
+                                if (existingPasscode.isEmpty()) {
+                                    isError = true
+                                    feedbackText = "Enter and confirm a passcode (4-8 chars) to enable Passcode Lock."
+                                    return@Button
+                                }
+                                existingPasscode
+                            }
+
+                            val updated = initialSettings.copy(
+                                passcodeEnabled = passcodeEnabled && resolvedCode.isNotEmpty(),
+                                passcodeValue = if (passcodeEnabled) resolvedCode else "",
+                                passcodeLockTiming = lockTiming,
+                                twoFactorEnabled = tfaEnabled && resolvedTfaCode.isNotEmpty(),
+                                twoFactorCode = if (tfaEnabled) resolvedTfaCode else "",
+                                readReceiptsEnabled = readReceipts
+                            )
+                            if (currentUid.isNotBlank()) {
+                                db.collection("users").document(currentUid).set(
+                                    mapOf(
+                                        "passcodeEnabled" to updated.passcodeEnabled,
+                                        "passcodeValue" to updated.passcodeValue,
+                                        "passcodeLockTiming" to updated.passcodeLockTiming.wireValue,
+                                        "twoFactorEnabled" to updated.twoFactorEnabled,
+                                        "twoFactorCode" to updated.twoFactorCode,
+                                        "twoFactorResetPending" to false,
+                                        "twoFactorResetCode" to "",
+                                        "readReceiptsEnabled" to updated.readReceiptsEnabled,
+                                        "updatedAt" to FieldValue.serverTimestamp()
+                                    ),
+                                    SetOptions.merge()
+                                )
+                            }
+                            onSettingsUpdated(updated)
+                            onDismiss()
+                        }
+                    ) {
+                        Text("Save")
+                    }
                 }
             }
         }
@@ -1585,59 +1927,55 @@ private fun PulseChatRootHost(
 ) {
     val authManager = remember(auth) { EmailAuthManager(auth) }
     var authenticatedUid by remember { mutableStateOf("") }
-    var activeTwoFactorChallenge by remember { mutableStateOf<TwoFactorLockChallenge?>(null) }
+    var activeTwoFactorChallenge by remember { mutableStateOf<TwoFactorSessionChallenge?>(null) }
     var authCheckDone by remember { mutableStateOf(false) }
 
-    fun clearAccountPasscodeOnSignOut(userUid: String) {
+    fun clearAccountSecurityFlagsOnSignOut(userUid: String) {
         if (userUid.isBlank()) return
         db.collection("users").document(userUid).set(
             mapOf(
                 "passcodeEnabled" to false,
                 "passcodeValue" to "",
+                "twoFactorResetPending" to false,
+                "twoFactorResetCode" to "",
                 "updatedAt" to FieldValue.serverTimestamp()
             ),
             SetOptions.merge()
         )
     }
 
-    fun evaluateUserTwoFactorAndSession(userUid: String, userEmail: String) {
+    fun evaluateUserSession(userUid: String, userEmail: String) {
         db.collection("users").document(userUid).get()
             .addOnSuccessListener { snap ->
                 val data = snap?.data.orEmpty()
+                val resetPending = (data["twoFactorResetPending"] as? Boolean) ?: false
+                if (resetPending) {
+                    db.collection("users").document(userUid).set(
+                        mapOf(
+                            "twoFactorResetPending" to false,
+                            "twoFactorResetCode" to ""
+                        ),
+                        SetOptions.merge()
+                    )
+                }
                 val tfaEnabled = (data["twoFactorEnabled"] as? Boolean) ?: false
                 val tfaCode = (data["twoFactorCode"] as? String).orEmpty().trim()
-                val resetPending = (data["twoFactorResetPending"] as? Boolean) ?: false
-                val savedResetCode = (data["twoFactorResetCode"] as? String).orEmpty().trim()
-                val savedResetExp = (data["twoFactorResetExpiresAtMillis"] as? Number)?.toLong() ?: 0L
-
                 if (tfaEnabled && tfaCode.isNotEmpty()) {
                     authenticatedUid = ""
-                    activeTwoFactorChallenge = TwoFactorLockChallenge(
+                    activeTwoFactorChallenge = TwoFactorSessionChallenge(
                         uid = userUid,
                         email = userEmail,
-                        code = tfaCode,
-                        resetPending = resetPending,
-                        resetCode = savedResetCode,
-                        resetExpiresAtMillis = savedResetExp
+                        code = tfaCode
                     )
                 } else {
-                    if (resetPending) {
-                        db.collection("users").document(userUid).set(
-                            mapOf(
-                                "twoFactorResetPending" to false,
-                                "twoFactorResetCode" to ""
-                            ),
-                            SetOptions.merge()
-                        )
-                    }
                     activeTwoFactorChallenge = null
                     authenticatedUid = userUid
                 }
                 authCheckDone = true
             }
             .addOnFailureListener {
-                authenticatedUid = ""
                 activeTwoFactorChallenge = null
+                authenticatedUid = userUid
                 authCheckDone = true
             }
     }
@@ -1648,7 +1986,7 @@ private fun PulseChatRootHost(
             current.reload().addOnCompleteListener {
                 val refreshedUser = auth.currentUser
                 if (refreshedUser != null && refreshedUser.isEmailVerified) {
-                    evaluateUserTwoFactorAndSession(
+                    evaluateUserSession(
                         userUid = refreshedUser.uid,
                         userEmail = refreshedUser.email.orEmpty().trim()
                     )
@@ -1692,7 +2030,7 @@ private fun PulseChatRootHost(
                     onToggleDarkTheme = onToggleDarkTheme,
                     onSignOut = {
                         val uidToClear = authenticatedUid
-                        clearAccountPasscodeOnSignOut(uidToClear)
+                        clearAccountSecurityFlagsOnSignOut(uidToClear)
                         authManager.signOut()
                         authenticatedUid = ""
                         activeTwoFactorChallenge = null
@@ -1707,7 +2045,7 @@ private fun PulseChatRootHost(
 private fun EmailAuthGateScreen(
     db: FirebaseFirestore,
     authManager: EmailAuthManager,
-    restoredChallenge: TwoFactorLockChallenge? = null,
+    restoredChallenge: TwoFactorSessionChallenge? = null,
     onClearRestoredChallenge: () -> Unit = {},
     onAuthenticated: (String) -> Unit
 ) {
@@ -1719,16 +2057,9 @@ private fun EmailAuthGateScreen(
     var passwordVisible by remember { mutableStateOf(false) }
 
     var pendingTwoFactorUid by remember { mutableStateOf<String?>(null) }
-    var pendingTwoFactorEmail by remember { mutableStateOf("") }
     var expectedTwoFactorCode by remember { mutableStateOf("") }
     var twoFactorEntryInput by remember { mutableStateOf("") }
     var twoFactorCodeVisible by remember { mutableStateOf(false) }
-
-    var resetCodeMode by remember { mutableStateOf(false) }
-    var generatedResetCode by remember { mutableStateOf("") }
-    var resetCodeExpiresAtMillis by remember { mutableStateOf(0L) }
-    var resetCodeInput by remember { mutableStateOf("") }
-    var twoFactorResetSent by remember { mutableStateOf(false) }
 
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var isErrorMessage by remember { mutableStateOf(false) }
@@ -1737,75 +2068,20 @@ private fun EmailAuthGateScreen(
     LaunchedEffect(restoredChallenge) {
         if (restoredChallenge != null) {
             pendingTwoFactorUid = restoredChallenge.uid
-            pendingTwoFactorEmail = restoredChallenge.email
             expectedTwoFactorCode = restoredChallenge.code
             twoFactorEntryInput = ""
             twoFactorCodeVisible = false
-            resetCodeMode = restoredChallenge.resetPending
-            generatedResetCode = if (restoredChallenge.resetPending) restoredChallenge.resetCode else ""
-            resetCodeExpiresAtMillis = if (restoredChallenge.resetPending) restoredChallenge.resetExpiresAtMillis else 0L
-            resetCodeInput = ""
-            twoFactorResetSent = restoredChallenge.resetPending
             isErrorMessage = false
-            statusMessage = if (restoredChallenge.resetPending) {
-                "2FA reset is still pending. Enter the 6-digit code sent to ${restoredChallenge.email}."
-            } else {
-                "Two-Factor Authentication is active. Verify before continuing."
-            }
+            statusMessage = "Enter your Two-Factor Authentication code."
         }
     }
 
     fun resetTwoFactorLocalState() {
         pendingTwoFactorUid = null
-        pendingTwoFactorEmail = ""
         expectedTwoFactorCode = ""
         twoFactorEntryInput = ""
         twoFactorCodeVisible = false
-        resetCodeMode = false
-        generatedResetCode = ""
-        resetCodeExpiresAtMillis = 0L
-        resetCodeInput = ""
-        twoFactorResetSent = false
         onClearRestoredChallenge()
-    }
-
-    fun triggerTwoFactorResetFlow() {
-        val uidToReset = pendingTwoFactorUid ?: return
-        val targetEmail = pendingTwoFactorEmail.ifBlank { authManager.currentUser()?.email.orEmpty() }.trim()
-        if (targetEmail.isBlank()) {
-            isErrorMessage = true
-            statusMessage = "No email found for this account."
-            return
-        }
-        isLoading = true
-        statusMessage = null
-        val code6 = (100000..999999).random().toString()
-        val expiresAt = System.currentTimeMillis() + 10 * 60 * 1000L
-        generatedResetCode = code6
-        resetCodeExpiresAtMillis = expiresAt
-        resetCodeInput = ""
-        resetCodeMode = true
-        twoFactorResetSent = true
-
-        db.collection("users").document(uidToReset).set(
-            mapOf(
-                "twoFactorResetPending" to true,
-                "twoFactorResetCode" to code6,
-                "twoFactorResetEmail" to targetEmail,
-                "twoFactorResetExpiresAtMillis" to expiresAt,
-                "twoFactorResetRequestedAt" to FieldValue.serverTimestamp(),
-                "updatedAt" to FieldValue.serverTimestamp()
-            ),
-            SetOptions.merge()
-        ).addOnSuccessListener {
-            isLoading = false
-            isErrorMessage = false
-            statusMessage = "6-digit reset verification code sent to $targetEmail (valid 10m). Check your email and enter the code below to reset 2FA without changing your password."
-        }.addOnFailureListener { err ->
-            isLoading = false
-            isErrorMessage = true
-            statusMessage = err.localizedMessage ?: "Failed to request 6-digit reset code."
-        }
     }
 
     Column(
@@ -1820,7 +2096,6 @@ private fun EmailAuthGateScreen(
         Spacer(modifier = Modifier.height(6.dp))
         Text(
             text = when {
-                pendingTwoFactorUid != null && resetCodeMode -> "Enter your 6-digit 2FA reset verification code"
                 pendingTwoFactorUid != null -> "Enter your Two-Factor Authentication code"
                 isSignUpMode -> "Create a secure account with email verification"
                 else -> "Sign in with your verified email account"
@@ -1831,34 +2106,23 @@ private fun EmailAuthGateScreen(
         Spacer(modifier = Modifier.height(20.dp))
 
         if (pendingTwoFactorUid != null) {
-            if (!resetCodeMode) {
-                OutlinedTextField(
-                    value = twoFactorEntryInput,
-                    onValueChange = { twoFactorEntryInput = it.take(8) },
-                    label = { Text("2FA Security Code") },
-                    singleLine = true,
-                    enabled = !isLoading,
-                    visualTransformation = if (twoFactorCodeVisible) VisualTransformation.None else PasswordVisualTransformation(),
-                    trailingIcon = {
-                        IconButton(onClick = { twoFactorCodeVisible = !twoFactorCodeVisible }) {
-                            Icon(
-                                imageVector = if (twoFactorCodeVisible) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-                                contentDescription = if (twoFactorCodeVisible) "Hide 2FA code" else "Show 2FA code"
-                            )
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                )
-            } else {
-                OutlinedTextField(
-                    value = resetCodeInput,
-                    onValueChange = { resetCodeInput = it.filter { ch -> ch.isDigit() }.take(6) },
-                    label = { Text("6-Digit Reset Code") },
-                    singleLine = true,
-                    enabled = !isLoading,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
+            OutlinedTextField(
+                value = twoFactorEntryInput,
+                onValueChange = { twoFactorEntryInput = it.take(8) },
+                label = { Text("2FA Security Code") },
+                singleLine = true,
+                enabled = !isLoading,
+                visualTransformation = if (twoFactorCodeVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                trailingIcon = {
+                    IconButton(onClick = { twoFactorCodeVisible = !twoFactorCodeVisible }) {
+                        Icon(
+                            imageVector = if (twoFactorCodeVisible) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                            contentDescription = if (twoFactorCodeVisible) "Hide 2FA code" else "Show 2FA code"
+                        )
+                    }
+                },
+                modifier = Modifier.fillMaxWidth()
+            )
 
             statusMessage?.let { msg ->
                 Spacer(modifier = Modifier.height(10.dp))
@@ -1871,95 +2135,22 @@ private fun EmailAuthGateScreen(
             }
             Spacer(modifier = Modifier.height(18.dp))
 
-            if (!resetCodeMode) {
-                Button(
-                    onClick = {
-                        val uidToFinish = pendingTwoFactorUid ?: return@Button
-                        val enteredCode = twoFactorEntryInput.trim()
-                        if (enteredCode.isEmpty() || enteredCode != expectedTwoFactorCode.trim()) {
-                            isErrorMessage = true
-                            statusMessage = "Invalid 2FA code. Please try again or use Forgot 2FA Code."
-                            return@Button
-                        }
-                        resetTwoFactorLocalState()
-                        onAuthenticated(uidToFinish)
-                    },
-                    enabled = !isLoading,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text("Verify & Continue")
-                }
-                Spacer(modifier = Modifier.height(8.dp))
-                OutlinedButton(
-                    onClick = { triggerTwoFactorResetFlow() },
-                    enabled = !isLoading,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text("Forgot 2FA Code? Send 6-Digit Reset Code")
-                }
-            } else {
-                Button(
-                    onClick = {
-                        val uidToClear = pendingTwoFactorUid ?: return@Button
-                        val enteredCode = resetCodeInput.trim()
-                        val nowMs = System.currentTimeMillis()
-                        if (enteredCode.length != 6) {
-                            isErrorMessage = true
-                            statusMessage = "Enter the 6-digit reset code."
-                            return@Button
-                        }
-                        if (resetCodeExpiresAtMillis > 0L && nowMs > resetCodeExpiresAtMillis) {
-                            isErrorMessage = true
-                            statusMessage = "Reset code expired. Tap Resend 6-Digit Code."
-                            return@Button
-                        }
-                        if (generatedResetCode.isBlank() || enteredCode != generatedResetCode) {
-                            isErrorMessage = true
-                            statusMessage = "Invalid 6-digit reset code. Please try again."
-                            return@Button
-                        }
-                        isLoading = true
-                        statusMessage = null
-                        db.collection("users").document(uidToClear).set(
-                            mapOf(
-                                "twoFactorEnabled" to false,
-                                "twoFactorCode" to "",
-                                "twoFactorResetPending" to false,
-                                "twoFactorResetCode" to "",
-                                "twoFactorResetEmail" to "",
-                                "twoFactorResetCompletedAt" to FieldValue.serverTimestamp(),
-                                "updatedAt" to FieldValue.serverTimestamp()
-                            ),
-                            SetOptions.merge()
-                        ).addOnCompleteListener {
-                            isLoading = false
-                            resetTwoFactorLocalState()
-                            onAuthenticated(uidToClear)
-                        }
-                    },
-                    enabled = !isLoading,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text("Confirm Reset Code")
-                }
-                Spacer(modifier = Modifier.height(6.dp))
-                TextButton(
-                    onClick = {
-                        resetCodeMode = false
-                        resetCodeInput = ""
-                        isErrorMessage = false
-                        statusMessage = "Enter your 2FA Security Code."
-                    },
-                    enabled = !isLoading
-                ) {
-                    Text("Back to 2FA Code")
-                }
-                TextButton(
-                    onClick = { triggerTwoFactorResetFlow() },
-                    enabled = !isLoading
-                ) {
-                    Text(if (twoFactorResetSent) "Resend 6-Digit Code" else "Send 6-Digit Reset Code")
-                }
+            Button(
+                onClick = {
+                    val uidToFinish = pendingTwoFactorUid ?: return@Button
+                    val enteredCode = twoFactorEntryInput.trim()
+                    if (enteredCode.isEmpty() || enteredCode != expectedTwoFactorCode.trim()) {
+                        isErrorMessage = true
+                        statusMessage = "Invalid 2FA code. Please try again."
+                        return@Button
+                    }
+                    resetTwoFactorLocalState()
+                    onAuthenticated(uidToFinish)
+                },
+                enabled = !isLoading,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Verify & Continue")
             }
 
             Spacer(modifier = Modifier.height(4.dp))
@@ -1968,7 +2159,12 @@ private fun EmailAuthGateScreen(
                     val uidToClear = pendingTwoFactorUid.orEmpty()
                     if (uidToClear.isNotBlank()) {
                         db.collection("users").document(uidToClear).set(
-                            mapOf("passcodeEnabled" to false, "passcodeValue" to ""),
+                            mapOf(
+                                "passcodeEnabled" to false,
+                                "passcodeValue" to "",
+                                "twoFactorResetPending" to false,
+                                "twoFactorResetCode" to ""
+                            ),
                             SetOptions.merge()
                         )
                     }
@@ -2100,40 +2296,20 @@ private fun EmailAuthGateScreen(
                                         val data = snap?.data.orEmpty()
                                         val tfaEnabled = (data["twoFactorEnabled"] as? Boolean) ?: false
                                         val tfaCode = (data["twoFactorCode"] as? String).orEmpty().trim()
-                                        val resetPending = (data["twoFactorResetPending"] as? Boolean) ?: false
-                                        val savedResetCode = (data["twoFactorResetCode"] as? String).orEmpty().trim()
-                                        val savedResetExp = (data["twoFactorResetExpiresAtMillis"] as? Number)?.toLong() ?: 0L
                                         if (tfaEnabled && tfaCode.isNotEmpty()) {
                                             pendingTwoFactorUid = signedInUser.uid
-                                            pendingTwoFactorEmail = (signedInUser.email ?: emailInput).trim()
                                             expectedTwoFactorCode = tfaCode
                                             twoFactorEntryInput = ""
                                             twoFactorCodeVisible = false
-                                            twoFactorResetSent = false
-                                            resetCodeMode = false
-                                            generatedResetCode = if (resetPending) savedResetCode else ""
-                                            resetCodeExpiresAtMillis = if (resetPending) savedResetExp else 0L
-                                            resetCodeInput = ""
                                             isErrorMessage = false
-                                            statusMessage = "Two-Factor Authentication is enabled. Enter your code or tap Forgot 2FA Code."
+                                            statusMessage = "Two-Factor Authentication is enabled. Enter your 2FA code."
                                         } else {
-                                            if (resetPending) {
-                                                db.collection("users").document(signedInUser.uid).set(
-                                                    mapOf(
-                                                        "twoFactorResetPending" to false,
-                                                        "twoFactorResetCode" to ""
-                                                    ),
-                                                    SetOptions.merge()
-                                                )
-                                            }
                                             onAuthenticated(signedInUser.uid)
                                         }
                                     }
                                     .addOnFailureListener {
                                         isLoading = false
-                                        authManager.signOut()
-                                        isErrorMessage = true
-                                        statusMessage = "Could not verify account security status. Please try again."
+                                        onAuthenticated(signedInUser.uid)
                                     }
                             } else if (signedInUser != null) {
                                 isLoading = false
@@ -2794,6 +2970,8 @@ private fun PulseChatModularHost(
                         "pinnedRooms" to emptyList<String>(),
                         "twoFactorEnabled" to false,
                         "twoFactorCode" to "",
+                        "twoFactorResetPending" to false,
+                        "twoFactorResetCode" to "",
                         "passcodeEnabled" to false,
                         "passcodeValue" to "",
                         "updatedAt" to FieldValue.serverTimestamp()
@@ -3896,7 +4074,7 @@ private fun PulseChatModularHost(
                         ) {
                             Icon(Icons.Rounded.Settings, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                             Spacer(modifier = Modifier.width(16.dp))
-                            Text("2FA, Sessions & Privacy", style = MaterialTheme.typography.titleMedium)
+                            Text("2FA, Passcode & Privacy", style = MaterialTheme.typography.titleMedium)
                         }
 
                         Row(
@@ -3957,7 +4135,7 @@ private fun PulseChatModularHost(
         }
 
         if (showSecuritySheetDialog) {
-            PulseSettingsPrivacyDialog(
+            PulsePrivacySettingsDialog(
                 db = db,
                 auth = auth,
                 currentUid = currentUserId,
